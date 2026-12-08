@@ -258,6 +258,20 @@ def load_npz(path):
     return {k: d[k] for k in d.files}
 
 
+def provenance_banner(d, include_ensemble=True):
+    """Lines to print first when the input says it is not a production PMF input: an extraction that
+    bypassed the stage D integrity gate (dissociated frames), a failed gate, or a non-production ensemble."""
+    lines = []
+    if "integrity_gate_bypassed" in d and bool(d["integrity_gate_bypassed"]):
+        lines.append("# DIAGNOSTIC, NOT A PRODUCTION RESULT: this input was extracted with the stage D integrity "
+                     "gate bypassed (dissociated frames may be present)")
+    elif "integrity_gate_passed" in d and not bool(d["integrity_gate_passed"]):
+        lines.append("# DIAGNOSTIC, NOT A PRODUCTION RESULT: the stage D integrity gate did not pass for this input")
+    if include_ensemble and "ensemble" in d and str(d["ensemble"]) not in ("production",) and not lines:
+        lines.append(f"# ensemble: {str(d['ensemble'])} (not a production input)")
+    return lines
+
+
 def print_coverage(tag, verdict, n_boot=None):
     ok, reasons, n_res = verdict
     if ok:
@@ -306,6 +320,8 @@ def main(argv=None):
         kT = KB * resolve_temperature(args.temperature, d)
     except ValueError as exc:
         sys.exit(f"ERROR: {exc}")
+    for line in provenance_banner(d):
+        print(line)
     edges = edges_for(d["rc"], args.range, args.bins)
     warn_outside(d["rc"], edges)
     x, F, _ = wham(d["rc"], d["window"], d["centers"], d["kappas"], kT, edges)
