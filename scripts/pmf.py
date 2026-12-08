@@ -30,6 +30,10 @@ KB = 0.0019872041  # kcal / (mol K)
 DEFAULT_TS_WINDOW = (-1.0, 0.5)  # A, where the barrier top is searched
 
 
+class EmptyWindowError(ValueError):
+    """A window has no (weighted) sample inside the histogram range."""
+
+
 def make_edges(lo, hi, nbins):
     return np.linspace(lo, hi, nbins + 1)
 
@@ -52,7 +56,7 @@ def wham(rc, window, centers, kappas, kT, edges, weights=None, tol=1e-9, max_ite
     n_b = np.bincount(idx[ok], weights=a[ok], minlength=len(xb))
     n_i = np.bincount(window[ok], weights=a[ok], minlength=nwin)
     if np.any(n_i <= 0):
-        raise ValueError("a window has no (weighted) samples inside the histogram range")
+        raise EmptyWindowError("a window has no (weighted) samples inside the histogram range")
 
     bias = 0.5 * kappas[:, None] * (xb[None, :] - centers[:, None]) ** 2 / kT  # (W, B), in kT
     log_n_i = np.log(n_i)
@@ -121,11 +125,19 @@ def bootstrap(rc, window, centers, kappas, kT, edges, weights=None, n_boot=100,
     window = np.asarray(window, int)
     w = None if weights is None else np.asarray(weights, float)
     per_window = [np.flatnonzero(window == i) for i in range(len(centers))]
-    Fs, bars = [], []
+    Fs, bars, n_failed = [], [], 0
     for _ in range(n_boot):
         pick = np.concatenate([rng.choice(ix, len(ix)) for ix in per_window])
-        x, F, _ = wham(rc[pick], window[pick], centers, kappas, kT, edges,
-                       None if w is None else w[pick])
+        try:
+            x, F, _ = wham(rc[pick], window[pick], centers, kappas, kT, edges,
+                           None if w is None else w[pick])
+        except EmptyWindowError:
+            # A resample can leave a window without any (weighted) sample inside the histogram.
+            # It is one invalid replicate (counted), not a failure of the central fit.
+            n_failed += 1
+            Fs.append(np.full(len(edges) - 1, np.nan))
+            bars.append(np.nan)
+            continue
         Fs.append(F)
         bars.append(barrier(x, F, ts_window)[0])
     Fs = np.array(Fs)
@@ -138,7 +150,7 @@ def bootstrap(rc, window, centers, kappas, kT, edges, weights=None, n_boot=100,
     # Resamples with an unresolved barrier are not hidden: n_valid / n_boot is reported.
     barrier_err = float(np.std(valid, ddof=1)) if len(valid) > 1 else np.nan
     return {"F_err": F_err, "barrier_err": barrier_err, "barriers": bars,
-            "n_valid": int(len(valid)), "n_boot": int(n_boot)}
+            "n_valid": int(len(valid)), "n_boot": int(n_boot), "n_failed": int(n_failed)}
 
 
 def resolve_temperature(arg, data):
@@ -169,7 +181,7 @@ def load_npz(path):
     return {k: d[k] for k in d.files}
 
 
-def report(x, F, F_err, bar, ts_rc, dg, bar_err, n_valid=None, n_boot=None):
+def report(x, F, F_err, bar, ts_rc, dg, bar_err, n_valid=None, n_boot=None, n_failed=0):
     print("# rc[A]  F[kcal/mol]  err[kcal/mol]")
     for xi, fi, ei in zip(x, F, F_err):
         print(f"{xi:8.3f} {fi:10.3f} {ei:10.3f}")
@@ -179,6 +191,8 @@ def report(x, F, F_err, bar, ts_rc, dg, bar_err, n_valid=None, n_boot=None):
         print(f"# barrier = {bar:.2f} +/- {bar_err:.2f} kcal/mol (top at rc = {ts_rc:.2f} A)")
     if n_valid is not None:
         print(f"# valid bootstrap barriers: {n_valid}/{n_boot}")
+        if n_failed:
+            print(f"# resamples that left a window without samples in the histogram: {n_failed}/{n_boot}")
     print(f"# reaction free energy = {dg:.2f} kcal/mol")
 
 
@@ -207,7 +221,8 @@ def main(argv=None):
     bar, ts_rc, dg = barrier(x, F, tuple(args.ts_window))
     bs = bootstrap(d["rc"], d["window"], d["centers"], d["kappas"], kT, edges,
                    n_boot=args.bootstrap, seed=args.seed, ts_window=tuple(args.ts_window))
-    report(x, F, bs["F_err"], bar, ts_rc, dg, bs["barrier_err"], bs["n_valid"], bs["n_boot"])
+    report(x, F, bs["F_err"], bar, ts_rc, dg, bs["barrier_err"], bs["n_valid"], bs["n_boot"],
+           bs["n_failed"])
 
 
 if __name__ == "__main__":

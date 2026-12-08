@@ -100,6 +100,7 @@ def reweighted_pmf(rc, window, centers, kappas, dE, kT, edges, n_boot=100, seed=
         "barrier_ml": pmf.barrier(x, F_ml, ts_window)[0], "barrier_ml_err": bs_ml["barrier_err"],
         "barrier_dft": pmf.barrier(x, F_dft, ts_window)[0], "barrier_dft_err": bs_dft["barrier_err"],
         "n_valid_ml": bs_ml["n_valid"], "n_valid_dft": bs_dft["n_valid"], "n_boot": n_boot,
+        "n_failed_ml": bs_ml["n_failed"], "n_failed_dft": bs_dft["n_failed"],
     }
 
 
@@ -152,6 +153,9 @@ def main(argv=None):
         else:
             print(f"\n# barrier {tag} = {b:.2f} +/- {r[f'barrier_{key}_err']:.2f} kcal/mol")
         print(f"# valid bootstrap barriers {tag}: {r[f'n_valid_{key}']}/{r['n_boot']}")
+        if r[f"n_failed_{key}"]:
+            print(f"# resamples that left a window without samples in the histogram {tag}: "
+                  f"{r[f'n_failed_{key}']}/{r['n_boot']}")
 
 
 if __name__ == "__main__":
