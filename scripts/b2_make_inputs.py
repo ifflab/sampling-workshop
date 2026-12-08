@@ -89,14 +89,17 @@ def orca_input(keywords, symbols, pos, nprocs=1, charge=0, mult=1, pc_name=None)
     if pc_name:
         lines.append(f'%pointcharges "{pc_name}"')
     lines.append(f"* xyz {charge} {mult}")
-    lines += [f"{s} {x:.10f} {y:.10f} {z:.10f}" for s, (x, y, z) in zip(symbols, pos)]
+    for symbol, (x, y, z) in zip(symbols, pos):
+        lines.append(symbol + " " + " ".join(map(b2_io.format_float, (x, y, z))))
     lines.append("*")
     return "\n".join(lines) + "\n"
 
 
 def pc_file_text(q, pos):
     """ORCA point-charge file: number of charges, then 'q x y z' (A) per line."""
-    lines = [str(len(q))] + [f"{c:.10f} {x:.10f} {y:.10f} {z:.10f}" for c, (x, y, z) in zip(q, pos)]
+    lines = [str(len(q))]
+    for charge, (x, y, z) in zip(q, pos):
+        lines.append(" ".join(map(b2_io.format_float, (charge, x, y, z))))
     return "\n".join(lines) + "\n"
 
 

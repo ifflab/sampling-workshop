@@ -11,6 +11,7 @@ import json
 import os
 import sys
 import tempfile
+from pathlib import Path
 
 import numpy as np
 
@@ -18,6 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import b2_io  # noqa: E402
 import b2_make_inputs as mk  # noqa: E402
 import b2_parse as ps  # noqa: E402
+from make_stage_e_input import snapshot_digest  # noqa: E402
 
 # Independent literals (not taken from b2_io) for the unit checks.
 EH_TO_EV = 27.2113862
@@ -84,7 +86,66 @@ def raises(fn):
     return False
 
 
+def check_snapshot_precision(tmp):
+    xyz = tmp / "frames.extxyz"
+    legacy_pos = np.array([[-0.0, 1.2, -0.375]])
+    legacy = {"symbols": ["H"], "pos": legacy_pos, "info": {"phase": "gas"},
+              "arrays": {"value": np.array([[0.125]])}}
+    b2_io.write_extxyz(xyz, [legacy])
+    row = "H -0.0000000000 1.2000000000 -0.3750000000"
+    old_xyz = f"1\nProperties=species:S:1:pos:R:3:value:R:1 phase=gas\n{row} 0.1250000000\n"
+    old_pc = "1\n-0.1250000000 -0.0000000000 1.2000000000 -0.3750000000\n"
+    check("legacy EXTXYZ bytes unchanged", xyz.read_bytes() == old_xyz.replace("\n", os.linesep).encode())
+    check("legacy ORCA geometry and charge text unchanged",
+          mk.orca_input(KW, ["H"], legacy_pos) == f"! {KW}\n* xyz 0 1\n{row}\n*\n"
+          and mk.pc_file_text([-0.125], legacy_pos) == old_pc)
+    old_q, old_sites = ps.read_pc_file(old_pc)
+    check("legacy EXTXYZ and charge rows remain readable",
+          np.array_equal(b2_io.read_extxyz(xyz)[0]["pos"], legacy_pos)
+          and np.array_equal(old_q, [-0.125]) and np.array_equal(old_sites, legacy_pos))
+
+    # First site is from a real sander NVT capture. The solute shift and second
+    # charge exercise the same 8-decimal rounding boundary in the other fields.
+    fr = frame("precision", "water", 3)
+    shift = 5.0001e-9
+    fr["pos"] += shift
+    fr["arrays"]["value"] = fr["pos"][:, :1].copy()
+    q = np.array([-0.8951700004939002, -0.8951700050001])
+    sites = np.array([[0.9955216850349884, -7.7242899218262764, 5.5335155246011318],
+                      [1.0, 2.0, 3.0]])
+    check("ten decimal places cross the digest boundary for solute, charge, and site",
+          all(np.round(v, 8) != np.round(float(f"{v:.10f}"), 8) for v in (shift, q[1], sites[0, 0])))
+    numbers = [b2_io.Z_OF[s] for s in SYMBOLS]
+    expected = snapshot_digest(numbers, fr["pos"], q, sites)
+    b2_io.write_extxyz(xyz, [fr])
+    source = b2_io.read_extxyz(xyz)
+    check("EXTXYZ coordinates and extra real array retain full precision",
+          np.array_equal(source[0]["pos"], fr["pos"])
+          and np.array_equal(source[0]["arrays"]["value"], fr["arrays"]["value"]))
+    work = tmp / "work"
+    entry = mk.build(source, {"precision": (q, sites)}, work, KW)["frames"][0]
+    job = work / entry["jobdir"]
+    disk_q, disk_sites = ps.read_pc_file((job / "emb.pc").read_text())
+    check("ORCA emb.pc retains site charges and coordinates exactly",
+          np.array_equal(disk_q, q) and np.array_equal(disk_sites, sites))
+    for name in ("vac", "emb"):
+        lines = (job / (name + ".inp")).read_text().split("* xyz 0 1\n")[1].splitlines()[:-1]
+        qm = np.array([line.split()[1:] for line in lines], float)
+        check(f"{name}.inp retains the exact solute coordinates", np.array_equal(qm, fr["pos"]))
+        finish(work, entry["jobdir"], name, -231.0, np.zeros_like(POS), shift=shift)
+    n, fail = ps.process(work, xyz, "water", "labels", tmp)
+    check("B2 parses the precision fixture", n == 1 and not fail, str(fail))
+    if n == 1:
+        labelled = b2_io.read_extxyz(tmp / "labels.extxyz")[0]
+        out_q, out_sites = b2_io.load_pc(tmp / "labels_pc.npz")["precision"]
+        check("snapshot digest survives ORCA inputs and B2 label export",
+              snapshot_digest(numbers, labelled["pos"], out_q, out_sites) == expected)
+
+
 def main():
+    with tempfile.TemporaryDirectory() as tmp:
+        check_snapshot_precision(Path(tmp))
+
     # ---- keywords and IDs
     check("keywords from an optimisation line",
           mk.engrad_keywords(["! r2SCAN-3c TightOpt Freq TightSCF"]) == "r2SCAN-3c TightSCF EnGrad")
