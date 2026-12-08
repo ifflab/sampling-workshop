@@ -33,6 +33,24 @@ DEFAULT_TS_WINDOW = (-1.0, 0.5)  # A, where the barrier top is searched
 class EmptyWindowError(ValueError):
     """A window has no (weighted) sample inside the histogram range."""
 
+def edges_for(rc, rng=None, bins=None, width=0.05):
+    """Histogram edges. Without an explicit range, cover every observed rc (the umbrella grid
+    comes from rc.json, so a fixed default range would silently drop windows at the ends)."""
+    rc = np.asarray(rc, float)
+    lo, hi = (float(rc.min()), float(rc.max()) + 1e-6) if rng is None else (float(rng[0]), float(rng[1]))
+    n = int(bins) if bins else max(4, int(math.ceil((hi - lo) / width)))
+    return make_edges(lo, hi, n)
+
+
+def warn_outside(rc, edges):
+    """Samples outside the histogram are ignored by wham; say so."""
+    rc = np.asarray(rc, float)
+    n_out = int(np.sum((rc < edges[0]) | (rc >= edges[-1])))
+    if n_out:
+        sys.stderr.write(f"WARNING: {n_out} of {len(rc)} frames ({100.0 * n_out / len(rc):.1f}%) lie outside "
+                         f"the histogram range [{edges[0]:.2f}, {edges[-1]:.2f}] A and are ignored\n")
+    return n_out
+
 
 def make_edges(lo, hi, nbins):
     return np.linspace(lo, hi, nbins + 1)
@@ -201,8 +219,9 @@ def parse_args(argv=None):
     p.add_argument("npz")
     p.add_argument("--temperature", type=float, default=None,
                    help="K (default: the value stored in the input, else 300)")
-    p.add_argument("--range", type=float, nargs=2, default=(-2.2, 1.8), metavar=("LO", "HI"))
-    p.add_argument("--bins", type=int, default=80)
+    p.add_argument("--range", type=float, nargs=2, default=None, metavar=("LO", "HI"),
+                   help="histogram range in A (default: cover all observed rc)")
+    p.add_argument("--bins", type=int, default=None, help="number of bins (default: 0.05 A wide)")
     p.add_argument("--bootstrap", type=int, default=100)
     p.add_argument("--ts-window", type=float, nargs=2, default=DEFAULT_TS_WINDOW)
     p.add_argument("--seed", type=int, default=0)
@@ -216,7 +235,8 @@ def main(argv=None):
         kT = KB * resolve_temperature(args.temperature, d)
     except ValueError as exc:
         sys.exit(f"ERROR: {exc}")
-    edges = make_edges(*args.range, args.bins)
+    edges = edges_for(d["rc"], args.range, args.bins)
+    warn_outside(d["rc"], edges)
     x, F, _ = wham(d["rc"], d["window"], d["centers"], d["kappas"], kT, edges)
     bar, ts_rc, dg = barrier(x, F, tuple(args.ts_window))
     bs = bootstrap(d["rc"], d["window"], d["centers"], d["kappas"], kT, edges,

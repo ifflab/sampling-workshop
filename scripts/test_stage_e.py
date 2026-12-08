@@ -174,6 +174,34 @@ def main():
     finally:
         pmf.wham = real_wham
     ok &= check("a non-empty-window ValueError inside a resample is not swallowed", float(other_visible), 1.0, 0)
+    # 6. the real stage A grid (46 windows, -2.5..2.0 A) with the CLI defaults (regression for the
+    #    fixed -2.2..1.8 range that dropped 13% of the frames and crashed WHAM)
+    import io, contextlib, tempfile
+    centers46 = np.linspace(-2.5, 2.0, 46)
+    rng46 = np.random.default_rng(3)
+    rc46 = np.concatenate([rng46.normal(c, np.sqrt(KT / 100.0), 60) for c in centers46])
+    win46 = np.repeat(np.arange(46), 60)
+    edges46 = pmf.edges_for(rc46)
+    ok &= check("default edges cover every observed rc", float(edges46[0] <= rc46.min() and rc46.max() < edges46[-1]), 1.0, 0)
+    ok &= check("default bin width is about 0.05 A", float(abs((edges46[1] - edges46[0]) - 0.05) < 0.005), 1.0, 0)
+    pmf.wham(rc46, win46, centers46, 100.0, KT, edges46)
+    print("PASS WHAM runs on the 46-window grid with default edges")
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "g46.npz")
+        np.savez(path, rc=rc46, window=win46, centers=centers46, kappas=np.full(46, 100.0))
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            pmf.main([path, "--bootstrap", "3"])
+        out = buf.getvalue()
+        ok &= check("pmf.py CLI defaults run on the 46-window grid", float("# barrier" in out), 1.0, 0)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            try:
+                pmf.main([path, "--range", "-2.2", "1.8", "--bootstrap", "2"])
+            except ValueError:
+                pass  # an end window may have no sample inside a too-narrow range
+        ok &= check("an explicit too-narrow range warns about the frames it drops",
+                    float("lie outside the histogram range" in err.getvalue()), 1.0, 0)
 
     print("ALL PASSED" if ok else "SOME CHECKS FAILED")
     return 0 if ok else 1

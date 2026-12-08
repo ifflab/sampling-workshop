@@ -109,8 +109,9 @@ def parse_args(argv=None):
     p.add_argument("npz")
     p.add_argument("--temperature", type=float, default=None,
                    help="K (default: the value stored in the input, else 300)")
-    p.add_argument("--range", type=float, nargs=2, default=(-2.2, 1.8), metavar=("LO", "HI"))
-    p.add_argument("--bins", type=int, default=80)
+    p.add_argument("--range", type=float, nargs=2, default=None, metavar=("LO", "HI"),
+                   help="histogram range in A (default: cover all observed rc)")
+    p.add_argument("--bins", type=int, default=None, help="number of bins (default: 0.05 A wide)")
     p.add_argument("--bootstrap", type=int, default=100)
     p.add_argument("--ts-window", type=float, nargs=2, default=pmf.DEFAULT_TS_WINDOW)
     p.add_argument("--seed", type=int, default=0)
@@ -127,7 +128,8 @@ def main(argv=None):
     except ValueError as exc:
         sys.exit(f"ERROR: {exc}")
     nwin = len(d["centers"])
-    edges = pmf.make_edges(*args.range, args.bins)
+    edges = pmf.edges_for(d["rc"], args.range, args.bins)
+    pmf.warn_outside(d["rc"], edges)
 
     if "ensemble" in d:
         print(f"# ensemble: {d['ensemble']} (run {d['run_id'] or 'none'})"
