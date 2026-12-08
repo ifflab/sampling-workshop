@@ -123,3 +123,24 @@ each with the reason it was picked, and coverage statistics.
   window. FPS favours spread over density, so the share of descriptor variance captured is
   0.52 versus 0.58 for random subsets: the subset covers the conformations, not their
   Boltzmann weights.
+
+## Water seeds, windows 0–45: `water_seeds/` (#12, #44, #55)
+
+The 46 seed structures of the base water grid (`rc.json` ids 0–45, RC −2.5 … +2.0 Å), the starting
+points of B1 water equilibration and production. Shared ahead of production so a preliminary water
+ML/MM run (#55) can start from them. Production frames and coverage follow in a separate PR.
+
+- `wNN.rst7`: the `seed.rst7` of window NN, Amber NetCDF restart (coordinates, velocities, box),
+  atom order of `system/water.prmtop`. 46 files, 13.6 MB, not compressed. `SHA256SUMS` lists them.
+- Made with `scripts/b1/make_windows.py --phase water --rc-json system/rc.json --start
+  system/water.rst7` and `run_windows.sh seed`, both from `main` 20ec57b, unmodified, with the
+  18 Å box of #44 (`system/water.prmtop`, `system/water.rst7`).
+- One serial chain, 2 ps per window: w04 (the window nearest the start RC, −2.146 Å) starts from
+  `system/water.rst7` with new velocities; then up w05 → w45, each seeded from the previous
+  window; then down w03 → w00, starting from the w04 seed.
+- DFTB2/mio-1-1 solute (`:1`), OPC3 water with electrostatic embedding, PME with `qm_ewald=1`,
+  `qmcut=8`, NVT, 300 K Langevin (γ = 2 ps⁻¹), 1 fs, SHAKE on the water only. Restraint
+  k_amber = 50 kcal/mol/Å² on RC = d(O3-C4) − d(C1-C6).
+- Amber 24 sander (GCC 11.1 build), on one CentOS 7 / Skylake core (Vives job 4114951), 150–155 s per seed,
+  1 h 56 min for the chain.
+- Base grid only: the water extension windows 46–68 of #76 are not included.
