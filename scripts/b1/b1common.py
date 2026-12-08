@@ -14,71 +14,51 @@ import math
 import re
 
 RC_ATOMS = ("C1", "O3", "C4", "C6")
-DEFAULT_CENTERS = [round(-2.0 + 0.1 * i, 4) for i in range(37)]  # -2.0 .. +1.6 A
-DEFAULT_K_AMBER = 100.0
 AMBER_CHARGE_UNIT = 18.2223  # prmtop CHARGE field = q[e] * 18.2223
 THEORY = "DFTB2"
 SLKO_SET = "mio-1-1"
 
 
 # ----------------------------------------------------------------------------- rc.json
-def _find_atom_map(obj, path=""):
-    """Yield (path, {name: index}) for every dict that holds all RC atom names."""
-    if isinstance(obj, dict):
-        if all(k in obj for k in RC_ATOMS) and all(isinstance(obj[k], int) for k in RC_ATOMS):
-            yield path, {k: obj[k] for k in obj if isinstance(obj[k], int)}
-        for k, v in obj.items():
-            yield from _find_atom_map(v, f"{path}/{k}")
-
-
-def _find_number(obj, names):
-    if isinstance(obj, dict):
-        for k, v in obj.items():
-            if k.lower() in names and isinstance(v, (int, float)):
-                return float(v)
-        for v in obj.values():
-            r = _find_number(v, names)
-            if r is not None:
-                return r
-    return None
-
-
-def _find_list(obj, names):
-    if isinstance(obj, dict):
-        for k, v in obj.items():
-            if k.lower() in names and isinstance(v, list) and v and all(isinstance(x, (int, float)) for x in v):
-                return [float(x) for x in v]
-        for v in obj.values():
-            r = _find_list(v, names)
-            if r is not None:
-                return r
-    return None
-
-
 def load_rc(path):
-    """Read system/rc.json (stage A). Returns dict with 1-based atom indices, the
-    window centres and k_amber. Missing centres/k fall back to the #4 defaults."""
+    """Read system/rc.json in the stage A layout (#10). Every value B1 needs must be there;
+    a missing or inconsistent key is an error (no defaults), so B1 cannot silently run a
+    different grid or force constant from the one stage E analyses.
+
+    Returns {"atoms": {C1, O3, C4, C6: 1-based index}, "centers": [...], "k_amber",
+    "k_harmonic", "temperature_K"}.
+    """
     with open(path) as fh:
         rc = json.load(fh)
-    maps = list(_find_atom_map(rc))
-    if not maps:
-        raise ValueError(f"{path}: no object with integer indices for {RC_ATOMS}")
-    one = [m for p, m in maps if re.search(r"(1[-_ ]?based|one)", p, re.I)]
-    zero = [m for p, m in maps if re.search(r"(0[-_ ]?based|zero)", p, re.I)]
-    if one:
-        atoms = one[0]
-    elif zero:
-        atoms = {k: v + 1 for k, v in zero[0].items()}
-    else:
-        atoms = maps[0][1]
-        if min(atoms[k] for k in RC_ATOMS) == 0:
-            atoms = {k: v + 1 for k, v in atoms.items()}
-    centers = _find_list(rc, {"centers", "centres", "window_centers", "window_centres"}) or DEFAULT_CENTERS
-    k_amber = _find_number(rc, {"k_amber", "rk2", "rk", "k_amber_kcal_mol_a2"})
-    if k_amber is None:
-        k_h = _find_number(rc, {"k_harmonic", "k_harmonic_kcal_mol_a2"})
-        k_amber = k_h / 2.0 if k_h is not None else DEFAULT_K_AMBER
-    return {"atoms": {k: atoms[k] for k in RC_ATOMS}, "centers": centers, "k_amber": k_amber}
+
+    def get(*keys):
+        obj = rc
+        for k in keys:
+            if not isinstance(obj, dict) or k not in obj:
+                raise KeyError(f"{path}: missing key {'.'.join(keys)}")
+            obj = obj[k]
+        return obj
+
+    order = get("atom_order_1based")
+    atoms = {k: int(get("atom_order_1based", k)) for k in RC_ATOMS} if isinstance(order, dict) else None
+    if atoms is None:
+        raise ValueError(f"{path}: atom_order_1based must map atom names to indices")
+    iat = [int(x) for x in get("amber_disang", "iat")]
+    rstwt = [float(x) for x in get("amber_disang", "rstwt")]
+    if iat != [atoms["O3"], atoms["C4"], atoms["C1"], atoms["C6"]] or rstwt != [1.0, -1.0]:
+        raise ValueError(f"{path}: amber_disang {iat} {rstwt} does not match O3,C4,C1,C6 with rstwt 1,-1")
+    if get("rc_definition").replace(" ", "") != "d(O3-C4)-d(C1-C6)":
+        raise ValueError(f"{path}: unexpected rc_definition {get('rc_definition')!r}")
+    centers = [float(x) for x in get("umbrella", "centers")]
+    if not centers or centers != sorted(centers):
+        raise ValueError(f"{path}: umbrella.centers must be a non-empty increasing list")
+    k_amber = float(get("umbrella", "force_constant", "k_amber"))
+    k_harmonic = float(get("umbrella", "force_constant", "k_harmonic"))
+    if abs(k_harmonic - 2.0 * k_amber) > 1e-9 * max(1.0, k_harmonic):
+        raise ValueError(f"{path}: k_harmonic ({k_harmonic}) != 2 * k_amber ({k_amber})")
+    temperature = float(get("umbrella", "temperature_K"))
+    return {"atoms": atoms, "centers": centers, "k_amber": k_amber, "k_harmonic": k_harmonic,
+            "temperature_K": temperature}
 
 
 # ----------------------------------------------------------------------------- geometry

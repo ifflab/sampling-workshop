@@ -18,7 +18,7 @@ start structure (--start2, e.g. the TS) seeds the windows nearer to its RC than 
 reactant's; the reactant chain then stops there.
 
 Gas phase: whole solute DFTB2, no periodicity (igb=6). Water: solute (--qmmask) DFTB2,
-OPC3 MM with electrostatic embedding, PME (qm_ewald=1), NVT. Both 300 K Langevin, 1 fs.
+OPC3 MM with electrostatic embedding, PME (qm_ewald=1), NVT. Both at umbrella.temperature_K of rc.json (Langevin), 1 fs.
 Standard library only, so it runs on any login node.
 """
 
@@ -36,12 +36,12 @@ def default_slko():
     return os.path.join(home, "dat", "slko", bc.SLKO_SET) + "/" if home else None
 
 
-def cntrl(phase, nsteps, irest, ig, save_steps, dt):
+def cntrl(phase, nsteps, irest, ig, save_steps, dt, temp, dumpave):
     c = {
         "imin": 0, "nstlim": nsteps, "dt": dt,
-        "irest": irest, "ntx": 5 if irest else 1, "tempi": 300.0, "temp0": 300.0,
+        "irest": irest, "ntx": 5 if irest else 1, "tempi": temp, "temp0": temp,
         "ntt": 3, "ig": ig, "ntpr": 10 * save_steps, "ntwr": nsteps,
-        "ntwx": save_steps, "ioutfm": 1, "nmropt": 1, "ifqnt": 1,
+        "ntwx": save_steps if dumpave == "prod_rc.dat" else 0, "ioutfm": 1, "nmropt": 1, "ifqnt": 1,
     }
     if phase == "gas":
         c.update(ntb=0, igb=6, cut=999.0, ntc=1, ntf=1, gamma_ln=5.0)
@@ -54,7 +54,9 @@ def qmmm(phase, qmmask, slko):
     q = {"qmmask": f"'{qmmask}'", "qmcharge": 0, "spin": 1, "qm_theory": f"'{bc.THEORY}'",
          "qmshake": 0, "dftb_slko_path": f"'{slko}'", "writepdb": 0}
     if phase == "water":
-        q.update(qmcut=10.0, qm_ewald=1)
+        # qmcut 8 A (Amber default): QM extent + 2*qmcut must fit in the cell; stage A's
+        # truncated octahedron has an inscribed radius of 12.7 A, so 10 A does not fit.
+        q.update(qmcut=8.0, qm_ewald=1)
     return q
 
 
@@ -63,8 +65,8 @@ def namelist(name, d):
     return f" &{name}\n{body},\n /\n"
 
 
-def md_input(title, phase, nsteps, irest, ig, save_steps, dt, qmmask, slko, dumpave):
-    txt = f"{title}\n" + namelist("cntrl", cntrl(phase, nsteps, irest, ig, save_steps, dt))
+def md_input(title, phase, nsteps, irest, ig, save_steps, dt, qmmask, slko, dumpave, temp):
+    txt = f"{title}\n" + namelist("cntrl", cntrl(phase, nsteps, irest, ig, save_steps, dt, temp, dumpave))
     txt += namelist("qmmm", qmmm(phase, qmmask, slko))
     txt += f" &wt type='DUMPFREQ', istep1={save_steps} /\n &wt type='END' /\n"
     txt += f"DISANG=rc.rst\nDUMPAVE={dumpave}\n"
@@ -115,7 +117,8 @@ def parse_args(argv=None):
     p.add_argument("--qmmask", default=":1")
     p.add_argument("--slko", default=default_slko(),
                    help=f"DFTB parameter directory (default $AMBERHOME/dat/slko/{bc.SLKO_SET}/)")
-    p.add_argument("--k-amber", type=float, help="override rc.json (kcal/mol/A^2, E = k (RC-RC0)^2)")
+    p.add_argument("--windows", help="comma-separated window indices of rc.json to write (default: all);"
+                   " indices keep their rc.json numbering, e.g. for a smoke test")
     p.add_argument("--seed-ps", type=float, default=2.0)
     p.add_argument("--eq-ps", type=float, default=20.0)
     p.add_argument("--prod-ps", type=float, default=100.0)
@@ -132,30 +135,35 @@ def main(argv=None):
     if not a.slko.endswith("/"):
         a.slko += "/"
     rc = bc.load_rc(a.rc_json)
-    k = a.k_amber if a.k_amber is not None else rc["k_amber"]
-    centers = rc["centers"]
+    k, temp = rc["k_amber"], rc["temperature_K"]
+    all_centers = rc["centers"]
+    ids = sorted({int(x) for x in a.windows.split(",")}) if a.windows else list(range(len(all_centers)))
+    if ids[0] < 0 or ids[-1] >= len(all_centers):
+        sys.exit(f"--windows out of range 0..{len(all_centers) - 1}")
+    centers = [all_centers[i] for i in ids]
     rc0 = bc.rc_value(bc.read_rst7(a.start), rc["atoms"])
     rc1 = bc.rc_value(bc.read_rst7(a.start2), rc["atoms"]) if a.start2 else None
-    seeding = chains(centers, rc0, rc1)
+    seeding = [{"start": ch["start"], "up": [ids[p] for p in ch["up"]], "down": [ids[p] for p in ch["down"]]}
+               for ch in chains(centers, rc0, rc1)]
 
     steps = lambda ps: int(round(ps / a.dt))  # noqa: E731
     save = steps(a.save_ps)
     os.makedirs(a.out, exist_ok=True)
     windows = []
-    for i, c in enumerate(centers):
+    for i, c in zip(ids, centers):
         wd = os.path.join(a.out, f"w{i:02d}")
         os.makedirs(wd, exist_ok=True)
         ig = a.ig_base + i
         files = {
             "rc.rst": restraint(rc["atoms"], c, k),
             "seed_first.in": md_input(f"B1 {a.phase} w{i:02d} seed (first)", a.phase, steps(a.seed_ps), 0,
-                                      ig, save, a.dt, a.qmmask, a.slko, "seed_rc.dat"),
+                                      ig, save, a.dt, a.qmmask, a.slko, "seed_rc.dat", temp),
             "seed.in": md_input(f"B1 {a.phase} w{i:02d} seed", a.phase, steps(a.seed_ps), 1,
-                                ig, save, a.dt, a.qmmask, a.slko, "seed_rc.dat"),
+                                ig, save, a.dt, a.qmmask, a.slko, "seed_rc.dat", temp),
             "eq.in": md_input(f"B1 {a.phase} w{i:02d} equilibration", a.phase, steps(a.eq_ps), 1,
-                              ig + 1000, save, a.dt, a.qmmask, a.slko, "eq_rc.dat"),
+                              ig + 1000, save, a.dt, a.qmmask, a.slko, "eq_rc.dat", temp),
             "prod.in": md_input(f"B1 {a.phase} w{i:02d} production", a.phase, steps(a.prod_ps), 1,
-                                ig + 2000, save, a.dt, a.qmmask, a.slko, "prod_rc.dat"),
+                                ig + 2000, save, a.dt, a.qmmask, a.slko, "prod_rc.dat", temp),
         }
         for name, txt in files.items():
             with open(os.path.join(wd, name), "w") as fh:
@@ -164,13 +172,13 @@ def main(argv=None):
 
     meta = {
         "stage": "B1", "phase": a.phase, "rc": "d(O3-C4) - d(C1-C6)", "rc_unit": "A",
-        "atoms_1based": rc["atoms"], "k_amber": k, "k_harmonic": 2.0 * k,
+        "atoms_1based": rc["atoms"], "k_amber": k, "k_harmonic": rc["k_harmonic"],
         "k_unit": "kcal/mol/A^2", "k_amber_convention": "E = k_amber * (RC - RC0)^2",
         "k_harmonic_convention": "E = 0.5 * k_harmonic * (RC - RC0)^2",
-        "level": f"{bc.THEORY}/{bc.SLKO_SET} (sander)", "temperature_K": 300.0,
+        "level": f"{bc.THEORY}/{bc.SLKO_SET} (sander)", "temperature_K": temp,
         "dt_ps": a.dt, "save_ps": a.save_ps, "seed_ps": a.seed_ps, "eq_ps": a.eq_ps,
         "prod_ps": a.prod_ps, "start_rc": [rc0] + ([rc1] if rc1 is not None else []),
-        "chains": seeding, "windows": windows,
+        "n_windows_grid": len(all_centers), "chains": seeding, "windows": windows,
     }
     with open(os.path.join(a.out, "windows.json"), "w") as fh:
         json.dump(meta, fh, indent=1)
