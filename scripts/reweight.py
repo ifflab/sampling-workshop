@@ -4,9 +4,11 @@
 Per frame, dE = E(DFT/MM) - E(ML/MM) in kcal/mol, evaluated on frames that were
 sampled with ML/MM in umbrella window i. Two outputs:
 
-1. Per window: dF_i = -kT ln < exp(-dE/kT) >_i with a bootstrap error and the
-   effective sample size ESS = (sum a)^2 / sum a^2, a = exp(-dE/kT).
-   A small ESS/N means the DFT/MM and ML/MM ensembles barely overlap there.
+1. Per window: dF_i = -kT ln < exp(-dE/kT) >_i with a bootstrap error, the
+   effective sample size ESS = (sum a)^2 / sum a^2, a = exp(-dE/kT), and n90 (frames
+   carrying 90% of the weight). A small ESS/N means the DFT/MM and ML/MM ensembles
+   barely overlap there. Windows without labelled frames are flagged EMPTY and
+   dropped from the PMF.
 2. The DFT/MM PMF: weighted WHAM with frame weights a = exp(-(dE - min dE)/kT)
    (one global constant, so windows keep their relative normalisation), then the
    barrier with a bootstrap error, next to the ML/MM barrier.
@@ -30,26 +32,52 @@ HARTREE_TO_KCAL = 627.5094740631
 
 
 def exp_average(dE, kT):
-    """-kT ln < exp(-dE/kT) > and the effective sample size."""
+    """-kT ln < exp(-dE/kT) >, the effective sample size and n90.
+
+    n90 = smallest number of frames that carry 90% of the total weight (a small n90
+    means the estimate rests on a few frames). Returns NaNs for an empty window.
+    """
     dE = np.asarray(dE, float)
+    if dE.size == 0:
+        return np.nan, np.nan, np.nan
     log_a = -dE / kT
     dF = -kT * (logsumexp(log_a) - np.log(len(dE)))
     ess = np.exp(2 * logsumexp(log_a) - logsumexp(2 * log_a))
-    return dF, ess
+    a = np.sort(np.exp(log_a - log_a.max()))[::-1]
+    n90 = int(np.searchsorted(np.cumsum(a) / a.sum(), 0.9) + 1)
+    return dF, ess, n90
 
 
 def window_corrections(dE, window, nwin, kT, n_boot=100, seed=0):
-    """Per-window dF, bootstrap error, ESS and N. Returns an (nwin, 4) array."""
+    """Per-window dF, bootstrap error, ESS, n90 and N. Returns an (nwin, 5) array.
+
+    Windows without labelled frames (e.g. failed jobs) give NaN rows with N = 0.
+    """
     rng = np.random.default_rng(seed)
     dE = np.asarray(dE, float)
     window = np.asarray(window, int)
-    out = np.zeros((nwin, 4))
+    out = np.full((nwin, 5), np.nan)
+    out[:, 4] = 0
     for i in range(nwin):
         e = dE[window == i]
-        dF, ess = exp_average(e, kT)
+        if e.size == 0:
+            continue
+        dF, ess, n90 = exp_average(e, kT)
         boots = [exp_average(rng.choice(e, len(e)), kT)[0] for _ in range(n_boot)]
-        out[i] = (dF, np.std(boots, ddof=1), ess, len(e))
+        out[i] = (dF, np.std(boots, ddof=1) if len(e) > 1 else np.nan, ess, n90, len(e))
     return out
+
+
+def drop_empty_windows(window, centers, kappas):
+    """Remove windows without frames and renumber, so pmf.wham can run. Returns
+    (new window ids, centers, kappas, indices of the windows kept)."""
+    window = np.asarray(window, int)
+    centers = np.asarray(centers, float)
+    kappas = np.broadcast_to(np.asarray(kappas, float), centers.shape)
+    keep = np.flatnonzero(np.bincount(window, minlength=len(centers)) > 0)
+    remap = np.full(len(centers), -1)
+    remap[keep] = np.arange(len(keep))
+    return remap[window], centers[keep], kappas[keep], keep
 
 
 def frame_weights(dE, kT):
@@ -60,6 +88,7 @@ def frame_weights(dE, kT):
 def reweighted_pmf(rc, window, centers, kappas, dE, kT, edges, n_boot=100, seed=0,
                    ts_window=pmf.DEFAULT_TS_WINDOW):
     """ML/MM and DFT/MM PMFs and barriers. Returns a dict."""
+    window, centers, kappas, _ = drop_empty_windows(window, centers, kappas)
     w = frame_weights(dE, kT)
     x, F_ml, _ = pmf.wham(rc, window, centers, kappas, kT, edges)
     _, F_dft, _ = pmf.wham(rc, window, centers, kappas, kT, edges, weights=w)
@@ -95,11 +124,14 @@ def main(argv=None):
     nwin = len(d["centers"])
     edges = pmf.make_edges(*args.range, args.bins)
 
-    print("# window  center[A]  dF[kcal/mol]  err   ESS   N   flag")
-    for i, (dF, err, ess, n) in enumerate(window_corrections(
+    print("# window  center[A]  dF[kcal/mol]  err   ESS   n90   N   flag")
+    for i, (dF, err, ess, n90, n) in enumerate(window_corrections(
             d["dE"], d["window"], nwin, kT, args.bootstrap, args.seed)):
+        if n == 0:
+            print(f"{i:4d} {d['centers'][i]:9.3f}   no labelled frames  EMPTY")
+            continue
         flag = "LOW-OVERLAP" if ess / n < args.min_ess_fraction else ""
-        print(f"{i:4d} {d['centers'][i]:9.3f} {dF:10.3f} {err:7.3f} {ess:7.1f} {int(n):5d}  {flag}")
+        print(f"{i:4d} {d['centers'][i]:9.3f} {dF:10.3f} {err:7.3f} {ess:7.1f} {int(n90):5d} {int(n):5d}  {flag}")
 
     r = reweighted_pmf(d["rc"], d["window"], d["centers"], d["kappas"], d["dE"], kT, edges,
                        args.bootstrap, args.seed, tuple(args.ts_window))

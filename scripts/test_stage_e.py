@@ -80,6 +80,9 @@ def main():
     corr = reweight.window_corrections(np.full(len(rc), c), win, len(CENTERS), KT, 20, 0)
     ok &= check("constant dE -> dF_i", float(np.abs(corr[:, 0] - c).max()), 0.0, 1e-9)
     ok &= check("constant dE -> ESS = N", float(np.abs(corr[:, 2] - N_PER_WINDOW).max()), 0.0, 1e-6)
+    ok &= check("constant dE -> n90 = 0.9 N", float(np.abs(corr[:, 3] - 0.9 * N_PER_WINDOW).max()), 0.0, 1.0)
+    one = np.zeros(100); one[0] = -50.0  # one frame carries essentially all the weight
+    ok &= check("one dominant frame -> n90 = 1", float(reweight.exp_average(one, KT)[2]), 1.0, 0)
     w = reweight.frame_weights(np.full(len(rc), c), KT)
     _, F_c, _ = pmf.wham(rc, win, CENTERS, KAPPA, KT, edges, weights=w)
     fin = np.isfinite(F)
@@ -112,6 +115,14 @@ def main():
                 float(np.isnan(pmf.barrier(x2, F2, TS_WINDOW)[0])), 1.0, 0)
     bs2 = pmf.bootstrap(rc[keep], win[keep], CENTERS, KAPPA, KT, edges, None, 10, 0, TS_WINDOW)
     ok &= check("bootstrap reports 0 valid barriers for gapped data", float(bs2["n_valid"]), 0.0, 0)
+
+    # 5. a window without labelled frames must not crash (failed jobs) and is dropped
+    dE = dE_of(rc)
+    has = win != 5
+    corr5 = reweight.window_corrections(dE[has], win[has], len(CENTERS), KT, 10, 0)
+    ok &= check("empty window -> N = 0 and NaN dF", float(corr5[5, 4] == 0 and np.isnan(corr5[5, 0])), 1.0, 0)
+    r5 = reweight.reweighted_pmf(rc[has], win[has], CENTERS, KAPPA, dE[has], KT, edges, 10, 0, TS_WINDOW)
+    ok &= check("PMF still works without window 5", r5["barrier_dft"], analytic_barrier(lambda t: V(t) + dE_of(t)), 0.7)
 
     print("ALL PASSED" if ok else "SOME CHECKS FAILED")
     return 0 if ok else 1
