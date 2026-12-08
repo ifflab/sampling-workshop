@@ -126,7 +126,8 @@ def parse_args(argv=None):
     p.add_argument("--qmmask", default=":1")
     p.add_argument("--slko", default=default_slko(),
                    help=f"DFTB parameter directory (default $AMBERHOME/dat/slko/{bc.SLKO_SET}/)")
-    p.add_argument("--windows", help="comma-separated window indices of rc.json to write (default: all);"
+    p.add_argument("--windows", help="comma-separated window ids of rc.json to write (default: all of the phase,"
+                   " base grid plus umbrella.extension ids listed for the phase);"
                    " indices keep their rc.json numbering, e.g. for a smoke test")
     p.add_argument("--seed-ps", type=float, default=2.0)
     p.add_argument("--eq-ps", type=float, default=20.0)
@@ -145,10 +146,11 @@ def main(argv=None):
         a.slko += "/"
     rc = bc.load_rc(a.rc_json)
     k, temp = rc["k_amber"], rc["temperature_K"]
-    all_centers = rc["centers"]
-    ids = sorted({int(x) for x in a.windows.split(",")}) if a.windows else list(range(len(all_centers)))
-    if ids[0] < 0 or ids[-1] >= len(all_centers):
-        sys.exit(f"--windows out of range 0..{len(all_centers) - 1}")
+    all_centers = bc.phase_windows(rc, a.phase)  # {id: centre}: base grid + this phase's extension
+    ids = sorted({int(x) for x in a.windows.split(",") if x.strip()}) if a.windows else sorted(all_centers)
+    bad = [i for i in ids if i not in all_centers]
+    if bad:
+        sys.exit(f"--windows {bad} not in the {a.phase} grid of rc.json (ids {sorted(all_centers)})")
     centers = [all_centers[i] for i in ids]
     rc0 = bc.rc_value(bc.read_rst7(a.start), rc["atoms"])
     rc1 = bc.rc_value(bc.read_rst7(a.start2), rc["atoms"]) if a.start2 else None
@@ -176,7 +178,7 @@ def main(argv=None):
         for name, txt in files.items():
             with open(os.path.join(wd, name), "w") as fh:
                 fh.write(txt)
-        windows.append({"window_id": i, "dir": f"w{i:02d}", "center": c})
+        windows.append({"window_id": i, "phase": a.phase, "dir": f"w{i:02d}", "center": c})
 
     meta = {
         "stage": "B1", "phase": a.phase, "rc": "d(O3-C4) - d(C1-C6)", "rc_unit": "A",
@@ -188,8 +190,9 @@ def main(argv=None):
         "prod_ps": a.prod_ps, "start_rc": [rc0] + ([rc1] if rc1 is not None else []),
         "n_windows_grid": len(all_centers),
         # full grid in RC order (ids of rc.json), so coverage pairs true grid neighbours only
+        # (base grid plus this phase's umbrella.extension windows, #76)
         "grid": [{"window_id": i, "center": all_centers[i]}
-                 for i in sorted(range(len(all_centers)), key=lambda i: all_centers[i])],
+                 for i in sorted(all_centers, key=lambda i: all_centers[i])],
         "chains": seeding, "windows": windows,
     }
     with open(os.path.join(a.out, "windows.json"), "w") as fh:
