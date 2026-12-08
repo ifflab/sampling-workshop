@@ -163,7 +163,7 @@ def bootstrap(rc, window, centers, kappas, kT, edges, weights=None, n_boot=100,
             continue
         Fs.append(F)
         bars.append(barrier(x, F, ts_window)[0])
-    Fs = np.array(Fs)
+    Fs = np.array(Fs).reshape(int(n_boot), len(edges) - 1)  # (0, nbins) when n_boot == 0
     Fs[~np.isfinite(Fs)] = np.nan
     bars = np.array(bars)
     valid = bars[np.isfinite(bars)]
