@@ -88,3 +88,21 @@ manifest); it is stored as `mace_model_sha256` in the output. Everything else is
 No real data yet. `--rc-json` follows the `system/rc.json` schema announced by stage A in #12; it is tested
 on a mock file only and must be re-checked once the real file is on `main`. The tests are synthetic: a double
 well with known barrier, mock B2/stage C files.
+
+## Stage D sum-wall guard (`--extraction-manifest`)
+
+WHAM does not model the flat-bottom wall bias, so a **production** input may contain no own-window wall contact.
+`make_stage_e_input.py --extraction-manifest extraction_manifest.json` (required for production; the run manifest is
+not accepted) is checked as follows:
+
+- `wall_enabled` must be present and boolean. A missing key is refused, never read as "wall off".
+- The manifest must belong to the input: same `run_id`, `phase`, `ensemble` (production) and MACE model digest,
+  and every `frame_id` must be `<run_id>_<phase>_w<WW>_s<step>` with `WW` equal to its window id.
+- With the wall enabled: `wall_contacts_total_dumpave` and `wall_contacts_total_retained` (production parts only)
+  must be present and zero, `wall_r3_per_window` must be present, and `s = d(O3-C4) + d(C1-C6)`, recomputed from
+  each labelled frame's coordinates (solute atoms 2,3,0,5, 0-based), must not exceed `r3` of its own window. The
+  B2 labels do not carry `d_sum_A`, so nothing is taken from the frame metadata.
+- A diagnostic input only warns.
+
+Cross-window pairs (s > r3 of another window, with the harmonic bias already huge) are not gated. The exact
+treatment is the wall term in the bias matrix, u_j = harmonic_j + wall_j(s), a separate Stage E change.

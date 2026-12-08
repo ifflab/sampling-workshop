@@ -66,6 +66,19 @@ def water_data(n=10, npc=30):
     return frames, ml, pc
 
 
+def stage_d_ids(frames, ml, pc, run, phase):
+    """Rename frames to the stage D frame_id convention <run>_<phase>_w<WW>_s<step> consistently."""
+    new = {i["info"]["frame_id"]: f"{run}_{phase}_w{int(i['info']['window_id']):02d}_s{k}"
+           for k, i in enumerate(frames)}
+    fr = [{**f, "info": {**f["info"], "frame_id": new[f["info"]["frame_id"]]}} for f in frames]
+    return (fr, {new[k]: v for k, v in ml.items()}, {new[k]: v for k, v in pc.items()} if pc else pc)
+
+
+def wall_manifest(run, phase, digest, **kw):
+    return {"run_id": run, "phase": phase, "ensemble": "production", "mace_model_sha256": digest,
+            "wall_enabled": False, **kw}
+
+
 def main():
     # 1. unit constant against an independent literal: 1 Eh = 627.5094740631 kcal/mol
     check("eV->kcal/mol agrees with 1 Eh = 627.5094740631 kcal/mol",
@@ -210,8 +223,9 @@ def main():
     f, m, p = water_data(4)
     dig = {fid: mk.snapshot_digest([6], f[k]["pos"], *p[fid]) for k, fid in enumerate(p)}
     md = {fid: {**m[fid], "snapshot_sha256": dig[fid]} for fid in m}
-    o, w = mk.build(f, md, p, CENTERS, KAPPA, "random", ensemble="production", run_id="stage-d-run-1",
-                     mace_model_sha256=H1)
+    fs, mds, ps = stage_d_ids(f, md, p, "stage-d-run-1", "water")
+    o, w = mk.build(fs, mds, ps, CENTERS, KAPPA, "random", ensemble="production", run_id="stage-d-run-1",
+                     mace_model_sha256=H1, wall_manifest=wall_manifest("stage-d-run-1", "water", H1))
     check("production with run id and verified digests accepted",
           str(o["ensemble"]) == "production" and str(o["snapshot_check"]) == "passed (4/4)"
           and not any("DIAGNOSTIC" in x for x in w))
@@ -261,8 +275,9 @@ def main():
     check("a stamp that disagrees with the table digest refused",
           raises(lambda: mk.build(f, md_stamped, p, CENTERS, KAPPA, "random", ensemble="diagnostic",
                                   mace_model_sha256=H2), "more than one MACE model digest"))
-    o, w = mk.build(f, md_stamped, p, CENTERS, KAPPA, "random", ensemble="production", run_id="r",
-                    mace_model_sha256=H1)
+    fs, mds, ps = stage_d_ids(f, md_stamped, p, "r", "water")
+    o, w = mk.build(fs, mds, ps, CENTERS, KAPPA, "random", ensemble="production", run_id="r",
+                    mace_model_sha256=H1, wall_manifest=wall_manifest("r", "water", H1))
     check("matching table digest and stamp accepted and recorded", str(o["mace_model_sha256"]) == H1)
     check("production without any model digest refused",
           raises(lambda: mk.build(f, md, p, CENTERS, KAPPA, "random", ensemble="production", run_id="r"),
@@ -365,6 +380,50 @@ def main():
               abs(c[0] - doc["range_angstrom"][0]) < 1e-9 and abs(c[-1] - doc["range_angstrom"][1]) < 1e-9)
     else:
         print("SKIP real system/rc.json not present")
+
+    # stage D sum-wall guard (review of #85)
+    gf, gm = gas_data(4)
+    gf, gm, _ = stage_d_ids(gf, gm, None, "rn", "gas")
+    win = np.array([int(f["info"]["window_id"]) for f in gf])
+    def at(s_val):  # solute geometry with d(O3-C4) + d(C1-C6) = s_val (atoms 2,3 and 0,5)
+        x = np.zeros((14, 3)); x[3, 0] = s_val / 2; x[0, 1] = 5.0; x[5] = (s_val / 2, 5.0, 0.0); return x
+    def with_pos(s_val):
+        return [{**f, "pos": at(s_val)} for f in gf]
+    on = {"wall_enabled": True, "wall_r3_per_window": [6.0] * 40, "wall_contacts_total_dumpave": 0,
+          "wall_contacts_total_retained": 0}
+    def man(**kw):
+        return {**wall_manifest("rn", "gas", H1), **on, **kw}
+    def chk(fr, m, ens="production"):
+        return mk.check_wall(m, fr, win, ens, "rn", "gas", H1)
+    check("sum_coordinate recomputes d(O3-C4)+d(C1-C6)", abs(mk.sum_coordinate(at(5.0)) - 5.0) < 1e-12)
+    check("wall guard: clean wall-enabled production manifest passes", chk(with_pos(5.0), man()) == [])
+    check("wall guard: explicit wall_enabled=False passes", chk(with_pos(5.0), wall_manifest("rn", "gas", H1)) == [])
+    check("wall guard: production without a manifest refused",
+          raises(lambda: chk(with_pos(5.0), None), "--extraction-manifest"))
+    check("wall guard: diagnostic without a manifest is silent", chk(with_pos(5.0), None, "diagnostic") == [])
+    nokey = {k: v for k, v in man().items() if k != "wall_enabled"}
+    check("wall guard: missing wall_enabled (e.g. the run manifest) refused, never read as off",
+          raises(lambda: chk(with_pos(5.0), {**nokey, "sum_wall_enabled": False}), "wall_enabled"))
+    check("wall guard: non-zero dumpave contacts refused",
+          raises(lambda: chk(with_pos(5.0), man(wall_contacts_total_dumpave=3)), "wall_contacts_total_dumpave"))
+    check("wall guard: non-zero retained contacts refused",
+          raises(lambda: chk(with_pos(5.0), man(wall_contacts_total_retained=1)), "wall_contacts_total_retained"))
+    nocount = {k: v for k, v in man().items() if k != "wall_contacts_total_retained"}
+    check("wall guard: missing count refused", raises(lambda: chk(with_pos(5.0), nocount), "missing"))
+    check("wall guard: frame beyond r3 (recomputed from coordinates, no d_sum_A in info) refused",
+          raises(lambda: chk(with_pos(7.0), man()), "r3"))
+    check("wall guard: manifest of another run refused",
+          raises(lambda: chk(with_pos(5.0), man(run_id="other")), "run_id"))
+    check("wall guard: manifest of another phase refused",
+          raises(lambda: chk(with_pos(5.0), man(phase="water")), "phase"))
+    check("wall guard: manifest of another model refused",
+          raises(lambda: chk(with_pos(5.0), man(mace_model_sha256=H2)), "model digest"))
+    check("wall guard: diagnostic manifest refused for production",
+          raises(lambda: chk(with_pos(5.0), man(ensemble="diagnostic")), "ensemble"))
+    stray = [{**f, "info": {**f["info"], "frame_id": "g0"}} for f in with_pos(5.0)]
+    check("wall guard: frame_id outside the run refused", raises(lambda: chk(stray, man()), "frame_id"))
+    check("wall guard: diagnostic only warns",
+          len(chk(with_pos(7.0), man(wall_contacts_total_dumpave=3), "diagnostic")) == 1)
 
     ok = all(RESULTS)
     print(f"{sum(RESULTS)}/{len(RESULTS)} checks passed")
