@@ -49,10 +49,31 @@ training. **Not an umbrella grid for a PMF**: training and labelling geometries 
   ether. Every frame now carries `h_topology_ok` (1: each H has the same nearest heavy atom as
   in the chain's start structure) and `h_moved` (e.g. `H9:C2->C6`, or `none`). Of the 300
   selected frames, 122 are intact and 178 are migrated; of all 5,500 candidates, 1,931 are
-  intact. All intact selected frames have m ≤ 2.75 Å: m = 2.3 and 2.5 Å are intact in every RC
-  window, m = 2.75 Å only in windows 22–23 (2 of 10 in window 21), and m ≥ 3.0 Å is migrated
-  everywhere. The #65 wall starts at m = 2.8 Å, so the intact frames cover what stage D can
-  reach. This file keeps `selected=1` on all 300 so it still matches the #81 labels. Re-running
+  intact. By restraint target: every intact selected frame has target m ≤ 2.75 Å (m = 2.3 and
+  2.5 Å are intact in every RC window, m = 2.75 Å only in windows 22–23 and 2 of 10 in window 21,
+  m ≥ 3.0 Å is migrated everywhere). Measured, the shorter reactive bond of the 122 intact
+  selected frames spans 2.050–2.803 Å (4 above 2.75 Å). None reaches the #65 sum-wall onset
+  s = |RC0| + 5.6 Å of its own window (closest: 0.070 Å below; KunYang0615's check on #83).
+  The wall is a finite harmonic penalty, so D can still make excursions above the onset that
+  these frames do not cover. This file keeps `selected=1` on all 300 so it still matches the #81 labels. Re-running
   `stretch_windows.py --handoff` now sets `selected=0` on migrated frames, unless
   `--keep-h-migration` is given. This file was rewritten with that flag; positions and all
   earlier keys are unchanged.
+
+## Reactant-side extension of the umbrella grid (#76)
+
+`system/rc.json` gained an additive `umbrella.extension` block: ids 46–68, centres −2.6 … −4.8 Å
+(0.1 Å spacing, same k_amber 50 / k_harmonic 100 as the base grid). `umbrella.centers` (ids 0–45) is
+unchanged. A phase uses the base grid plus the ids in `extension.phases.<phase>`: gas 46–65 (to −4.5 Å),
+water 46–68 (to −4.8 Å). Neighbours come from sorting by centre: the RC-neighbour of w00 (−2.5 Å) is
+w46 (−2.6 Å), not w45. `make_windows.py --phase P` writes the base grid plus the extension of P
+(`--windows 46,...` for the extension only), stores the phase with every window id, and its
+`windows.json` "grid" covers the whole grid of P. `b1common.load_rc` validates the block (ids unique
+and contiguous from 46, no id or centre shared with the base grid, phase lists inside `window_ids`,
+same force constants).
+
+**Digest of rc.json.** The file bytes change, so any tool that recorded a whole-file hash of
+`rc.json` (e.g. `rc_json_sha256` in stage D `partNN_done.json`) sees a different digest for runs
+prepared before this change, although their centres, k and temperature are identical. For those runs
+use the previous file, `git show 7919aae:system/rc.json` (the last `main` commit before the
+extension), or a Hamiltonian-only digest if stage D adopts one.

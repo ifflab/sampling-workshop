@@ -43,7 +43,7 @@ def read_pinned_native(path):
     return model.eval()
 
 
-def export(native, directory):
+def export(native, directory, *, model_format=FORMAT, source_sha256=NATIVE_SHA256):
     from e3nn.o3 import Irreps
     from mace.tools.scripts_utils import extract_config_mace_model
 
@@ -61,8 +61,8 @@ def export(native, directory):
     np.savez(path, **{key: state[key].detach().cpu().numpy() for key in sorted(state)})
     descriptor = directory / "weights.json"
     write_json(descriptor, {
-        "format": FORMAT, "dtype": "float32", "model_class": "ScaleShiftMACE",
-        "architecture": cfg, "versions": VERSIONS, "source_model_sha256": NATIVE_SHA256,
+        "format": model_format, "dtype": "float32", "model_class": "ScaleShiftMACE",
+        "architecture": cfg, "versions": VERSIONS, "source_model_sha256": source_sha256,
         "weights": {"file": path.name, "sha256": digest(path)},
     })
     return descriptor
@@ -126,7 +126,7 @@ def compare(native, rebuilt, descriptor, validation):
     passed = all(maxima[key]["absolute_difference"] <= bound for key, bound in LIMITS.items())
     result = {
         "device": "cpu", "dtype": "float32", "versions": {k: version(k) for k in ("mace-torch", "torch", "e3nn", "numpy", "ase")},
-        "native_sha256": NATIVE_SHA256, "descriptor_sha256": digest(descriptor),
+        "native_sha256": json.loads(descriptor.read_bytes())["source_model_sha256"], "descriptor_sha256": digest(descriptor),
         "weights_sha256": digest(descriptor.with_name("state_dict.npz")), "valid_extxyz_sha256": VALID_SHA256,
         "per_frame": {"file": per_frame.name, "sha256": digest(per_frame)},
         "validation_frames": len(records), "force_components": components, "maximum_absolute_difference": maxima,
@@ -135,7 +135,7 @@ def compare(native, rebuilt, descriptor, validation):
     write_json(descriptor.with_name("weights_parity.json"), result)
     print(json.dumps(result, indent=2))
     if not passed:
-        raise ValueError("gas-v1 CPU float32 parity threshold exceeded")
+        raise ValueError("CPU float32 parity threshold exceeded")
 
 
 def main():

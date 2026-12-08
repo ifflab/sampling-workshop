@@ -2,3 +2,6 @@
 /models/stage-c-gas-v1/state_dict.npz -text
 /models/stage-c-gas-v1/weights_parity.json text eol=lf
 /models/stage-c-gas-v1/weights_parity_frames.csv text eol=lf
+/models/stage-c-gas-v2/*.json text eol=lf
+/models/stage-c-gas-v2/*.csv text eol=lf
+/models/stage-c-gas-v2/state_dict.npz -text
