@@ -42,6 +42,7 @@ import argparse
 import csv
 import hashlib
 import os
+import re
 import sys
 
 import numpy as np
@@ -145,7 +146,7 @@ def read_ml_table(path):
             fid = row.pop("frame_id")
             if fid in table:
                 raise InputError(f"duplicate frame_id {fid} in the ML table")
-            table[fid] = {k: ((v if k == "snapshot_sha256" else float(v)) if v not in ("", None) else None)
+            table[fid] = {k: ((v if k in ("snapshot_sha256", "mace_model_sha256") else float(v)) if v not in ("", None) else None)
                           for k, v in row.items()}
     return table
 
@@ -167,6 +168,8 @@ def read_mace_csv(path):
                           "rc": float(row["rc_A"])}
             if row.get("snapshot_sha256"):
                 table[fid]["snapshot_sha256"] = row["snapshot_sha256"]
+            if row.get("mace_model_sha256"):
+                table[fid]["mace_model_sha256"] = row["mace_model_sha256"]
     return table
 
 
@@ -208,7 +211,7 @@ def merge_tables(*tables):
 
 
 def build(frames, ml, pc=None, centers=None, kappa=None, selection="unknown", skip_pc_check=False,
-          ensemble="diagnostic", run_id=None, temperature=None):
+          ensemble="diagnostic", run_id=None, temperature=None, mace_model_sha256=None):
     """frames: list from b2_io.read_extxyz. Returns (dict of arrays, list of warnings).
 
     ensemble: "production" = frames sampled by the stage D ML/MM run `run_id` (requires a run id,
@@ -300,6 +303,24 @@ def build(frames, ml, pc=None, centers=None, kappa=None, selection="unknown", sk
                                      " the embedding terms do not cancel")
             pc_check = "passed"
 
+    # One vacuum Hamiltonian for the whole input: the model digest is its identity (stage D records it
+    # as mace_model_sha256). Two models in one reweighting would make dE meaningless.
+    models = {ml[fid].get("mace_model_sha256") for fid in ids} - {None}
+    if mace_model_sha256:
+        if not re.fullmatch("[a-f0-9]{64}", mace_model_sha256):
+            raise InputError("--mace-model-sha256 must be a 64-digit lowercase hex SHA-256")
+        models.add(mace_model_sha256)
+    if len(models) > 1:
+        raise InputError("more than one MACE model digest in the input "
+                         f"({', '.join(sorted(m[:12] for m in models))}...): v1 and v2 (or any two models) "
+                         "must never be mixed in one reweighting")
+    if ensemble == "production" and not models:
+        raise InputError("a production ensemble needs the MACE model digest (a mace_model_sha256 column in "
+                         "the stage C table, or --mace-model-sha256 from the stage D manifest)")
+    mace_digest = next(iter(models)) if models else ""
+    if not models:
+        warnings.append("no MACE model digest given: the vacuum Hamiltonian is not identified")
+
     n_digest = 0
     for fr, fid in zip(frames, ids):
         want = ml[fid].get("snapshot_sha256")
@@ -349,6 +370,7 @@ def build(frames, ml, pc=None, centers=None, kappa=None, selection="unknown", sk
         "source_id": np.array(sources), "ensemble": np.array(ensemble),
         **({"temperature": np.array(float(temperature))} if temperature is not None else {}),
         "run_id": np.array(run_id or ""), "snapshot_check": np.array(snapshot_check),
+        "mace_model_sha256": np.array(mace_digest),
     }
     return out, warnings
 
@@ -370,6 +392,9 @@ def parse_args(argv=None):
     p.add_argument("--run-id", default=None, help="identifier of the stage D run/model (production)")
     p.add_argument("--selection", choices=("random", "uncertainty", "unknown"), default="unknown")
     p.add_argument("--skip-pc-check", action="store_true")
+    p.add_argument("--mace-model-sha256", default=None,
+                   help="digest of the MACE model (stage D manifest mace_model_sha256); required for production "
+                        "unless the stage C table has a mace_model_sha256 column")
     return p.parse_args(argv)
 
 
@@ -399,7 +424,8 @@ def main(argv=None):
         if not tables:
             raise InputError("give --ml, or --mace-csv (and --emle-json for water)")
         out, warnings = build(frames, merge_tables(*tables), pc, centers, kappa,
-                              args.selection, args.skip_pc_check, args.ensemble, args.run_id, temperature)
+                              args.selection, args.skip_pc_check, args.ensemble, args.run_id, temperature,
+                              args.mace_model_sha256)
     except InputError as exc:
         sys.stderr.write(f"ERROR: {exc}\n")
         return 1
