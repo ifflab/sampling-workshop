@@ -1,0 +1,368 @@
+{
+  "model_file": "models/stage-c-gas-v1.model",
+  "model_bytes": 639292,
+  "model_sha256": "67df93eb8482866f33b1dd16baa4ebf29c138e79555235e215d68fbd4f6e9869",
+  "compute": {
+    "device": "NVIDIA GeForce RTX 4070 Laptop GPU",
+    "gpu_count": 1,
+    "fit_wall_time_allocation_seconds": 900,
+    "both_invocations_wall_seconds": 745.497,
+    "prior_workshop_gpu_smoke_seconds": 62.85,
+    "cumulative_workshop_gpu_seconds_before_heldout_evaluation": 808.35
+  },
+  "source_blob_sha256_at_data_commit": {
+    "scripts/c_prepare.py": "e096629d9b3efc0d09d3b8d706b3b97f9a3c4840291680441fd9c492dc8a6fef",
+    "scripts/c_train.py": "25bb2be7e77f07f8ae268401d5a33b3c0117b09859495bcc575cf43dc1af9b54",
+    "data/gas.extxyz": "c3722507b52b17f3b56de241c5eba621ff7ac505d4d71452d793628fb28be1cf",
+    "system/reactant.xyz": "57f6b62726407f2a974a85a6849f656fcbda13d2cea0aec53726930bbe5cdb14"
+  },
+  "coverage": {
+    "seed": 2026,
+    "level": "r2SCAN-3c / ORCA 6.1.0",
+    "accepted_levels": [
+      "r2SCAN-3c / ORCA 6.1.0"
+    ],
+    "actual_levels": [
+      "r2SCAN-3c / ORCA 6.1.0"
+    ],
+    "inputs": [
+      {
+        "name": "gas.extxyz",
+        "sha256": "c3722507b52b17f3b56de241c5eba621ff7ac505d4d71452d793628fb28be1cf"
+      }
+    ],
+    "ordered_atomic_numbers": [
+      6,
+      6,
+      8,
+      6,
+      6,
+      6,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "units": {
+      "energy": "eV",
+      "forces": "eV/Angstrom",
+      "positions": "Angstrom",
+      "rc": "Angstrom"
+    },
+    "rc_region_edges_A": [
+      -1.0,
+      0.45
+    ],
+    "rc_regions": [
+      "reactant-side",
+      "transition-region",
+      "product-side"
+    ],
+    "splits": {
+      "train": {
+        "gas": {
+          "frames": 1585,
+          "level_counts": {
+            "r2SCAN-3c / ORCA 6.1.0": 1585
+          },
+          "sources": 32,
+          "windows": [
+            "0",
+            "1",
+            "10",
+            "11",
+            "12",
+            "13",
+            "15",
+            "16",
+            "17",
+            "18",
+            "19",
+            "2",
+            "21",
+            "22",
+            "24",
+            "25",
+            "27",
+            "28",
+            "29",
+            "3",
+            "30",
+            "33",
+            "34",
+            "36",
+            "39",
+            "4",
+            "40",
+            "42",
+            "44",
+            "5",
+            "8",
+            "9"
+          ],
+          "rc_range_A": [
+            -2.6863816907563463,
+            2.09388971899152
+          ],
+          "rc_region_counts": [
+            721,
+            275,
+            589
+          ]
+        },
+        "water": {
+          "frames": 0,
+          "level_counts": {
+            "r2SCAN-3c / ORCA 6.1.0": 0
+          },
+          "sources": 0,
+          "windows": [],
+          "rc_range_A": null,
+          "rc_region_counts": [
+            0,
+            0,
+            0
+          ]
+        }
+      },
+      "valid": {
+        "gas": {
+          "frames": 350,
+          "level_counts": {
+            "r2SCAN-3c / ORCA 6.1.0": 350
+          },
+          "sources": 7,
+          "windows": [
+            "14",
+            "26",
+            "31",
+            "35",
+            "37",
+            "38",
+            "45"
+          ],
+          "rc_range_A": [
+            -1.4258493081508667,
+            2.1910433217056844
+          ],
+          "rc_region_counts": [
+            50,
+            7,
+            293
+          ]
+        },
+        "water": {
+          "frames": 0,
+          "level_counts": {
+            "r2SCAN-3c / ORCA 6.1.0": 0
+          },
+          "sources": 0,
+          "windows": [],
+          "rc_range_A": null,
+          "rc_region_counts": [
+            0,
+            0,
+            0
+          ]
+        }
+      },
+      "test": {
+        "gas": {
+          "frames": 350,
+          "level_counts": {
+            "r2SCAN-3c / ORCA 6.1.0": 350
+          },
+          "sources": 7,
+          "windows": [
+            "20",
+            "23",
+            "32",
+            "41",
+            "43",
+            "6",
+            "7"
+          ],
+          "rc_range_A": [
+            -2.0727244217029384,
+            2.019824879290133
+          ],
+          "rc_region_counts": [
+            100,
+            98,
+            152
+          ]
+        },
+        "water": {
+          "frames": 0,
+          "level_counts": {
+            "r2SCAN-3c / ORCA 6.1.0": 0
+          },
+          "sources": 0,
+          "windows": [],
+          "rc_range_A": null,
+          "rc_region_counts": [
+            0,
+            0,
+            0
+          ]
+        }
+      }
+    },
+    "reference_xyz": {
+      "name": "reactant.xyz",
+      "sha256": "57f6b62726407f2a974a85a6849f656fcbda13d2cea0aec53726930bbe5cdb14"
+    }
+  },
+  "prepared_extxyz_sha256": {
+    "train": "16602f2ada54e9f9cfb8fb56f87b1ab76c9ea5738cbce81180f2cb70a03a8356",
+    "valid": "df818efbf938fd774cd9f776ce8498d9d261383e53eb14ab435be60f11afc7a2",
+    "test": "ed99eaca9a98bdf559b20108e49c25f985cddf4e7325030611fba4b76a1b24d7"
+  },
+  "split_assignment_sha256": {
+    "c_prepare_csv_crlf": "606191e07e9c8158f7f8528e12ec026a3cb7222887e3af5b23e7e6cf824cb448",
+    "published_csv_lf": "19675ed8790bbb65d029c511dee77b28729129e157df97f7c92f0b76555109fe"
+  },
+  "chair_ts_band": {
+    "center_A": -0.43289447060686914,
+    "half_width_A": 0.1,
+    "frame_counts": {
+      "train": 21,
+      "valid": 0,
+      "test": 4
+    }
+  },
+  "separate_targeted_validation": {
+    "source_id": "b1-ts-val-gas-r01",
+    "n_frames": 12,
+    "labels_at_data_commit": "data/stage_c_ts_gas.extxyz"
+  },
+  "candidates": {
+    "baseline": {
+      "training": {
+        "purpose": "stage C fit",
+        "code_commit": "6ac583cec161a8e976a0923bb3173611fd6c0eee",
+        "runner_sha256": "25bb2be7e77f07f8ae268401d5a33b3c0117b09859495bcc575cf43dc1af9b54",
+        "data_commit": "6ac583cec161a8e976a0923bb3173611fd6c0eee",
+        "split_sha256": {
+          "train.extxyz": "16602f2ada54e9f9cfb8fb56f87b1ab76c9ea5738cbce81180f2cb70a03a8356",
+          "valid.extxyz": "df818efbf938fd774cd9f776ce8498d9d261383e53eb14ab435be60f11afc7a2"
+        },
+        "versions": {
+          "mace-torch": "0.3.17",
+          "torch": "2.14.1",
+          "ase": "3.30.0"
+        },
+        "settings": {
+          "name": "stage_c",
+          "model": "MACE",
+          "num_interactions": 2,
+          "hidden_irreps": "32x0e + 32x1o",
+          "correlation": 2,
+          "r_max": 5.0,
+          "E0s": "average",
+          "energy_key": "REF_energy",
+          "forces_key": "REF_forces",
+          "energy_weight": 1.0,
+          "forces_weight": 100.0,
+          "default_dtype": "float32",
+          "batch_size": 16,
+          "valid_batch_size": 16,
+          "max_num_epochs": 20,
+          "seed": 2026,
+          "num_workers": 0,
+          "device": "cuda",
+          "plot": false
+        },
+        "time_limit_minutes": 14.5,
+        "status": "completed",
+        "exit_code": 0,
+        "wall_seconds": 288.28
+      },
+      "model_sha256": "01106ffd7f199094781ae0d9556d572ac4f7b157ee27fb35176ef32508f7d1e7",
+      "selected_epoch_zero_based": 12,
+      "epochs_evaluated": 20,
+      "selected_epoch_validation": {
+        "loss": 0.042192891240119934,
+        "energy_mae_eV_per_frame": 0.23898158967494965,
+        "energy_rmse_eV_per_frame": 0.2447013407945633,
+        "force_component_mae_eV_per_A": 0.06017274037003517,
+        "force_component_rmse_eV_per_A": 0.0818638801574707,
+        "energy_mae_eV_per_atom": 0.017070112749934196,
+        "energy_rmse_eV_per_atom": 0.017478667199611664
+      },
+      "launcher_wall_seconds": 288.948
+    },
+    "energy100": {
+      "training": {
+        "purpose": "stage C fit",
+        "code_commit": "6ac583cec161a8e976a0923bb3173611fd6c0eee",
+        "runner_sha256": "6fb4a61935690e37980a2bbe23115e1357319c1142836bb606f539a8070de0b2",
+        "data_commit": "6ac583cec161a8e976a0923bb3173611fd6c0eee",
+        "split_sha256": {
+          "train.extxyz": "16602f2ada54e9f9cfb8fb56f87b1ab76c9ea5738cbce81180f2cb70a03a8356",
+          "valid.extxyz": "df818efbf938fd774cd9f776ce8498d9d261383e53eb14ab435be60f11afc7a2"
+        },
+        "versions": {
+          "mace-torch": "0.3.17",
+          "torch": "2.14.1",
+          "ase": "3.30.0"
+        },
+        "settings": {
+          "name": "stage_c",
+          "model": "MACE",
+          "num_interactions": 2,
+          "hidden_irreps": "32x0e + 32x1o",
+          "correlation": 2,
+          "r_max": 5.0,
+          "E0s": "average",
+          "energy_key": "REF_energy",
+          "forces_key": "REF_forces",
+          "energy_weight": 100.0,
+          "forces_weight": 100.0,
+          "default_dtype": "float32",
+          "batch_size": 16,
+          "valid_batch_size": 16,
+          "max_num_epochs": 32,
+          "seed": 2026,
+          "num_workers": 0,
+          "device": "cuda",
+          "plot": false
+        },
+        "time_limit_minutes": 9.75,
+        "status": "completed",
+        "exit_code": 0,
+        "wall_seconds": 455.82
+      },
+      "model_sha256": "67df93eb8482866f33b1dd16baa4ebf29c138e79555235e215d68fbd4f6e9869",
+      "selected_epoch_zero_based": 30,
+      "epochs_evaluated": 32,
+      "selected_epoch_validation": {
+        "loss": 0.02510652504861355,
+        "energy_mae_eV_per_frame": 0.06055803596973419,
+        "energy_rmse_eV_per_frame": 0.06830362975597382,
+        "force_component_mae_eV_per_A": 0.04661334678530693,
+        "force_component_rmse_eV_per_A": 0.06299309432506561,
+        "energy_mae_eV_per_atom": 0.004325573798269033,
+        "energy_rmse_eV_per_atom": 0.0048788306303322315
+      },
+      "launcher_wall_seconds": 456.549
+    }
+  },
+  "model_selection": {
+    "chosen": "energy100",
+    "partition": "valid",
+    "rule_fixed_before_test_evaluation": "Choose energy100 only when validation total-energy RMSE is lower than baseline and validation force-component RMSE is at most 0.10 eV/Angstrom."
+  },
+  "energy100_runner": {
+    "base_code_commit": "6ac583cec161a8e976a0923bb3173611fd6c0eee",
+    "base_runner": "scripts/c_train.py",
+    "base_runner_sha256": "25bb2be7e77f07f8ae268401d5a33b3c0117b09859495bcc575cf43dc1af9b54",
+    "actual_runner_sha256": "6fb4a61935690e37980a2bbe23115e1357319c1142836bb606f539a8070de0b2",
+    "unified_diff_sha256": "ce2fc3d64ce73727b1333829716f5cb763db0d537e9dd2de11a99967bee01297",
+    "unified_diff_utf8": "--- a/scripts/c_train.py\n+++ b/scripts/c_train.py\n@@ -24,7 +24,7 @@\n         \"name\": \"stage_c\", \"model\": \"MACE\", \"num_interactions\": 2,\n         \"hidden_irreps\": \"32x0e + 32x1o\", \"correlation\": 2, \"r_max\": 5.0,\n         \"E0s\": \"average\", \"energy_key\": \"REF_energy\", \"forces_key\": \"REF_forces\",\n-        \"energy_weight\": 1.0, \"forces_weight\": 100.0, \"default_dtype\": args.dtype,\n+        \"energy_weight\": 100.0, \"forces_weight\": 100.0, \"default_dtype\": args.dtype,\n         \"batch_size\": args.batch_size, \"valid_batch_size\": args.batch_size,\n         \"max_num_epochs\": args.epochs, \"seed\": args.seed, \"num_workers\": 0,\n         \"device\": args.device, \"plot\": False,\n"
+  }
+}
