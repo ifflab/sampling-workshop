@@ -92,8 +92,9 @@ def reweighted_pmf(rc, window, centers, kappas, dE, kT, edges, n_boot=100, seed=
     w = frame_weights(dE, kT)
     x, F_ml, _ = pmf.wham(rc, window, centers, kappas, kT, edges)
     _, F_dft, _ = pmf.wham(rc, window, centers, kappas, kT, edges, weights=w)
-    bs_ml = pmf.bootstrap(rc, window, centers, kappas, kT, edges, None, n_boot, seed, ts_window)
-    bs_dft = pmf.bootstrap(rc, window, centers, kappas, kT, edges, w, n_boot, seed, ts_window)
+    lower = float(np.min(centers))  # first sampled centre (empty windows were dropped above)
+    bs_ml = pmf.bootstrap(rc, window, centers, kappas, kT, edges, None, n_boot, seed, ts_window, lower)
+    bs_dft = pmf.bootstrap(rc, window, centers, kappas, kT, edges, w, n_boot, seed, ts_window, lower)
     return {
         "x": x, "F_ml": F_ml, "F_dft": F_dft,
         "F_ml_err": bs_ml["F_err"], "F_dft_err": bs_dft["F_err"],
@@ -101,6 +102,8 @@ def reweighted_pmf(rc, window, centers, kappas, dE, kT, edges, n_boot=100, seed=
         "barrier_dft": pmf.barrier(x, F_dft, ts_window)[0], "barrier_dft_err": bs_dft["barrier_err"],
         "n_valid_ml": bs_ml["n_valid"], "n_valid_dft": bs_dft["n_valid"], "n_boot": n_boot,
         "n_failed_ml": bs_ml["n_failed"], "n_failed_dft": bs_dft["n_failed"],
+        "coverage_ml": pmf.coverage_verdict(pmf.edge_diagnostic(x, F_ml, lower, kT=kT), bs_ml["edge_rises"], kT),
+        "coverage_dft": pmf.coverage_verdict(pmf.edge_diagnostic(x, F_dft, lower, kT=kT), bs_dft["edge_rises"], kT),
     }
 
 
@@ -158,6 +161,7 @@ def main(argv=None):
         if r[f"n_failed_{key}"]:
             print(f"# resamples that left a window without samples in the histogram {tag}: "
                   f"{r[f'n_failed_{key}']}/{r['n_boot']}")
+        pmf.print_coverage(f" {tag}", r[f"coverage_{key}"])
 
 
 if __name__ == "__main__":

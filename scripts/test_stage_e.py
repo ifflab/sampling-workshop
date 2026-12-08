@@ -257,6 +257,37 @@ def main():
                         float("# barrier" in buf.getvalue() and "UNAVAILABLE" not in buf.getvalue()
                               and "nan" in buf.getvalue()), 1.0, 0)  # errors are NaN, not a crash
 
+        # basin-truncation screen (proposal #42): a plateau running to the first centre is UNRESOLVED,
+        # a basin with a wall inside the grid passes, and missing information is never a pass
+        xs = np.arange(-2.5, 0.0, 0.05)
+        kt = pmf.KB * 300.0
+        wall = 0.5 * 40.0 * (xs + 1.8) ** 2   # minimum at -1.8: 0.7 A inside the first centre, steep wall
+        flat = np.zeros_like(xs)               # plateau to the edge, like the B1 gas PMF
+        d_wall, d_flat = pmf.edge_diagnostic(xs, wall, -2.5, kT=kt), pmf.edge_diagnostic(xs, flat, -2.5, kT=kt)
+        ok &= check("edge rise of a walled basin is large", float(d_wall["rise"] > 3 * kt), 1.0, 0)
+        ok &= check("walled basin passes the screen with resolved bootstrap bounds",
+                    float(pmf.coverage_verdict(d_wall, np.full(50, d_wall["rise"]), kt)[0]), 1.0, 0)
+        ok &= check("plateau to the first centre is UNRESOLVED",
+                    float(not pmf.coverage_verdict(d_flat, np.full(50, d_flat["rise"]), kt)[0]), 1.0, 0)
+        ok &= check("no bootstrap replicates is UNRESOLVED, not a pass",
+                    float(not pmf.coverage_verdict(d_wall, [], kt)[0]), 1.0, 0)
+        ok &= check("unsampled reactant region is UNRESOLVED",
+                    float(not pmf.coverage_verdict(pmf.edge_diagnostic(xs, np.where(xs < -2.2, np.nan, wall), -2.5, kT=kt), [1.0] * 50, kt)[0]), 1.0, 0)
+        near = pmf.edge_diagnostic(xs, 0.5 * 40.0 * (xs + 2.4) ** 2, -2.5, kT=kt)  # minimum 0.1 A from the edge
+        ok &= check("minimum within 0.3 A of the first centre is UNRESOLVED even with a wall",
+                    float(not pmf.coverage_verdict(near, np.full(50, 99.0), kt)[0]), 1.0, 0)
+        # the CLI states the verdict; the full-basin synthetic grid must print one of the two lines
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            pmf.main([path3, "--bootstrap", "25"])
+        ok &= check("pmf.py CLI prints a reactant-basin coverage line",
+                    float("# reactant-basin coverage" in buf.getvalue()), 1.0, 0)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            pmf.main([path3, "--bootstrap", "0"])
+        ok &= check("--bootstrap 0 gives UNRESOLVED coverage (no resamples), not a pass",
+                    float("UNRESOLVED" in buf.getvalue()), 1.0, 0)
+
     print("ALL PASSED" if ok else "SOME CHECKS FAILED")
     return 0 if ok else 1
 
