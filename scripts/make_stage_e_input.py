@@ -1,0 +1,351 @@
+#!/usr/bin/env python3
+"""Build the input .npz of pmf.py / reweight.py from B2 labels and ML/MM predictions.
+
+For frames sampled by ML/MM in umbrella window i, everything identical on the DFT/MM
+and ML/MM side cancels (MM-MM, GAFF2 Lennard-Jones, same solute geometry), so
+
+    dE = [E_vac(r2SCAN-3c) - E_vac(MACE)] + [e_int(r2SCAN-3c) - e_int(EMLE)]
+
+Gas phase: only the first bracket. Water: both brackets, with e_int = energy_emb -
+energy_vac from B2 and e_int(EMLE) the EMLE embedding energy of the same frame.
+The second bracket only cancels if both sides used the same MM point charges, so the
+number of charges in the B2 sidecar must equal the one EMLE used (column n_pc).
+
+Inputs
+  labels   B2 output data/<name>.extxyz (eV; one phase per file)
+  --mace-csv / --emle-json  the stage C outputs (c_mace_eval.py, c_emle.py) read directly; they
+           carry the reference energies they were evaluated against, which are compared with the
+           labels (same frame, 1e-5 eV).
+  --ml     CSV (or .npz) with columns  frame_id, e_vac_mace [, e_int_emle, n_pc, rc]  in eV.
+           e_int_emle and n_pc are required for water frames. rc, if given, is compared
+           with the label's rc (must agree to 1e-3 A).
+  --pc     B2 point-charge sidecar (default: <labels without .extxyz>_pc.npz), water only
+Window centres/force constants: --centers LO HI N and --kappa K (kcal/mol/A^2, E = 0.5 k
+(x - x0)^2). window_id of the labels must be the index into the centres (0..N-1).
+
+Output .npz (numpy only, no pickles): rc, window, centers, kappas, dE (kcal/mol), frame_id,
+phase, level, selection, pc_check, n_per_window.
+
+--ensemble production --run-id ID declares that the frames were sampled by the stage D ML/MM
+run ID; it is refused for a stage B1 source_id (DFTB2/MM, a different Hamiltonian) and when a
+frame lacks snapshot_sha256 (see snapshot_digest(): ordered atoms/coordinates and, for water,
+MM charges/coordinates). Anything else must be --ensemble diagnostic and is marked as such.
+A snapshot_sha256 column, when present, is verified in both modes.
+
+The reweighting is unbiased only if the labelled frames are a random subset of each window;
+declare it with --selection random|uncertainty|unknown (default unknown, with a warning).
+"""
+
+import argparse
+import csv
+import hashlib
+import os
+import sys
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import b2_io  # noqa: E402
+
+HARTREE_TO_EV = b2_io.HARTREE_TO_EV
+EV_TO_KCAL = 23.06054801  # 96.485332123 kJ/mol per eV / 4.184 kJ/kcal (CODATA 2018)
+RC_TOL = 1e-3  # A
+REF_TOL = 1e-5  # eV, reference energies in the ML table vs the labels
+WINDOW_DRIFT_WARN = 0.2  # A between a window's mean rc and its centre
+
+
+PRODUCTION_REJECT_PREFIXES = ("b1",)  # source_id prefixes of stage B1 (DFTB2/MM seed) sampling
+DIGEST_DECIMALS = 8
+
+
+class InputError(ValueError):
+    pass
+
+
+def snapshot_digest(numbers, pos, q=None, site_pos=None):
+    """sha256 of one frame: ordered solute atomic numbers and coordinates (A) and, for water
+    frames, the ordered MM site charges (e) and coordinates (A).
+
+    Serialisation (so stage C and B2 can reproduce it): little-endian int64 atomic numbers, then
+    float64 values rounded to 8 decimals in C order for pos, q, site_pos, concatenated.
+    """
+    h = hashlib.sha256()
+    h.update(np.asarray(numbers, "<i8").tobytes())
+    for a in (pos, q, site_pos):
+        if a is not None:
+            h.update(np.round(np.asarray(a, float), DIGEST_DECIMALS).astype("<f8").tobytes())
+    return h.hexdigest()
+
+
+def read_ml_table(path):
+    """Returns {frame_id: {column: value}} from a CSV or .npz table."""
+    if path.endswith(".npz"):
+        d = np.load(path, allow_pickle=False)
+        cols = {k: d[k] for k in d.files}
+        ids = [str(f) for f in cols["frame_id"]]
+        if len(set(ids)) != len(ids):
+            raise InputError("duplicate frame_id in the ML table")
+        return {f: {k: (v[i].item() if hasattr(v[i], "item") else v[i])
+                    for k, v in cols.items() if k != "frame_id"} for i, f in enumerate(ids)}
+    table = {}
+    with open(path, newline="") as fh:
+        for row in csv.DictReader(fh):
+            fid = row.pop("frame_id")
+            if fid in table:
+                raise InputError(f"duplicate frame_id {fid} in the ML table")
+            table[fid] = {k: ((v if k == "snapshot_sha256" else float(v)) if v not in ("", None) else None)
+                          for k, v in row.items()}
+    return table
+
+
+def read_mace_csv(path):
+    """Stage C `mace_frames.csv` (c_mace_eval.py) -> ML-table rows.
+
+    predicted_energy_eV -> e_vac_mace; reference_energy_eV -> ref_e_vac (same-frame check);
+    rc_A -> rc.
+    """
+    table = {}
+    with open(path, newline="") as fh:
+        for row in csv.DictReader(fh):
+            fid = row["frame_id"]
+            if fid in table:
+                raise InputError(f"duplicate frame_id {fid} in {os.path.basename(path)}")
+            table[fid] = {"e_vac_mace": float(row["predicted_energy_eV"]),
+                          "ref_e_vac": float(row["reference_energy_eV"]),
+                          "rc": float(row["rc_A"])}
+            if row.get("snapshot_sha256"):
+                table[fid]["snapshot_sha256"] = row["snapshot_sha256"]
+    return table
+
+
+def read_emle_json(path):
+    """Stage C EMLE report (c_emle.py) -> ML-table rows for water frames.
+
+    predicted_eV (static + induced) -> e_int_emle; reference_eV -> ref_e_int (same-frame check);
+    n_mm_sites -> n_pc; rc_A -> rc.
+    """
+    import json
+    with open(path) as fh:
+        report = json.load(fh)
+    table = {}
+    for row in report["frames"]:
+        fid = str(row["frame_id"])
+        if fid in table:
+            raise InputError(f"duplicate frame_id {fid} in {os.path.basename(path)}")
+        table[fid] = {"e_int_emle": float(row["predicted_eV"]), "ref_e_int": float(row["reference_eV"]),
+                      "n_pc": float(row["n_mm_sites"]), "rc": float(row["rc_A"])}
+        if row.get("snapshot_sha256"):
+            table[fid]["snapshot_sha256"] = row["snapshot_sha256"]
+    return table
+
+
+def merge_tables(*tables):
+    """Merge per-frame rows from several tables; a key given twice must agree."""
+    merged = {}
+    for table in tables:
+        for fid, row in table.items():
+            dst = merged.setdefault(fid, {})
+            for k, v in row.items():
+                same = (v == dst.get(k)) if isinstance(v, str) else (
+                    k not in dst or v is None or dst[k] is None or abs(v - dst[k]) <= 1e-9)
+                if k in dst and v is not None and dst[k] is not None and not same:
+                    raise InputError(f"{fid}: {k} differs between the tables ({dst[k]} vs {v})")
+                if dst.get(k) is None:
+                    dst[k] = v
+    return merged
+
+
+def build(frames, ml, pc=None, centers=None, kappa=None, selection="unknown", skip_pc_check=False,
+          ensemble="diagnostic", run_id=None):
+    """frames: list from b2_io.read_extxyz. Returns (dict of arrays, list of warnings).
+
+    ensemble: "production" = frames sampled by the stage D ML/MM run `run_id` (requires a run id,
+    no stage B1 source_id, and a snapshot_sha256 for every frame); "diagnostic" = anything else
+    (e.g. interface tests on B1 or held-out frames), marked as such in the output.
+    """
+    warnings = []
+    if ensemble not in ("production", "diagnostic"):
+        raise InputError(f"ensemble must be production or diagnostic, got {ensemble!r}")
+    if ensemble == "production" and not run_id:
+        raise InputError("a production ensemble needs --run-id (the stage D ML/MM run that sampled the frames)")
+    if not frames:
+        raise InputError("no labelled frames")
+    infos = [fr["info"] for fr in frames]
+    ids = [str(i["frame_id"]) for i in infos]
+    if len(set(ids)) != len(ids):
+        raise InputError("duplicate frame_id in the labels")
+    phases = {str(i["phase"]) for i in infos}
+    if len(phases) != 1:
+        raise InputError(f"labels mix phases {sorted(phases)}; build one input per phase")
+    phase = phases.pop()
+    if phase not in ("gas", "water"):
+        raise InputError(f"unknown phase {phase!r}")
+    levels = {str(i["level"]) for i in infos}
+    if len(levels) != 1:
+        raise InputError(f"labels mix reference levels {sorted(levels)}")
+    level = levels.pop()
+    sources = [str(i.get("source_id", "")) for i in infos]
+    if ensemble == "production":
+        bad = [x for x in sources if x.lower().startswith(PRODUCTION_REJECT_PREFIXES)]
+        if bad:
+            raise InputError(f"production ensemble, but source_id {bad[0]!r} is from stage B1 "
+                             "(different Hamiltonian); use --ensemble diagnostic")
+    if any(int(i.get("selected", 1)) == 0 for i in infos):
+        raise InputError("a frame with selected = 0 is in the labels")
+    centers = np.asarray(centers, float)
+
+    window = np.array([int(i["window_id"]) for i in infos])
+    if window.min() < 0 or window.max() >= len(centers):
+        raise InputError(f"window_id outside 0..{len(centers) - 1}: window_id must index the centres")
+    rc = np.array([float(i["rc"]) for i in infos])
+
+    missing = [f for f in ids if f not in ml]
+    if missing:
+        raise InputError(f"{len(missing)} labelled frame(s) have no ML prediction, e.g. {missing[:3]}")
+
+    d_vac, d_int = np.zeros(len(ids)), np.zeros(len(ids))
+    for k, (fid, info) in enumerate(zip(ids, infos)):
+        row = ml[fid]
+        if row.get("e_vac_mace") is None:
+            raise InputError(f"{fid}: e_vac_mace missing")
+        if row.get("rc") is not None and abs(row["rc"] - rc[k]) > RC_TOL:
+            raise InputError(f"{fid}: rc differs between labels ({rc[k]:.4f}) and ML table ({row['rc']:.4f}):"
+                             " not the same geometry")
+        if row.get("ref_e_vac") is not None and abs(row["ref_e_vac"] - float(info["energy_vac"])) > REF_TOL:
+            raise InputError(f"{fid}: the ML table was evaluated against a different E_vac "
+                             f"({row['ref_e_vac']:.8f} vs {float(info['energy_vac']):.8f} eV): not the same frame")
+        for name, val in (("energy_vac", info["energy_vac"]), ("e_vac_mace", row["e_vac_mace"])):
+            if not np.isfinite(float(val)):
+                raise InputError(f"{fid}: {name} is not finite")
+        d_vac[k] = float(info["energy_vac"]) - row["e_vac_mace"]
+        if phase == "water":
+            if row.get("e_int_emle") is None:
+                raise InputError(f"{fid}: e_int_emle missing (required for water)")
+            if row.get("ref_e_int") is not None and abs(row["ref_e_int"] - float(info["e_int"])) > REF_TOL:
+                raise InputError(f"{fid}: the EMLE report was evaluated against a different e_int "
+                                 f"({row['ref_e_int']:.8f} vs {float(info['e_int']):.8f} eV): not the same frame")
+            if not np.isfinite([float(info["e_int"]), row["e_int_emle"]]).all():
+                raise InputError(f"{fid}: e_int or e_int_emle is not finite")
+            d_int[k] = float(info["e_int"]) - row["e_int_emle"]
+
+    pc_check = "not applicable (gas)"
+    if phase == "water":
+        if skip_pc_check:
+            pc_check = "SKIPPED"
+            warnings.append("point-charge count check skipped: the second bracket may not cancel")
+        else:
+            if pc is None:
+                raise InputError("water frames need the B2 point-charge sidecar (--pc)")
+            for fid in ids:
+                n_ml = ml[fid].get("n_pc")
+                if n_ml is None:
+                    raise InputError(f"{fid}: n_pc missing in the ML table (use --skip-pc-check to override)")
+                if fid not in pc:
+                    raise InputError(f"{fid}: not in the point-charge sidecar")
+                n_b2 = len(pc[fid][0])
+                if int(round(n_ml)) != n_b2:
+                    raise InputError(f"{fid}: EMLE saw {int(round(n_ml))} point charges, B2 used {n_b2}:"
+                                     " the embedding terms do not cancel")
+            pc_check = "passed"
+
+    n_digest = 0
+    for fr, fid in zip(frames, ids):
+        want = ml[fid].get("snapshot_sha256")
+        if want is None:
+            continue
+        site = pc.get(fid) if (phase == "water" and pc is not None) else None
+        if phase == "water" and site is None:
+            raise InputError(f"{fid}: a snapshot digest is given but the B2 charge record is missing")
+        got = snapshot_digest([b2_io.Z_OF[x] for x in fr["symbols"]], fr["pos"],
+                              *(site if site is not None else (None, None)))
+        if got != want:
+            raise InputError(f"{fid}: snapshot digest differs: the ML table was not evaluated on this "
+                             "solute geometry and MM charge set (moved atom or changed charge)")
+        n_digest += 1
+    if ensemble == "production" and n_digest != len(ids):
+        raise InputError("a production ensemble needs snapshot_sha256 for every frame "
+                         f"({n_digest}/{len(ids)} given); stage C must provide it, see snapshot_digest()")
+    snapshot_check = f"passed ({n_digest}/{len(ids)})" if n_digest else "absent"
+    if ensemble == "diagnostic":
+        warnings.append("DIAGNOSTIC ensemble: not for production barriers")
+        if not n_digest:
+            warnings.append("no snapshot digest in the ML table: same-frame check relies on "
+                            "rc and the reference energies only")
+
+    dE = (d_vac + d_int) * EV_TO_KCAL  # kcal/mol
+
+    counts = np.bincount(window, minlength=len(centers))
+    empty = np.flatnonzero(counts == 0)
+    if empty.size:
+        warnings.append(f"{empty.size} window(s) without labelled frames: {empty.tolist()}")
+    for w in np.flatnonzero(counts > 0):
+        drift = abs(rc[window == w].mean() - centers[w])
+        if drift > WINDOW_DRIFT_WARN:
+            warnings.append(f"window {w}: mean rc is {drift:.2f} A from the centre; "
+                            "is window_id the index into --centers?")
+    if selection == "unknown":
+        warnings.append("selection of labelled frames not declared (--selection): reweighting is "
+                        "unbiased only for a random subset of each window")
+    elif selection == "uncertainty":
+        warnings.append("frames were selected by uncertainty: the per-window weights are biased")
+
+    out = {
+        "rc": rc, "window": window, "centers": centers,
+        "kappas": np.full(len(centers), float(kappa)), "dE": dE,
+        "frame_id": np.array(ids), "phase": np.array(phase), "level": np.array(level),
+        "selection": np.array(selection), "pc_check": np.array(pc_check), "n_per_window": counts,
+        "source_id": np.array(sources), "ensemble": np.array(ensemble),
+        "run_id": np.array(run_id or ""), "snapshot_check": np.array(snapshot_check),
+    }
+    return out, warnings
+
+
+def parse_args(argv=None):
+    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    p.add_argument("labels")
+    p.add_argument("--ml", default=None, help="CSV/npz table (see above)")
+    p.add_argument("--mace-csv", default=None, help="stage C mace_frames.csv (c_mace_eval.py)")
+    p.add_argument("--emle-json", default=None, help="stage C EMLE report (c_emle.py), water only")
+    p.add_argument("--pc", default=None)
+    p.add_argument("--out", required=True)
+    p.add_argument("--centers", type=float, nargs=3, metavar=("LO", "HI", "N"), required=True)
+    p.add_argument("--kappa", type=float, required=True, help="kcal/mol/A^2, E = 0.5 k (x - x0)^2")
+    p.add_argument("--ensemble", choices=("production", "diagnostic"), required=True,
+                   help="production = frames sampled by the stage D ML/MM run given by --run-id")
+    p.add_argument("--run-id", default=None, help="identifier of the stage D run/model (production)")
+    p.add_argument("--selection", choices=("random", "uncertainty", "unknown"), default="unknown")
+    p.add_argument("--skip-pc-check", action="store_true")
+    return p.parse_args(argv)
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    lo, hi, n = args.centers
+    centers = np.linspace(lo, hi, int(n))
+    frames = b2_io.read_extxyz(args.labels)
+    pc_path = args.pc or (args.labels[:-len(".extxyz")] if args.labels.endswith(".extxyz")
+                          else args.labels) + "_pc.npz"
+    pc = b2_io.load_pc(pc_path) if os.path.exists(pc_path) else None
+    try:
+        tables = [read_ml_table(args.ml)] if args.ml else []
+        tables += [read_mace_csv(args.mace_csv)] if args.mace_csv else []
+        tables += [read_emle_json(args.emle_json)] if args.emle_json else []
+        if not tables:
+            raise InputError("give --ml, or --mace-csv (and --emle-json for water)")
+        out, warnings = build(frames, merge_tables(*tables), pc, centers, args.kappa,
+                              args.selection, args.skip_pc_check, args.ensemble, args.run_id)
+    except InputError as exc:
+        sys.stderr.write(f"ERROR: {exc}\n")
+        return 1
+    for w in warnings:
+        sys.stderr.write(f"WARNING: {w}\n")
+    np.savez(args.out, **out)
+    print(f"wrote {args.out}: {len(out['rc'])} frames in {int((out['n_per_window'] > 0).sum())} windows, "
+          f"phase {out['phase']}, level {out['level']}, "
+          f"ensemble {out['ensemble']}, dE mean {out['dE'].mean():.3f} std {out['dE'].std():.3f} kcal/mol, "
+          f"pc check {out['pc_check']}, snapshot check {out['snapshot_check']}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -124,6 +124,9 @@ def main(argv=None):
     nwin = len(d["centers"])
     edges = pmf.make_edges(*args.range, args.bins)
 
+    if "ensemble" in d:
+        print(f"# ensemble: {d['ensemble']} (run {d['run_id'] or 'none'})"
+              + ("  -- DIAGNOSTIC, NOT A PRODUCTION BARRIER" if str(d["ensemble"]) != "production" else ""))
     print("# window  center[A]  dF[kcal/mol]  err   ESS   n90   N   flag")
     for i, (dF, err, ess, n90, n) in enumerate(window_corrections(
             d["dE"], d["window"], nwin, kT, args.bootstrap, args.seed)):
