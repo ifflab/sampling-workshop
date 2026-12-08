@@ -245,6 +245,18 @@ def main():
                     float("# barrier = " in buf.getvalue() and "UNAVAILABLE" not in buf.getvalue()
                           and "valid bootstrap barriers: 3/3" in buf.getvalue()), 1.0, 0)
 
+        # --bootstrap 0: no error bars, but the central fit and the barrier must still print
+        for cli, tag in ((pmf.main, "pmf.py"), (reweight.main, "reweight.py")):
+            pz = os.path.join(tmp, "zero.npz")
+            np.savez(pz, rc=rc46, window=win46, centers=centers46, kappas=np.full(46, 100.0),
+                     dE=np.zeros(len(rc46)))
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                cli([pz, "--bootstrap", "0"])
+            ok &= check(f"{tag} CLI with --bootstrap 0 runs and reports a barrier",
+                        float("# barrier" in buf.getvalue() and "UNAVAILABLE" not in buf.getvalue()
+                              and "nan" in buf.getvalue()), 1.0, 0)  # errors are NaN, not a crash
+
     print("ALL PASSED" if ok else "SOME CHECKS FAILED")
     return 0 if ok else 1
 
