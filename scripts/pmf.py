@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""PMF along the reaction coordinate from harmonic umbrella windows (WHAM).
+
+RC = d(O3-C4) - d(C1-C6) in Angstrom (see README section 1 and issue #4).
+Bias in window i: w_i(x) = 0.5 * kappa_i * (x - center_i)^2, with kappa in
+kcal/mol/A^2 and energies in kcal/mol.
+
+Optional per-frame weights allow the same solver to be used for reweighted
+(e.g. ML/MM -> DFT/MM) ensembles, see reweight.py.
+
+Input: .npz with arrays
+    rc       (N,)  RC of every frame, A
+    window   (N,)  integer window index of every frame (0..W-1)
+    centers  (W,)  window centres, A
+    kappas   (W,)  force constants, kcal/mol/A^2 (scalar is broadcast)
+Frames are assumed decorrelated; bootstrap errors are underestimated otherwise.
+
+Requires numpy and scipy only.
+"""
+
+import argparse
+import sys
+import warnings
+
+import numpy as np
+from scipy.special import logsumexp
+
+KB = 0.0019872041  # kcal / (mol K)
+DEFAULT_TS_WINDOW = (-1.0, 0.5)  # A, where the barrier top is searched
+
+
+def make_edges(lo, hi, nbins):
+    return np.linspace(lo, hi, nbins + 1)
+
+
+def wham(rc, window, centers, kappas, kT, edges, weights=None, tol=1e-9, max_iter=200000):
+    """Weighted WHAM. Returns (bin centres, F in kcal/mol with min 0, f_i in kT).
+
+    Bins without samples get F = inf. Samples outside `edges` are ignored.
+    """
+    rc = np.asarray(rc, float)
+    window = np.asarray(window, int)
+    centers = np.asarray(centers, float)
+    nwin = len(centers)
+    kappas = np.broadcast_to(np.asarray(kappas, float), (nwin,))
+    a = np.ones_like(rc) if weights is None else np.asarray(weights, float)
+
+    xb = 0.5 * (edges[:-1] + edges[1:])
+    idx = np.digitize(rc, edges) - 1
+    ok = (idx >= 0) & (idx < len(xb))
+    n_b = np.bincount(idx[ok], weights=a[ok], minlength=len(xb))
+    n_i = np.bincount(window[ok], weights=a[ok], minlength=nwin)
+    if np.any(n_i <= 0):
+        raise ValueError("a window has no (weighted) samples inside the histogram range")
+
+    bias = 0.5 * kappas[:, None] * (xb[None, :] - centers[:, None]) ** 2 / kT  # (W, B), in kT
+    log_n_i = np.log(n_i)
+    with np.errstate(divide="ignore"):
+        log_n_b = np.log(n_b)
+
+    f = np.zeros(nwin)
+    for _ in range(max_iter):
+        log_den = logsumexp(log_n_i[:, None] + f[:, None] - bias, axis=0)
+        log_p = log_n_b - log_den
+        f_new = -logsumexp(log_p[None, :] - bias, axis=1)
+        f_new -= f_new[0]
+        if np.max(np.abs(f_new - f)) < tol:
+            f = f_new
+            break
+        f = f_new
+    else:
+        raise RuntimeError("WHAM did not converge")
+
+    log_den = logsumexp(log_n_i[:, None] + f[:, None] - bias, axis=0)
+    log_p = log_n_b - log_den
+    log_p -= logsumexp(log_p)
+    F = -kT * log_p
+    F -= F[np.isfinite(F)].min()
+    return xb, F, f
+
+
+def barrier(x, F, ts_window=DEFAULT_TS_WINDOW):
+    """Barrier = F(top inside ts_window) - lowest F to the left of the top.
+
+    Returns (barrier, rc of the top, reaction free energy). The reaction free
+    energy is F(lowest to the right of the top) - F(lowest to the left).
+    NaN when the profile is not defined there.
+    """
+    x = np.asarray(x)
+    F = np.asarray(F, float)
+    fin = np.isfinite(F)
+    nan3 = (np.nan, np.nan, np.nan)
+    m = (x >= ts_window[0]) & (x <= ts_window[1])
+    # An unsampled (non-finite) bin inside the TS window means the top is unresolved.
+    if not m.any() or not fin[m].all():
+        return nan3
+    i_ts = np.flatnonzero(m)[np.argmax(F[m])]
+    left = np.flatnonzero(fin & (np.arange(len(x)) < i_ts))
+    if not left.size:
+        return nan3
+    i_left = left[np.argmin(F[left])]
+    # The path reactant minimum -> top must be fully sampled.
+    if not fin[i_left:i_ts + 1].all():
+        return nan3
+    bar = F[i_ts] - F[i_left]
+    right = np.flatnonzero(fin & (np.arange(len(x)) > i_ts))
+    dg = np.nan
+    if right.size:
+        i_right = right[np.argmin(F[right])]
+        if fin[i_ts:i_right + 1].all():  # top -> product minimum fully sampled
+            dg = F[i_right] - F[i_left]
+    return bar, x[i_ts], dg
+
+
+def bootstrap(rc, window, centers, kappas, kT, edges, weights=None, n_boot=100,
+              seed=0, ts_window=DEFAULT_TS_WINDOW):
+    """Resample frames within each window. Returns dict with F and barrier errors."""
+    rng = np.random.default_rng(seed)
+    rc = np.asarray(rc, float)
+    window = np.asarray(window, int)
+    w = None if weights is None else np.asarray(weights, float)
+    per_window = [np.flatnonzero(window == i) for i in range(len(centers))]
+    Fs, bars = [], []
+    for _ in range(n_boot):
+        pick = np.concatenate([rng.choice(ix, len(ix)) for ix in per_window])
+        x, F, _ = wham(rc[pick], window[pick], centers, kappas, kT, edges,
+                       None if w is None else w[pick])
+        Fs.append(F)
+        bars.append(barrier(x, F, ts_window)[0])
+    Fs = np.array(Fs)
+    Fs[~np.isfinite(Fs)] = np.nan
+    bars = np.array(bars)
+    valid = bars[np.isfinite(bars)]
+    with np.errstate(all="ignore"), warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)  # bins hit by < 2 resamples
+        F_err = np.nanstd(Fs, axis=0, ddof=1)
+    # Resamples with an unresolved barrier are not hidden: n_valid / n_boot is reported.
+    barrier_err = float(np.std(valid, ddof=1)) if len(valid) > 1 else np.nan
+    return {"F_err": F_err, "barrier_err": barrier_err, "barriers": bars,
+            "n_valid": int(len(valid)), "n_boot": int(n_boot)}
+
+
+def load_npz(path):
+    d = np.load(path)
+    return {k: d[k] for k in d.files}
+
+
+def report(x, F, F_err, bar, ts_rc, dg, bar_err, n_valid=None, n_boot=None):
+    print("# rc[A]  F[kcal/mol]  err[kcal/mol]")
+    for xi, fi, ei in zip(x, F, F_err):
+        print(f"{xi:8.3f} {fi:10.3f} {ei:10.3f}")
+    if np.isnan(bar):
+        print("# barrier = UNAVAILABLE: reactant -> TS region has unsampled bins")
+    else:
+        print(f"# barrier = {bar:.2f} +/- {bar_err:.2f} kcal/mol (top at rc = {ts_rc:.2f} A)")
+    if n_valid is not None:
+        print(f"# valid bootstrap barriers: {n_valid}/{n_boot}")
+    print(f"# reaction free energy = {dg:.2f} kcal/mol")
+
+
+def parse_args(argv=None):
+    p = argparse.ArgumentParser(description="WHAM PMF with bootstrap errors.")
+    p.add_argument("npz")
+    p.add_argument("--temperature", type=float, default=300.0, help="K (default 300)")
+    p.add_argument("--range", type=float, nargs=2, default=(-2.2, 1.8), metavar=("LO", "HI"))
+    p.add_argument("--bins", type=int, default=80)
+    p.add_argument("--bootstrap", type=int, default=100)
+    p.add_argument("--ts-window", type=float, nargs=2, default=DEFAULT_TS_WINDOW)
+    p.add_argument("--seed", type=int, default=0)
+    return p.parse_args(argv)
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    d = load_npz(args.npz)
+    kT = KB * args.temperature
+    edges = make_edges(*args.range, args.bins)
+    x, F, _ = wham(d["rc"], d["window"], d["centers"], d["kappas"], kT, edges)
+    bar, ts_rc, dg = barrier(x, F, tuple(args.ts_window))
+    bs = bootstrap(d["rc"], d["window"], d["centers"], d["kappas"], kT, edges,
+                   n_boot=args.bootstrap, seed=args.seed, ts_window=tuple(args.ts_window))
+    report(x, F, bs["F_err"], bar, ts_rc, dg, bs["barrier_err"], bs["n_valid"], bs["n_boot"])
+
+
+if __name__ == "__main__":
+    sys.exit(main())
