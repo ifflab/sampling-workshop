@@ -34,6 +34,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import b2_io  # noqa: E402
+import d_prepare  # noqa: E402
 import make_stage_e_input  # noqa: E402
 import pmf  # noqa: E402
 
@@ -42,6 +43,7 @@ _PART_DUMP_RE = re.compile(r"^rc_prod_part(\d+)\.dat$")
 _PART_RST_RE = re.compile(r"^prod_part(\d+)\.rst7$")
 _PART_DONE_RE = re.compile(r"^part(\d+)_done\.json$")
 _PART_DIR_RE = re.compile(r"^part(\d+)$")
+_WIN_DIR_RE = re.compile(r"^w(\d+)$")
 _STEP_DIR_RE = re.compile(r"^step_(\d+)$")
 _STEP_TMP_RE = re.compile(r"^step_(\d+)\.tmp$")
 _XYZFILE_RE = re.compile(r"^\s*\*\s*xyzfile\s+\S+\s+\S+\s+(\S+)", re.IGNORECASE)
@@ -53,6 +55,8 @@ DEFAULT_MAX_MIN_BOND_A = 3.0
 DEFAULT_WARN_MIN_BOND_A = 2.5
 DEFAULT_WALL_CROSS_BIAS_CUTOFF_KCAL = 50.0
 DEFAULT_WALL_BOLTZMANN_TOL = 1e-8
+DEFAULT_NEIGHBOR_OVERLAP_BIN_A = 0.02
+DEFAULT_MIN_NEIGHBOR_OVERLAP = 0.03
 R_KCAL_MOL_K = 0.00198720425864083
 
 
@@ -1301,8 +1305,144 @@ def select_decorrelated_snapshots(records, min_spacing_steps: int):
     return kept
 
 
+def resolve_extract_grid(
+    rc_info: dict,
+    phase: str,
+    phase_dir: Path,
+    run_manifest: dict,
+    grid_arg: str = "auto",
+):
+    """Resolve global-ID-indexed ``(centers, grid_mode)`` for ``phase`` under ``--grid auto|base|extended``.
+
+    Always rejects on-disk window directories outside the phase's valid grid (e.g. water-only
+    ``w66..w68`` under ``gas/``), and under ``--grid base`` refuses if any ``w >= len(base)``
+    exists on disk. Under ``--grid auto``, existing 46-window runs stay on the base grid even
+    when ``rc.json`` includes ``umbrella.extension``.
+    """
+    base_centers = np.asarray(rc_info["base_centers"], dtype=float)
+    base_n = len(base_centers)
+    ext = rc_info.get("extension")
+    ext_ids_phase = list(rc_info.get("extension_ids_by_phase", {}).get(phase, []))
+    ext_centers = d_prepare.phase_centers_array(rc_info, phase, extended=True)
+    ext_n = len(ext_centers)
+
+    disk_win_ids = sorted(
+        {
+            int(m.group(1))
+            for child in phase_dir.iterdir()
+            if child.is_dir() and (m := _WIN_DIR_RE.match(child.name)) is not None
+        }
+    )
+
+    invalid_disk = [w for w in disk_win_ids if w < 0 or w >= ext_n]
+    if invalid_disk:
+        tags = [f"w{w:02d}" for w in invalid_disk]
+        extra = ""
+        if ext is not None:
+            other_ext = [w for w in invalid_disk if w in set(ext["window_ids"])]
+            if other_ext:
+                extra = (
+                    f" (window ID(s) {other_ext} exist in umbrella.extension but are not "
+                    f"valid for phase {phase!r})"
+                )
+        raise ValueError(
+            f"Invalid window directory/directories {tags} under {phase_dir} for phase {phase!r} "
+            f"(valid IDs 0..{ext_n - 1}){extra}"
+        )
+
+    if grid_arg == "base":
+        ext_on_disk = [w for w in disk_win_ids if w >= base_n]
+        if ext_on_disk:
+            raise ValueError(
+                f"--grid base refused for phase {phase!r}: found extension window "
+                f"directory/directories {[f'w{w:02d}' for w in ext_on_disk]} (>= {base_n}) "
+                f"under {phase_dir}"
+            )
+        return base_centers.copy(), "base"
+
+    if grid_arg == "extended":
+        if not ext_ids_phase:
+            raise ValueError(
+                f"--grid extended requested for phase {phase!r}, but rc.json has no "
+                f"umbrella.extension windows for phase {phase!r}"
+            )
+        return ext_centers.copy(), "extended"
+
+    if grid_arg != "auto":
+        raise ValueError(f"Unsupported --grid mode: {grid_arg!r}")
+
+    has_ext_on_disk = any(w >= base_n for w in disk_win_ids)
+    gmbp = run_manifest.get("grid_mode_by_phase")
+    manifest_gmode = gmbp.get(phase) if isinstance(gmbp, dict) else run_manifest.get("grid_mode")
+    nwbp = run_manifest.get("n_windows_by_phase")
+    manifest_n = nwbp.get(phase) if isinstance(nwbp, dict) else run_manifest.get("n_windows_total")
+    wpbp = run_manifest.get("windows_prepared_by_phase")
+    manifest_prep = wpbp.get(phase) if isinstance(wpbp, dict) else run_manifest.get("windows_prepared")
+
+    has_ext_in_manifest = (
+        manifest_gmode == "extended"
+        or (_is_int(manifest_n) and manifest_n > base_n)
+        or (isinstance(manifest_prep, list) and any(_is_int(w) and w >= base_n for w in manifest_prep))
+    )
+
+    if has_ext_on_disk or has_ext_in_manifest:
+        if not ext_ids_phase:
+            raise ValueError(
+                f"Run contains or declares extension window(s) for phase {phase!r}, "
+                f"but rc.json has no umbrella.extension windows for phase {phase!r}"
+            )
+        return ext_centers.copy(), "extended"
+
+    return base_centers.copy(), "base"
+
+
+def compute_center_sorted_neighbor_overlap(
+    rc_by_window: dict,
+    centers: np.ndarray,
+    bin_width: float = DEFAULT_NEIGHBOR_OVERLAP_BIN_A,
+):
+    """Compute RC histogram overlap for consecutive grid neighbors sorted strictly by RC center.
+
+    Only consecutive pairs in ``np.argsort(centers)`` where both windows are present are
+    evaluated, so missing windows are never bridged and non-monotonic window IDs (e.g.
+    ``w46 (-2.6 A)`` vs ``w00 (-2.5 A)``, NOT ``w45 (+2.0 A)``) are paired accurately.
+    """
+    cen = np.asarray(centers, dtype=float)
+    order = np.argsort(cen).astype(int).tolist()
+    present = {int(w): np.asarray(arr, dtype=float) for w, arr in rc_by_window.items() if len(arr) > 0}
+    if len(present) < 2:
+        return []
+
+    data_min = min(float(np.min(arr)) for arr in present.values())
+    data_max = max(float(np.max(arr)) for arr in present.values())
+    lo = min(float(np.min(cen)), data_min) - float(bin_width)
+    hi = max(float(np.max(cen)), data_max) + float(bin_width)
+    edges = np.arange(lo, hi + float(bin_width), float(bin_width))
+    hists = {w: np.histogram(arr, edges)[0] / float(len(arr)) for w, arr in present.items()}
+
+    rows = []
+    for w_left, w_right in zip(order[:-1], order[1:]):
+        if w_left in hists and w_right in hists:
+            ov = float(np.minimum(hists[w_left], hists[w_right]).sum())
+            rows.append(
+                {
+                    "left_window_id": int(w_left),
+                    "left_window_tag": f"w{w_left:02d}",
+                    "left_center_A": round(float(cen[w_left]), 6),
+                    "right_window_id": int(w_right),
+                    "right_window_tag": f"w{w_right:02d}",
+                    "right_center_A": round(float(cen[w_right]), 6),
+                    "overlap": round(ov, 6),
+                }
+            )
+    return rows
+
+
 def run_wham_check(rc_all, win_all, centers, k_harmonic, temperature_k, nbins=80, ts_window=(-1.0, 0.5)):
     """Run quick WHAM check via pmf.py and detect reactant-minimum edge pinning."""
+    centers = np.asarray(centers, dtype=float)
+    reactant_edge = float(np.min(centers))
+    product_edge = float(np.max(centers))
     counts = np.bincount(win_all, minlength=len(centers))
     missing_windows = np.flatnonzero(counts == 0).tolist()
     if missing_windows:
@@ -1310,11 +1450,13 @@ def run_wham_check(rc_all, win_all, centers, k_harmonic, temperature_k, nbins=80
             "status": "skipped",
             "reason": f"{len(missing_windows)}/{len(centers)} windows have no post-equilibration samples",
             "missing_windows": missing_windows,
+            "reactant_edge_A": round(reactant_edge, 4),
+            "product_edge_A": round(product_edge, 4),
             "reactant_edge_warning": None,
         }
 
-    lo = float(min(centers.min() - 0.15, np.min(rc_all) - 0.05))
-    hi = float(max(centers.max() + 0.15, np.max(rc_all) + 0.05))
+    lo = float(min(reactant_edge - 0.15, np.min(rc_all) - 0.05))
+    hi = float(max(product_edge + 0.15, np.max(rc_all) + 0.05))
     edges = pmf.make_edges(lo, hi, nbins)
     kT = pmf.KB * temperature_k
     kappas = np.full(len(centers), float(k_harmonic))
@@ -1334,13 +1476,15 @@ def run_wham_check(rc_all, win_all, centers, k_harmonic, temperature_k, nbins=80
             if i_left <= int(fin_idx[0]) + 1:
                 edge_warning = (
                     f"Reactant minimum lies at the left edge of the sampled RC grid "
-                    f"(rc = {reactant_rc:.3f} A, grid min = {float(x[fin_idx[0]]):.3f} A); "
+                    f"(rc = {reactant_rc:.3f} A, grid min = {float(x[fin_idx[0]]):.3f} A, "
+                    f"reactant center edge = {reactant_edge:.3f} A); "
                     "consider extending umbrella windows to more negative RC."
                 )
             elif i_left >= int(fin_idx[-1]) - 1:
                 edge_warning = (
                     f"Reactant minimum lies at the right edge of the sampled RC grid "
-                    f"(rc = {reactant_rc:.3f} A, grid max = {float(x[fin_idx[-1]]):.3f} A)."
+                    f"(rc = {reactant_rc:.3f} A, grid max = {float(x[fin_idx[-1]]):.3f} A, "
+                    f"product center edge = {product_edge:.3f} A)."
                 )
     elif fin_idx.size > 0:
         # Even if TS window isn't resolved, check global minimum on the left half
@@ -1349,22 +1493,27 @@ def run_wham_check(rc_all, win_all, centers, k_harmonic, temperature_k, nbins=80
         if i_min <= int(fin_idx[0]) + 1:
             edge_warning = (
                 f"Lowest free-energy bin lies at the left edge of the sampled RC grid "
-                f"(rc = {reactant_rc:.3f} A, grid min = {float(x[fin_idx[0]]):.3f} A)."
+                f"(rc = {reactant_rc:.3f} A, grid min = {float(x[fin_idx[0]]):.3f} A, "
+                f"reactant center edge = {reactant_edge:.3f} A)."
             )
         elif i_min >= int(fin_idx[-1]) - 1:
             edge_warning = (
                 f"Lowest free-energy bin lies at the right edge of the sampled RC grid "
-                f"(rc = {reactant_rc:.3f} A, grid max = {float(x[fin_idx[-1]]):.3f} A)."
+                f"(rc = {reactant_rc:.3f} A, grid max = {float(x[fin_idx[-1]]):.3f} A, "
+                f"product center edge = {product_edge:.3f} A)."
             )
 
     return {
         "status": "ok",
         "range_A": [round(lo, 4), round(hi, 4)],
+        "reactant_edge_A": round(reactant_edge, 4),
+        "product_edge_A": round(product_edge, 4),
         "nbins": int(nbins),
         "barrier_kcal_mol": None if np.isnan(bar) else round(float(bar), 4),
         "ts_rc_A": None if np.isnan(ts_rc) else round(float(ts_rc), 4),
         "reaction_dg_kcal_mol": None if np.isnan(dg) else round(float(dg), 4),
         "reactant_min_rc_A": None if reactant_rc is None else round(reactant_rc, 4),
+        "edge_margin_A": None if reactant_rc is None else round(float(reactant_rc - reactant_edge), 4),
         "reactant_edge_warning": edge_warning,
     }
 
@@ -1508,7 +1657,7 @@ def _verify_hamiltonian_provenance(
     return summary
 
 
-def resolve_sum_wall_config(run_manifest: dict, centers: np.ndarray) -> dict:
+def resolve_sum_wall_config(run_manifest: dict, centers: np.ndarray, phase: str = None) -> dict:
     """Resolve flat-bottom sum-wall metadata from ``run_manifest.json``."""
     n_windows = len(centers)
     enabled = bool(run_manifest.get("sum_wall_enabled", False))
@@ -1524,7 +1673,11 @@ def resolve_sum_wall_config(run_manifest: dict, centers: np.ndarray) -> dict:
     margin_raw = run_manifest.get("sum_wall_margin_A")
     k_raw = run_manifest.get("sum_wall_k_amber")
     width_raw = run_manifest.get("sum_wall_width_A")
-    r3_raw = run_manifest.get("sum_wall_r3_per_window")
+    r3_by_phase = run_manifest.get("sum_wall_r3_by_phase")
+    if phase is not None and isinstance(r3_by_phase, dict) and phase in r3_by_phase:
+        r3_raw = r3_by_phase[phase]
+    else:
+        r3_raw = run_manifest.get("sum_wall_r3_per_window")
 
     margin_a = None
     if margin_raw is not None:
@@ -1541,14 +1694,31 @@ def resolve_sum_wall_config(run_manifest: dict, centers: np.ndarray) -> dict:
     width_a = float(width_raw)
 
     if r3_raw is not None:
-        if not isinstance(r3_raw, list) or len(r3_raw) != n_windows:
+        if not isinstance(r3_raw, list):
             raise ValueError(
                 f"run_manifest.json: sum_wall_r3_per_window must be a list of length {n_windows}, "
-                f"got {type(r3_raw).__name__} len={len(r3_raw) if isinstance(r3_raw, list) else 'n/a'}"
+                f"got {type(r3_raw).__name__}"
             )
-        r3_arr = np.asarray(r3_raw, dtype=np.float64)
-        if not np.all(np.isfinite(r3_arr)) or np.any(r3_arr <= 0.0):
+        r3_vals = np.asarray(r3_raw, dtype=np.float64)
+        if not np.all(np.isfinite(r3_vals)) or np.any(r3_vals <= 0.0):
             raise ValueError("run_manifest.json: sum_wall_r3_per_window must contain finite positive values")
+        if len(r3_vals) == n_windows:
+            r3_arr = r3_vals
+        elif len(r3_vals) > n_windows:
+            # Slicing an extended manifest down to the base grid (indices 0..base_n-1 are identical)
+            r3_arr = r3_vals[:n_windows].copy()
+        elif margin_a is not None and np.allclose(
+            r3_vals, np.abs(centers[: len(r3_vals)]) + margin_a, atol=1e-5
+        ):
+            # Merged base+extension run directory using a base manifest with consistent margin
+            r3_arr = np.concatenate(
+                [r3_vals, np.abs(centers[len(r3_vals) :]) + margin_a]
+            ).astype(np.float64)
+        else:
+            raise ValueError(
+                f"run_manifest.json: sum_wall_r3_per_window must be a list of length {n_windows}, "
+                f"got list len={len(r3_raw)}"
+            )
     elif margin_a is not None:
         r3_arr = np.asarray([abs(float(c)) + margin_a for c in centers], dtype=np.float64)
     else:
@@ -1709,11 +1879,13 @@ def extract(args):
     if not rc_path.is_file():
         raise FileNotFoundError(f"rc.json not found at {rc_path}")
 
-    centers, k_harmonic, temperature_k = make_stage_e_input.read_rc_json(str(rc_path))
-    rc_raw = json.loads(rc_path.read_text(encoding="utf-8"))
+    rc_info = d_prepare.load_and_validate_rc_json(rc_path)
+    k_harmonic = float(rc_info["k_harmonic"])
+    temperature_k = float(rc_info["temperature_K"])
+    rc_raw = rc_info["raw"]
     rc_sha256 = sha256_file(rc_path)
-    iat = rc_raw["amber_disang"]["iat"]
-    rstwt = rc_raw["amber_disang"]["rstwt"]
+    iat = rc_info["iat"]
+    rstwt = rc_info["rstwt"]
     bond_indices_1based = extract_reactive_bond_indices(rc_raw)
 
     run_manifest_path = run_dir / "run_manifest.json"
@@ -1743,16 +1915,23 @@ def extract(args):
     if not phase_dir.is_dir():
         raise FileNotFoundError(f"Phase directory not found: {phase_dir}")
 
+    grid_arg = getattr(args, "grid", "auto")
+    centers, grid_mode = resolve_extract_grid(
+        rc_info, phase, phase_dir, run_manifest, grid_arg=grid_arg
+    )
+    window_order_by_center = np.argsort(centers).astype(int).tolist()
+
     outdir = Path(args.outdir)
     rng = np.random.default_rng(args.seed)
     md_settings = run_manifest.get("md_settings", {})
     default_dt_ps = float(md_settings.get("dt_ps", 0.001))
     default_prod_steps = int(md_settings.get("prod_steps", 0))
     default_dumpave_stride = max(1, int(md_settings.get("dumpave_stride", 1)))
-    wall_cfg = resolve_sum_wall_config(run_manifest, centers)
+    wall_cfg = resolve_sum_wall_config(run_manifest, centers, phase=phase)
 
     full_rc_list, full_win_list, full_s_list = [], [], []
     decorr_rc_list, decorr_win_list, decorr_s_list = [], [], []
+    rc_post_by_win = {}
     has_s_windows = []
     tau_ps_arr = np.full(len(centers), np.nan, dtype=float)
     stride_steps_arr = np.zeros(len(centers), dtype=np.int64)
@@ -1926,6 +2105,7 @@ def extract(args):
         tau_ps_arr[w] = tau_ps
         stride_steps_arr[w] = stride_steps
 
+        rc_post_by_win[int(w)] = rc_post
         full_rc_list.append(rc_post)
         full_win_list.append(np.full(len(rc_post), w, dtype=np.int64))
 
@@ -2438,6 +2618,8 @@ def extract(args):
         "phase": np.array(phase),
         "run_id": np.array(str(run_id)),
         "ensemble": np.array(str(args.ensemble)),
+        "grid_mode": np.array(str(grid_mode)),
+        "window_order_by_center": np.asarray(window_order_by_center, dtype=np.int64),
         "integrity_gate_passed": np.array(bool(integrity_gate_passed)),
         "integrity_gate_bypassed": np.array(bool(integrity_gate_bypassed)),
         "n_per_window": np.bincount(full_win, minlength=len(centers)),
@@ -2457,6 +2639,8 @@ def extract(args):
         "phase": np.array(phase),
         "run_id": np.array(str(run_id)),
         "ensemble": np.array(str(args.ensemble)),
+        "grid_mode": np.array(str(grid_mode)),
+        "window_order_by_center": np.asarray(window_order_by_center, dtype=np.int64),
         "integrity_gate_passed": np.array(bool(integrity_gate_passed)),
         "integrity_gate_bypassed": np.array(bool(integrity_gate_bypassed)),
         "n_per_window": np.bincount(decorr_win, minlength=len(centers)),
@@ -2468,6 +2652,17 @@ def extract(args):
         decorr_save["s"] = decorr_s
         decorr_save["d_sum_A"] = decorr_s
     np.savez(decorr_npz_path, **decorr_save)
+
+    # Center-sorted neighbor overlap check (never pairs by integer window ID)
+    neighbor_overlap_by_center = compute_center_sorted_neighbor_overlap(rc_post_by_win, centers)
+    for pair in neighbor_overlap_by_center:
+        if pair["overlap"] < DEFAULT_MIN_NEIGHBOR_OVERLAP:
+            warnings_list.append(
+                f"Low RC overlap between center-adjacent windows "
+                f"{pair['left_window_tag']} ({pair['left_center_A']:.2f} A) and "
+                f"{pair['right_window_tag']} ({pair['right_center_A']:.2f} A): "
+                f"overlap={pair['overlap']:.4f} < {DEFAULT_MIN_NEIGHBOR_OVERLAP:.2f}"
+            )
 
     # Quick WHAM check via pmf.py (skipped when bypassing dissociated windows or when wall-affected)
     if integrity_gate_bypassed and dissociated_windows:
@@ -2539,6 +2734,10 @@ def extract(args):
         "ensemble_status": ensemble_status,
         "selection": str(args.selection),
         "phase": phase,
+        "grid_mode": grid_mode,
+        "grid_arg": str(grid_arg),
+        "window_order_by_center": window_order_by_center,
+        "neighbor_overlap_by_center": neighbor_overlap_by_center,
         "temperature_K": float(temperature_k),
         "k_harmonic": float(k_harmonic),
         "k_amber": float(0.5 * k_harmonic),
@@ -2569,7 +2768,10 @@ def extract(args):
         "wall_cross_window_contacts": wall_cross_window_contacts,
         "rc_json": {
             "n_windows": int(len(centers)),
-            "range_A": [float(centers.min()), float(centers.max())],
+            "grid_mode": grid_mode,
+            "range_A": [float(np.min(centers)), float(np.max(centers))],
+            "reactant_edge_A": float(np.min(centers)),
+            "product_edge_A": float(np.max(centers)),
             "sha256": rc_sha256,
         },
         "mace_model": run_manifest.get("mace_model"),
@@ -2612,6 +2814,15 @@ def parse_args(argv=None):
     p.add_argument("--phase", choices=("gas", "water"), required=True)
     p.add_argument("--outdir", required=True, help="Output directory for extracted files")
     p.add_argument("--rc-json", default=None, help="Override path to rc.json (default: <run_dir>/rc.json)")
+    p.add_argument(
+        "--grid",
+        choices=("auto", "base", "extended"),
+        default="auto",
+        help=(
+            "Umbrella window grid: 'auto' uses extended phase grid if any window >= len(base) "
+            "is present on disk or in run_manifest.json, else base 0..45 (default: auto)"
+        ),
+    )
     p.add_argument("--run-id", default=None, help="Override run_id (default: from run_manifest.json)")
     p.add_argument("--ensemble", choices=("production", "diagnostic"), default="production")
     p.add_argument("--selection", choices=("random", "active"), default="random",

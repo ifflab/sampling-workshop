@@ -351,8 +351,10 @@ assert 'mace.calculators' not in sys.modules
             ])
             manifest = d_prepare.prepare(args)
             self.assertTrue(manifest["box_qmcut_check"]["passed"])
-            self.assertEqual(manifest["n_windows_total"], 46)
-            self.assertEqual(len(manifest["windows_prepared"]), 46)
+            self.assertEqual(manifest["grid_mode"], "extended")
+            self.assertEqual(manifest["n_windows_by_phase"], {"gas": 66, "water": 69})
+            self.assertEqual(len(manifest["windows_prepared_by_phase"]["gas"]), 66)
+            self.assertEqual(len(manifest["windows_prepared_by_phase"]["water"]), 69)
             self.assertEqual(
                 manifest["rc_json_sha256"],
                 d_prepare.sha256_file(REAL_RC_JSON),
@@ -361,10 +363,10 @@ assert 'mace.calculators' not in sys.modules
             self.assertTrue((outdir / "run_window.sh").is_file())
             self.assertTrue((outdir / "d_orca_capture.py").is_file())
 
-            # Verify 46 windows exist for both gas and water
-            for phase in ("gas", "water"):
+            # Verify full per-phase grids exist (66 gas: w00..w65, 69 water: w00..w68)
+            for phase, expected_n in (("gas", 66), ("water", 69)):
                 dirs = sorted((outdir / phase).glob("w*"))
-                self.assertEqual(len(dirs), 46)
+                self.assertEqual(len(dirs), expected_n)
 
             # Check w04 (RC0 = -2.1) disang, mdin details, and collision-free ig seeds
             w04_gas = outdir / "gas" / "w04"
@@ -384,9 +386,9 @@ assert 'mace.calculators' not in sys.modules
             self.assertIn("DUMPAVE=rc_prod.dat", gas_prod)
             self.assertIn("irest=0, ntx=1,", gas_prod)
 
-            # Verify zero ig collisions across 46 windows x 200 parts (including eq part=0)
-            seeds = {2026 + 10000 * part + w for part in range(201) for w in range(46)}
-            self.assertEqual(len(seeds), 201 * 46)
+            # Verify zero ig collisions across 69 windows x 200 parts (including eq part=0)
+            seeds = {2026 + 10000 * part + w for part in range(201) for w in range(69)}
+            self.assertEqual(len(seeds), 201 * 69)
 
             gas_rst = (w04_gas / "prod_restart.in").read_text(encoding="utf-8")
             self.assertIn("irest=1, ntx=5,", gas_rst)
@@ -770,6 +772,8 @@ assert 'mace.calculators' not in sys.modules
             rc_data = json.loads(REAL_RC_JSON.read_text(encoding="utf-8"))
             rc_data["umbrella"]["force_constant"]["k_harmonic"] = 120.0
             rc_data["umbrella"]["force_constant"]["k_amber"] = 60.0
+            rc_data["umbrella"]["extension"]["k_harmonic"] = 120.0
+            rc_data["umbrella"]["extension"]["k_amber"] = 60.0
             alt_rc.write_text(json.dumps(rc_data, indent=2), encoding="utf-8")
             alt_argv = [
                 "--rc-json", str(alt_rc),
@@ -779,8 +783,9 @@ assert 'mace.calculators' not in sys.modules
                 "--run-id", "d1_reprep",
                 "--mace-model", "models/stage-c.model",
             ]
-            with self.assertRaises(ValueError):
+            with self.assertRaises(ValueError) as ctx_k:
                 d_prepare.prepare(d_prepare.parse_args(alt_argv))
+            self.assertIn("fresh --outdir", str(ctx_k.exception))
             self.assertEqual((outdir / "run_manifest.json").read_bytes(), orig_manifest)
             self.assertEqual((w21 / "disang.rst").read_bytes(), orig_disang_21)
 
@@ -840,6 +845,218 @@ assert 'mace.calculators' not in sys.modules
             with self.assertRaises(ValueError):
                 d_prepare.prepare(d_prepare.parse_args(base_argv + ["--no-sum-wall"]))
             self.assertEqual((w21 / "disang.rst").read_bytes(), crlf_bytes)
+
+            # Re-prepare provenance & CRLF guard also applies to extension windows (e.g. gas w46)
+            ext_out = td_path / "run_reprep_ext"
+            ext_argv = [
+                "--rc-json", str(REAL_RC_JSON),
+                "--outdir", str(ext_out),
+                "--phase", "gas",
+                "--windows", "46,65",
+                "--run-id", "d2_reprep_ext",
+                "--mace-model", "models/stage-c.model",
+            ]
+            d_prepare.prepare(d_prepare.parse_args(ext_argv))
+            w46 = ext_out / "gas" / "w46"
+            orig_d46 = (w46 / "disang.rst").read_bytes()
+            crlf_d46 = orig_d46.replace(b"\n", b"\r\n")
+            crlf_sha46 = hashlib.sha256(crlf_d46).hexdigest()
+            (w46 / "disang.rst").write_bytes(crlf_d46)
+            (w46 / "part01_done.json").write_text(
+                json.dumps({"part": 1, "status": "completed", "disang_sha256": crlf_sha46}, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            d_prepare.prepare(d_prepare.parse_args(ext_argv))
+            self.assertEqual((w46 / "disang.rst").read_bytes(), crlf_d46)
+            with self.assertRaises(ValueError):
+                d_prepare.prepare(d_prepare.parse_args(ext_argv + ["--no-sum-wall"]))
+            self.assertEqual((w46 / "disang.rst").read_bytes(), crlf_d46)
+
+    def test_extension_rc_validation_and_prepare(self):
+        info = d_prepare.load_and_validate_rc_json(REAL_RC_JSON)
+        self.assertEqual(len(info["base_centers"]), 46)
+        self.assertIsNotNone(info["extension"])
+        self.assertEqual(len(info["centers_by_phase"]["gas"]), 66)
+        self.assertEqual(len(info["centers_by_phase"]["water"]), 69)
+        self.assertAlmostEqual(float(info["centers_by_phase"]["gas"][46]), -2.6, places=6)
+        self.assertAlmostEqual(float(info["centers_by_phase"]["gas"][65]), -4.5, places=6)
+        self.assertAlmostEqual(float(info["centers_by_phase"]["water"][68]), -4.8, places=6)
+
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+
+            # 1. Gas accepts 46-65 and 0-65, rejects 66 / 68 / 46-68
+            m_g_ext = d_prepare.prepare(d_prepare.parse_args([
+                "--rc-json", str(REAL_RC_JSON), "--outdir", str(td_path / "gas_46_65"),
+                "--phase", "gas", "--windows", "46-65", "--run-id", "d2_gas_ext",
+            ]))
+            self.assertEqual(m_g_ext["grid_mode"], "extended")
+            self.assertEqual(m_g_ext["n_windows_total"], 66)
+            self.assertEqual(m_g_ext["windows_prepared"], list(range(46, 66)))
+            self.assertEqual(len(m_g_ext["sum_wall_r3_per_window"]), 66)
+            self.assertAlmostEqual(m_g_ext["sum_wall_r3_per_window"][46], 8.2, places=6)
+            self.assertAlmostEqual(m_g_ext["sum_wall_r3_per_window"][65], 10.1, places=6)
+            w46_disang = (td_path / "gas_46_65" / "gas" / "w46" / "disang.rst").read_text(encoding="utf-8")
+            self.assertIn("r2=-2.6000, r3=-2.6000", w46_disang)
+            self.assertIn("r1=0.0, r2=0.0, r3=8.200000, r4=9.200000,", w46_disang)
+            w65_disang = (td_path / "gas_46_65" / "gas" / "w65" / "disang.rst").read_text(encoding="utf-8")
+            self.assertIn("r2=-4.5000, r3=-4.5000", w65_disang)
+            self.assertIn("r1=0.0, r2=0.0, r3=10.100000, r4=11.100000,", w65_disang)
+
+            m_g_full = d_prepare.prepare(d_prepare.parse_args([
+                "--rc-json", str(REAL_RC_JSON), "--outdir", str(td_path / "gas_0_65"),
+                "--phase", "gas", "--windows", "0-65", "--run-id", "d2_gas_full",
+            ]))
+            self.assertEqual(m_g_full["n_windows_total"], 66)
+            self.assertEqual(len(m_g_full["windows_prepared"]), 66)
+
+            for bad_spec in ("66", "68", "46-68"):
+                with self.assertRaises(ValueError) as ctx:
+                    d_prepare.prepare(d_prepare.parse_args([
+                        "--rc-json", str(REAL_RC_JSON), "--outdir", str(td_path / f"gas_bad_{bad_spec}"),
+                        "--phase", "gas", "--windows", bad_spec, "--run-id", "d2_gas_bad",
+                    ]))
+                self.assertIn("gas", str(ctx.exception))
+
+            # 2. Water accepts 46-68 and 0-68, rejects 69
+            m_w_ext = d_prepare.prepare(d_prepare.parse_args([
+                "--rc-json", str(REAL_RC_JSON), "--outdir", str(td_path / "wat_46_68"),
+                "--phase", "water", "--windows", "46-68", "--run-id", "d2_wat_ext",
+            ]))
+            self.assertEqual(m_w_ext["grid_mode"], "extended")
+            self.assertEqual(m_w_ext["n_windows_total"], 69)
+            self.assertEqual(m_w_ext["windows_prepared"], list(range(46, 69)))
+            self.assertAlmostEqual(m_w_ext["sum_wall_r3_per_window"][68], 10.4, places=6)
+
+            m_w_full = d_prepare.prepare(d_prepare.parse_args([
+                "--rc-json", str(REAL_RC_JSON), "--outdir", str(td_path / "wat_0_68"),
+                "--phase", "water", "--windows", "0-68", "--run-id", "d2_wat_full",
+            ]))
+            self.assertEqual(m_w_full["n_windows_total"], 69)
+            self.assertEqual(len(m_w_full["windows_prepared"]), 69)
+
+            with self.assertRaises(ValueError) as ctx_w69:
+                d_prepare.prepare(d_prepare.parse_args([
+                    "--rc-json", str(REAL_RC_JSON), "--outdir", str(td_path / "wat_bad_69"),
+                    "--phase", "water", "--windows", "69", "--run-id", "d2_wat_bad",
+                ]))
+            self.assertIn("69", str(ctx_w69.exception))
+            self.assertIn("water", str(ctx_w69.exception))
+
+            # 3. --windows base prepares 46 windows; --windows extension prepares 20 (gas) / 23 (water)
+            m_base_both = d_prepare.prepare(d_prepare.parse_args([
+                "--rc-json", str(REAL_RC_JSON), "--outdir", str(td_path / "both_base"),
+                "--phase", "both", "--windows", "base", "--run-id", "d2_base",
+            ]))
+            self.assertEqual(m_base_both["grid_mode"], "base")
+            self.assertEqual(m_base_both["n_windows_total"], 46)
+            self.assertEqual(m_base_both["windows_prepared"], list(range(46)))
+            self.assertEqual(len(m_base_both["sum_wall_r3_per_window"]), 46)
+            for ph in ("gas", "water"):
+                self.assertEqual(len(list((td_path / "both_base" / ph).glob("w*"))), 46)
+
+            m_ext_gas = d_prepare.prepare(d_prepare.parse_args([
+                "--rc-json", str(REAL_RC_JSON), "--outdir", str(td_path / "gas_kw_ext"),
+                "--phase", "gas", "--windows", "extension", "--run-id", "d2_kw_g",
+            ]))
+            self.assertEqual(m_ext_gas["windows_prepared"], list(range(46, 66)))
+            self.assertEqual(m_ext_gas["n_windows_total"], 66)
+
+            m_ext_wat = d_prepare.prepare(d_prepare.parse_args([
+                "--rc-json", str(REAL_RC_JSON), "--outdir", str(td_path / "wat_kw_ext"),
+                "--phase", "water", "--windows", "extension", "--run-id", "d2_kw_w",
+            ]))
+            self.assertEqual(m_ext_wat["windows_prepared"], list(range(46, 69)))
+            self.assertEqual(m_ext_wat["n_windows_total"], 69)
+
+            # --phase both --windows all prepares 66 gas and 69 water; --phase both --windows 46-68 rejected
+            m_both_all = d_prepare.prepare(d_prepare.parse_args([
+                "--rc-json", str(REAL_RC_JSON), "--outdir", str(td_path / "both_all"),
+                "--phase", "both", "--windows", "all", "--run-id", "d2_both_all",
+            ]))
+            self.assertEqual(m_both_all["n_windows_by_phase"], {"gas": 66, "water": 69})
+            self.assertIsNone(m_both_all["n_windows_total"])
+            self.assertIsNone(m_both_all["windows_prepared"])
+            self.assertIsNone(m_both_all["sum_wall_r3_per_window"])
+            self.assertEqual(len(m_both_all["windows_prepared_by_phase"]["gas"]), 66)
+            self.assertEqual(len(m_both_all["windows_prepared_by_phase"]["water"]), 69)
+            self.assertEqual(len(m_both_all["sum_wall_r3_by_phase"]["gas"]), 66)
+            self.assertEqual(len(m_both_all["sum_wall_r3_by_phase"]["water"]), 69)
+            self.assertEqual(len(list((td_path / "both_all" / "gas").glob("w*"))), 66)
+            self.assertEqual(len(list((td_path / "both_all" / "water").glob("w*"))), 69)
+            # CLI main() handles --phase both --windows all (where windows_prepared is None) cleanly
+            self.assertEqual(
+                d_prepare.main([
+                    "--rc-json", str(REAL_RC_JSON), "--outdir", str(td_path / "both_all_cli"),
+                    "--phase", "both", "--windows", "all", "--run-id", "d2_both_cli",
+                ]),
+                0,
+            )
+
+            with self.assertRaises(ValueError):
+                d_prepare.prepare(d_prepare.parse_args([
+                    "--rc-json", str(REAL_RC_JSON), "--outdir", str(td_path / "both_bad_68"),
+                    "--phase", "both", "--windows", "46-68", "--run-id", "d2_both_bad",
+                ]))
+
+            # 4. --init-dir works for extension windows w46..w65 and fails fast if missing
+            seed_root = td_path / "b1_ext_seeds"
+            for w in (46, 65):
+                d = seed_root / "gas" / f"w{w:02d}"
+                d.mkdir(parents=True)
+                (d / "prod.rst7").write_text("ext\n1\n0 0 0\n", encoding="utf-8")
+            d_prepare.prepare(d_prepare.parse_args([
+                "--rc-json", str(REAL_RC_JSON), "--outdir", str(td_path / "gas_ext_seeded"),
+                "--phase", "gas", "--windows", "46,65", "--run-id", "d2_ext_seeded",
+                "--init-dir", str(seed_root),
+            ]))
+            m65 = json.loads((td_path / "gas_ext_seeded" / "gas" / "w65" / "window_meta.json").read_text(encoding="utf-8"))
+            self.assertTrue(m65["init_rst7"].endswith("gas/w65/prod.rst7"))
+            self.assertAlmostEqual(m65["rc0_A"], -4.5, places=6)
+            self.assertAlmostEqual(m65["sum_wall_r3_A"], 10.1, places=6)
+
+            # 5. rc.json without umbrella.extension still works for base/all, errors on --windows extension
+            raw_base_only = json.loads(REAL_RC_JSON.read_text(encoding="utf-8"))
+            raw_base_only["umbrella"].pop("extension")
+            rc_no_ext = td_path / "rc_no_ext.json"
+            rc_no_ext.write_text(json.dumps(raw_base_only), encoding="utf-8")
+            m_no_ext = d_prepare.prepare(d_prepare.parse_args([
+                "--rc-json", str(rc_no_ext), "--outdir", str(td_path / "no_ext_all"),
+                "--phase", "gas", "--windows", "all", "--run-id", "d2_no_ext",
+            ]))
+            self.assertEqual(m_no_ext["grid_mode"], "base")
+            self.assertEqual(m_no_ext["n_windows_total"], 46)
+            with self.assertRaises(ValueError):
+                d_prepare.prepare(d_prepare.parse_args([
+                    "--rc-json", str(rc_no_ext), "--outdir", str(td_path / "no_ext_fail"),
+                    "--phase", "gas", "--windows", "extension", "--run-id", "d2_no_ext_f",
+                ]))
+
+            # 6. Invalid umbrella.extension blocks are strictly rejected
+            src = json.loads(REAL_RC_JSON.read_text(encoding="utf-8"))
+            bad_cases = [
+                ("missing_phases", lambda e: e.pop("phases")),
+                ("overlap_base_id", lambda e: e["window_ids"].__setitem__(0, 45)),
+                ("duplicate_id", lambda e: e["window_ids"].__setitem__(1, 46)),
+                ("non_contiguous_id", lambda e: e["window_ids"].__setitem__(-1, 70)),
+                ("len_mismatch", lambda e: e["centers"].pop()),
+                ("dup_base_center", lambda e: e["centers"].__setitem__(0, -2.5)),
+                ("dup_ext_center", lambda e: e["centers"].__setitem__(1, -2.6)),
+                ("nan_center", lambda e: e["centers"].__setitem__(0, float("nan"))),
+                ("bad_k_amber", lambda e: e.__setitem__("k_amber", 40.0)),
+                ("bad_k_harmonic", lambda e: e.__setitem__("k_harmonic", 80.0)),
+                ("bad_k_both_diff", lambda e: (e.__setitem__("k_amber", 40.0), e.__setitem__("k_harmonic", 80.0))),
+                ("phase_id_out_of_range", lambda e: e["phases"]["gas"].append(99)),
+                ("phase_id_dup", lambda e: e["phases"]["gas"].append(46)),
+                ("phase_id_non_contiguous", lambda e: e["phases"].__setitem__("gas", [46, 48])),
+            ]
+            for label, mut in bad_cases:
+                r = json.loads(json.dumps(src))
+                mut(r["umbrella"]["extension"])
+                p = td_path / f"bad_ext_{label}.json"
+                p.write_text(json.dumps(r), encoding="utf-8")
+                with self.assertRaises(make_stage_e_input.InputError, msg=f"Expected rejection for {label}"):
+                    d_prepare.load_and_validate_rc_json(p)
 
 
 class TestStageDOrcaCapture(unittest.TestCase):
@@ -996,9 +1213,11 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
 
     def _build_synthetic_run(self, root: Path, phase: str, run_id: str, windows,
                              tilted_left: bool = False, sparse_window=None, n_part: int = 400,
-                             sum_wall: bool = True, sum_wall_margin: float = 5.6):
+                             sum_wall: bool = True, sum_wall_margin: float = 5.6,
+                             rc_json_path: Path = REAL_RC_JSON, mean_shift_fn=None):
         syms, base_pos = _load_reactant_geom()
-        centers, k_harm, _ = make_stage_e_input.read_rc_json(str(REAL_RC_JSON))
+        rc_info = d_prepare.load_and_validate_rc_json(rc_json_path)
+        centers = d_prepare.phase_centers_array(rc_info, phase, extended=True)
 
         # Create real dummy model files so run_manifest.json and partNN_done.json record exact SHA-256 hashes
         model_dir = root.parent / f"models_{run_id}_{phase}"
@@ -1009,7 +1228,7 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
         emle_file.write_bytes(b"synthetic-emle-params-v1\n")
 
         prep_argv = [
-            "--rc-json", str(REAL_RC_JSON),
+            "--rc-json", str(rc_json_path),
             "--outdir", str(root),
             "--phase", phase,
             "--windows", ",".join(str(w) for w in windows),
@@ -1038,8 +1257,11 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
             wdir = root / phase / f"w{w:02d}"
             rc0 = float(centers[w])
             disang_sha = d_prepare.sha256_file(wdir / "disang.rst")
-            # Bias shift if testing reactant-minimum edge warning
-            mean_shift = -0.05 if (tilted_left and rc0 < -0.5) else 0.0
+            # Bias shift if testing reactant-minimum edge warning or custom potential
+            if mean_shift_fn is not None:
+                mean_shift = float(mean_shift_fn(w, rc0))
+            else:
+                mean_shift = -0.05 if (tilted_left and rc0 < -0.5) else 0.0
             # Generate 2 parts x n_part steps with mild correlation (phi=0.6)
             series = np.zeros(2 * n_part)
             series[0] = rng.normal(0.0, 0.04)
@@ -1274,7 +1496,8 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
                     "--ensemble", "production",
                     "--run-id", "d1_test",
                     "--selection", "random",
-                    "--mace-model-sha256", "a" * 64,
+                    "--mace-model-sha256", manifest["mace_model_sha256"],
+                    "--extraction-manifest", str(out_rand / "extraction_manifest.json"),
                 ]
                 if phase == "water":
                     emle_json = td_path / "emle_water.json"
@@ -2977,6 +3200,316 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
             nan_s.write_text("0 -0.400 nan\n", encoding="utf-8")
             with self.assertRaises(ValueError):
                 d_extract.parse_dumpave_file(nan_s)
+
+    def test_extension_extract_backward_compat_base_grid(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            run_dir = td_path / "run_base46"
+            # Complete 46-window base run prepared with REAL system/rc.json (which contains umbrella.extension!)
+            self._build_synthetic_run(run_dir, "gas", "d1_base46", list(range(46)), n_part=40)
+
+            out_auto = td_path / "ext_auto"
+            manifest = d_extract.extract(d_extract.parse_args([
+                str(run_dir), "--phase", "gas", "--outdir", str(out_auto),
+                "--ensemble", "production", "--n-per-window", "2",
+            ]))
+            self.assertEqual(manifest["grid_mode"], "base")
+            self.assertEqual(manifest["grid_arg"], "auto")
+            self.assertEqual(manifest["rc_json"]["n_windows"], 46)
+            self.assertEqual(manifest["missing_windows"], [])
+            self.assertEqual(manifest["empty_windows"], [])
+            self.assertEqual(manifest["window_order_by_center"], list(range(46)))
+            self.assertEqual(len(manifest["neighbor_overlap_by_center"]), 45)
+            self.assertEqual(manifest["wham_check"]["status"], "ok")
+            self.assertAlmostEqual(manifest["wham_check"]["reactant_edge_A"], -2.5, places=4)
+            self.assertFalse(any("missing window" in w.lower() for w in manifest["warnings"]))
+
+            z = np.load(out_auto / "gas_ml_full.npz")
+            self.assertEqual(len(z["centers"]), 46)
+            self.assertEqual(str(z["grid_mode"]), "base")
+            self.assertEqual(z["wall_r3_per_window"].shape, (46,))
+
+            # Explicit --grid extended on this 46-window run flags 46..65 as missing in production mode
+            with self.assertRaises(ValueError) as ctx_ext:
+                d_extract.extract(d_extract.parse_args([
+                    str(run_dir), "--phase", "gas", "--outdir", str(td_path / "ext_force_fail"),
+                    "--ensemble", "production", "--grid", "extended",
+                ]))
+            self.assertIn("46", str(ctx_ext.exception))
+
+            m_ext_allow = d_extract.extract(d_extract.parse_args([
+                str(run_dir), "--phase", "gas", "--outdir", str(td_path / "ext_force_ok"),
+                "--ensemble", "production", "--grid", "extended", "--allow-missing-windows",
+                "--n-per-window", "2",
+            ]))
+            self.assertEqual(m_ext_allow["grid_mode"], "extended")
+            self.assertEqual(m_ext_allow["rc_json"]["n_windows"], 66)
+            self.assertEqual(m_ext_allow["missing_windows"], list(range(46, 66)))
+
+            # --grid extended on an rc.json lacking umbrella.extension fails clearly
+            rc_no_ext = td_path / "rc_no_ext.json"
+            raw_no_ext = json.loads(REAL_RC_JSON.read_text(encoding="utf-8"))
+            raw_no_ext["umbrella"].pop("extension")
+            rc_no_ext.write_text(json.dumps(raw_no_ext), encoding="utf-8")
+            with self.assertRaises(ValueError) as ctx_noext:
+                d_extract.extract(d_extract.parse_args([
+                    str(run_dir), "--phase", "gas", "--outdir", str(td_path / "ext_noext_fail"),
+                    "--rc-json", str(rc_no_ext), "--ensemble", "diagnostic", "--grid", "extended",
+                ]))
+            self.assertIn("umbrella.extension", str(ctx_noext.exception))
+
+    def test_extension_join_center_ordering_wham_and_phase_guards(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+
+            # 1. Join & center-ordering regression on subset [0 (-2.5), 45 (+2.0), 46 (-2.6), 65 (-4.5)]
+            run_join = td_path / "run_join"
+            self._build_synthetic_run(run_join, "gas", "d2_join", [0, 45, 46, 65], n_part=60)
+            out_join = td_path / "ext_join"
+            m_join = d_extract.extract(d_extract.parse_args([
+                str(run_join), "--phase", "gas", "--outdir", str(out_join),
+                "--ensemble", "production", "--allow-missing-windows", "--n-per-window", "2",
+            ]))
+            self.assertEqual(m_join["grid_mode"], "extended")
+            self.assertEqual(m_join["rc_json"]["n_windows"], 66)
+            self.assertAlmostEqual(m_join["rc_json"]["reactant_edge_A"], -4.5, places=6)
+            self.assertAlmostEqual(m_join["rc_json"]["product_edge_A"], 2.0, places=6)
+            self.assertAlmostEqual(m_join["wall_r3_per_window"][46], 8.2, places=6)
+            self.assertAlmostEqual(m_join["wall_r3_per_window"][65], 10.1, places=6)
+
+            order = m_join["window_order_by_center"]
+            self.assertEqual(len(order), 66)
+            self.assertEqual(order[0], 65)
+            self.assertEqual(order[-1], 45)
+            idx_0 = order.index(0)
+            self.assertEqual(order[idx_0 - 1], 46)
+            self.assertEqual(order[idx_0 + 1], 1)
+
+            # Neighbor overlap pairs ONLY (46, 0) — NEVER (45, 46) or (0, 45) or (65, 46)!
+            ov_pairs = [
+                (r["left_window_id"], r["right_window_id"]) for r in m_join["neighbor_overlap_by_center"]
+            ]
+            self.assertEqual(ov_pairs, [(46, 0)])
+            self.assertGreater(m_join["neighbor_overlap_by_center"][0]["overlap"], 0.1)
+
+            z_join = np.load(out_join / "gas_ml_full.npz")
+            self.assertEqual(len(z_join["centers"]), 66)
+            self.assertAlmostEqual(float(z_join["centers"][0]), -2.5, places=6)
+            self.assertAlmostEqual(float(z_join["centers"][45]), 2.0, places=6)
+            self.assertAlmostEqual(float(z_join["centers"][46]), -2.6, places=6)
+            self.assertAlmostEqual(float(z_join["centers"][65]), -4.5, places=6)
+            self.assertEqual(z_join["window_order_by_center"].tolist(), order)
+
+            # --grid base MUST refuse because w46/w65 exist on disk
+            with self.assertRaises(ValueError) as ctx_base:
+                d_extract.extract(d_extract.parse_args([
+                    str(run_join), "--phase", "gas", "--outdir", str(td_path / "ext_base_refuse"),
+                    "--ensemble", "production", "--grid", "base", "--allow-missing-windows",
+                ]))
+            self.assertIn("w46", str(ctx_base.exception))
+
+            # Planting water-only w66 directory under gas MUST be refused under all --grid modes
+            (run_join / "gas" / "w66").mkdir()
+            for gmode in ("auto", "base", "extended"):
+                with self.assertRaises(ValueError) as ctx_w66:
+                    d_extract.extract(d_extract.parse_args([
+                        str(run_join), "--phase", "gas", "--outdir", str(td_path / f"ext_w66_{gmode}"),
+                        "--ensemble", "diagnostic", "--grid", gmode,
+                    ]))
+                self.assertIn("w66", str(ctx_w66.exception))
+            (run_join / "gas" / "w66").rmdir()
+
+            # 2. Full 66-window extended gas run: WHAM + reactant edge at min(centers)=-4.5 (NOT centers[0]=-2.5)
+            # Potential has extended reactant minimum at -3.65 A and barrier top near -0.4 A
+            def _double_well_shift(_w, rc0):
+                # Derivative dF/dx of a smooth double-well with minimum near -3.65 A and barrier near -0.4 A:
+                # positive slope for x < -3.65 pushes left -> negative shift; negative slope for -3.65 < x < -0.4 -> positive shift?
+                # Note mu = rc0 - F'(rc0) / k_harm, so:
+                #   x < -3.65: F'(x) < 0 -> shift > 0 (pulls right toward -3.65)
+                #   -3.65 < x < -0.4: F'(x) > 0 -> shift < 0 (pulls left toward -3.65)
+                #   x > -0.4: F'(x) < 0 -> shift > 0 (pulls right toward product)
+                if rc0 < -3.65:
+                    return 0.04 * min(1.0, (-3.65 - rc0))
+                if rc0 < -0.4:
+                    return -0.04 * math.sin(math.pi * (rc0 + 3.65) / 3.25)
+                return 0.03 * min(1.0, (rc0 + 0.4))
+
+            run_full66 = td_path / "run_gas66"
+            self._build_synthetic_run(
+                run_full66, "gas", "d2_gas66", list(range(66)), n_part=40, mean_shift_fn=_double_well_shift
+            )
+            out_full66 = td_path / "ext_gas66"
+            m_66 = d_extract.extract(d_extract.parse_args([
+                str(run_full66), "--phase", "gas", "--outdir", str(out_full66),
+                "--ensemble", "production", "--n-per-window", "2",
+            ]))
+            self.assertEqual(m_66["grid_mode"], "extended")
+            self.assertEqual(m_66["missing_windows"], [])
+            self.assertEqual(len(m_66["neighbor_overlap_by_center"]), 65)
+            wc = m_66["wham_check"]
+            self.assertEqual(wc["status"], "ok")
+            self.assertAlmostEqual(wc["reactant_edge_A"], -4.5, places=4)
+            self.assertAlmostEqual(wc["product_edge_A"], 2.0, places=4)
+            # Reactant minimum near -3.65 A is strictly inside -4.5 A -> NO false edge warning!
+            self.assertLess(wc["reactant_min_rc_A"], -2.8)
+            self.assertGreater(wc["reactant_min_rc_A"], -4.2)
+            self.assertGreater(wc["edge_margin_A"], 0.3)
+            self.assertIsNone(wc["reactant_edge_warning"])
+
+            # Verify pmf.wham & pmf.edge_diagnostic run cleanly on the emitted 66-window .npz
+            d_npz = pmf.load_npz(str(out_full66 / "gas_ml_full.npz"))
+            kT = pmf.KB * pmf.resolve_temperature(None, d_npz)
+            edges = pmf.edges_for(d_npz["rc"])
+            x_p, F_p, _ = pmf.wham(d_npz["rc"], d_npz["window"], d_npz["centers"], d_npz["kappas"], kT, edges)
+            self.assertTrue(np.any(np.isfinite(F_p)))
+            ed = pmf.edge_diagnostic(x_p, F_p, float(np.min(d_npz["centers"])), kT=kT)
+            self.assertIsNotNone(ed)
+            self.assertGreater(ed["margin"], 0.3)
+
+            # 3. Direct run_wham_check on extended gas grid with monotonic slope -> left edge at -4.5 A (NOT -2.5)
+            rc_info = d_prepare.load_and_validate_rc_json(REAL_RC_JSON)
+            gas66_centers = d_prepare.phase_centers_array(rc_info, "gas", extended=True)
+            rng = np.random.default_rng(101)
+            k_h = rc_info["k_harmonic"]
+            temp = rc_info["temperature_K"]
+            rc_l, win_l = [], []
+            for w, c in enumerate(gas66_centers):
+                mu = float(c) - 15.0 / k_h
+                rc_l.append(rng.normal(mu, math.sqrt(pmf.KB * temp / k_h), size=100))
+                win_l.append(np.full(100, w, dtype=int))
+            wc_edge = d_extract.run_wham_check(
+                np.concatenate(rc_l), np.concatenate(win_l), gas66_centers, k_h, temp, nbins=120
+            )
+            self.assertEqual(wc_edge["status"], "ok")
+            self.assertAlmostEqual(wc_edge["reactant_edge_A"], -4.5, places=4)
+            self.assertLess(wc_edge["reactant_min_rc_A"], -4.3)
+            self.assertIsNotNone(wc_edge["reactant_edge_warning"])
+            self.assertIn("left edge", wc_edge["reactant_edge_warning"].lower())
+
+            # 4. Extended water extraction (69 windows, w68 at -4.8 A, wall_r3[68] = 10.4 A)
+            run_w69 = td_path / "run_wat69"
+            self._build_synthetic_run(run_w69, "water", "d2_wat69", [0, 46, 68], n_part=40)
+            out_w69 = td_path / "ext_wat69"
+            m_w69 = d_extract.extract(d_extract.parse_args([
+                str(run_w69), "--phase", "water", "--outdir", str(out_w69),
+                "--ensemble", "production", "--allow-missing-windows", "--n-per-window", "2",
+            ]))
+            self.assertEqual(m_w69["grid_mode"], "extended")
+            self.assertEqual(m_w69["rc_json"]["n_windows"], 69)
+            self.assertEqual(m_w69["window_order_by_center"][0], 68)
+            self.assertAlmostEqual(m_w69["wall_r3_per_window"][68], 10.4, places=6)
+            z_w69 = np.load(out_w69 / "water_ml_full.npz")
+            self.assertEqual(len(z_w69["centers"]), 69)
+            self.assertAlmostEqual(float(z_w69["centers"][68]), -4.8, places=6)
+
+            # 5. Extracting from a --phase both --windows all run_manifest (where sum_wall_r3_per_window is None)
+            #    and from a merged base+extension run (base 46-entry sum_wall_r3_per_window + w46 on disk)
+            both_manifest = json.loads((run_w69 / "run_manifest.json").read_text(encoding="utf-8"))
+            both_manifest["phase"] = "both"
+            both_manifest["phases"] = ["gas", "water"]
+            both_manifest["n_windows_total"] = None
+            both_manifest["n_windows_by_phase"] = {"gas": 66, "water": 69}
+            both_manifest["windows_prepared"] = None
+            both_manifest["windows_prepared_by_phase"] = {"gas": list(range(66)), "water": list(range(69))}
+            both_manifest["sum_wall_r3_per_window"] = None
+            both_manifest["sum_wall_r3_by_phase"] = {
+                "gas": both_manifest["sum_wall_r3_by_phase"]["water"][:66],
+                "water": both_manifest["sum_wall_r3_by_phase"]["water"],
+            }
+            (run_w69 / "run_manifest.json").write_text(json.dumps(both_manifest, indent=2), encoding="utf-8")
+            m_both_w = d_extract.extract(d_extract.parse_args([
+                str(run_w69), "--phase", "water", "--outdir", str(td_path / "ext_both_wat"),
+                "--ensemble", "production", "--allow-missing-windows", "--n-per-window", "2",
+            ]))
+            self.assertEqual(m_both_w["grid_mode"], "extended")
+            self.assertEqual(len(m_both_w["wall_r3_per_window"]), 69)
+            self.assertAlmostEqual(m_both_w["wall_r3_per_window"][68], 10.4, places=6)
+
+            # Merged base manifest (46-entry r3) + extension window w46 on disk resolves seamlessly under --grid auto
+            merged_manifest = json.loads((run_join / "run_manifest.json").read_text(encoding="utf-8"))
+            merged_manifest.pop("grid_mode", None)
+            merged_manifest.pop("grid_mode_by_phase", None)
+            merged_manifest.pop("n_windows_by_phase", None)
+            merged_manifest.pop("windows_prepared_by_phase", None)
+            merged_manifest.pop("sum_wall_r3_by_phase", None)
+            merged_manifest["n_windows_total"] = 46
+            merged_manifest["windows_prepared"] = list(range(46))
+            merged_manifest["sum_wall_r3_per_window"] = merged_manifest["sum_wall_r3_per_window"][:46]
+            (run_join / "run_manifest.json").write_text(json.dumps(merged_manifest, indent=2), encoding="utf-8")
+            m_merged = d_extract.extract(d_extract.parse_args([
+                str(run_join), "--phase", "gas", "--outdir", str(td_path / "ext_merged"),
+                "--ensemble", "production", "--allow-missing-windows", "--n-per-window", "2",
+            ]))
+            self.assertEqual(m_merged["grid_mode"], "extended")
+            self.assertEqual(len(m_merged["wall_r3_per_window"]), 66)
+            self.assertAlmostEqual(m_merged["wall_r3_per_window"][46], 8.2, places=6)
+
+            # 6. d_extract rejects invalid umbrella.extension in rc.json
+            bad_rc = td_path / "bad_ext_rc.json"
+            raw_bad = json.loads(REAL_RC_JSON.read_text(encoding="utf-8"))
+            raw_bad["umbrella"]["extension"]["k_amber"] = 40.0
+            bad_rc.write_text(json.dumps(raw_bad), encoding="utf-8")
+            with self.assertRaises(make_stage_e_input.InputError):
+                d_extract.extract(d_extract.parse_args([
+                    str(run_join), "--phase", "gas", "--outdir", str(td_path / "ext_bad_rc"),
+                    "--rc-json", str(bad_rc), "--ensemble", "diagnostic",
+                ]))
+
+            # 7. Extended-grid production extraction passes Stage E build() with wall_manifest
+            #    and cross-window wall contacts respect active_target_mask + global-ID centers.
+            join_frames = b2_io.read_extxyz(str(out_join / "frames.extxyz"))
+            self.assertGreater(len(join_frames), 0)
+            join_meta_by_id = {r["frame_id"]: r for r in m_join["frames"]}
+            join_labelled = []
+            join_ml = {}
+            for fr in join_frames:
+                fid = str(fr["info"]["frame_id"])
+                rc_v = float(fr["info"]["rc"])
+                e_vac = -7358.95 + 0.01 * rc_v
+                info = dict(fr["info"], level=b2_io.LEVEL, energy_vac=e_vac)
+                join_labelled.append({"symbols": fr["symbols"], "pos": fr["pos"], "arrays": {}, "info": info})
+                join_ml[fid] = {
+                    "e_vac_mace": e_vac + 0.001,
+                    "ref_e_vac": e_vac,
+                    "rc": rc_v,
+                    "snapshot_sha256": join_meta_by_id[fid]["snapshot_sha256"],
+                    "mace_model_sha256": m_join["mace_model_sha256"],
+                }
+            stage_e_ext, _ = make_stage_e_input.build(
+                join_labelled,
+                join_ml,
+                centers=gas66_centers,
+                kappa=k_h,
+                selection="random",
+                ensemble="production",
+                run_id="d2_join",
+                temperature=temp,
+                mace_model_sha256=m_join["mace_model_sha256"],
+                wall_manifest=m_join,
+            )
+            self.assertEqual(len(stage_e_ext["centers"]), 66)
+            self.assertEqual(str(stage_e_ext["ensemble"]), "production")
+            self.assertEqual(str(stage_e_ext["snapshot_check"]), f"passed ({len(join_frames)}/{len(join_frames)})")
+
+            # Cross-window wall contact check on extended 66-window gas grid:
+            # Frame in w46 (-2.6 A, r3=8.2 A) with s=8.15 A has 0 own-window contacts,
+            # exceeds r3(w00)=8.1 A (adjacent by center at -2.5 A -> u_harm=0.5 kcal/mol, significant!),
+            # while distant w45 (+2.0 A, r3=7.6 A -> u_harm=1058 kcal/mol) has 0 Boltzmann significance!
+            r3_gas66 = np.abs(gas66_centers) + 5.6
+            cw_ext = d_extract.compute_cross_window_wall_contacts(
+                rc_arr=np.array([-2.6, -2.5, 2.0]),
+                win_arr=np.array([46, 0, 45]),
+                s_arr=np.array([8.15, 4.5, 4.5]),
+                centers=gas66_centers,
+                k_harmonic=k_h,
+                wall_r3_per_window=r3_gas66,
+                wall_k_amber=50.0,
+                wall_width_a=1.0,
+                temperature_k=temp,
+            )
+            self.assertEqual(cw_ext["affected_windows"], [0])
+            self.assertEqual(cw_ext["significant_affected_windows"], [0])
+            self.assertEqual(cw_ext["n_significant_cross_pairs"], 1)
 
 
 if __name__ == "__main__":
