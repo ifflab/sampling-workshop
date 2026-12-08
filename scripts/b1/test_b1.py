@@ -308,5 +308,38 @@ mig = gas0.copy()
 mig[8] = gas0[5] + (gas0[8] - gas0[1])  # put H9 on C6 with its C2-H9 bond vector
 check("H9 moved onto C6 -> 'H9:C2->C6'", bc.h_moves(sym, mig.tolist(), ref_top) == ["H9:C2->C6"])
 
+# 14. diverse subset (select_diverse.py): descriptor, FPS, per-window minimum, H guard
+import select_diverse as sd  # noqa: E402
+rot = np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+check("descriptor invariant to rotation + translation",
+      np.allclose(sd.descriptor(gas0), sd.descriptor(gas0 @ rot.T + 3.0)))
+line = np.array([[0.0], [1.0], [2.0], [10.0], [9.0]])
+check("FPS on a line picks the two ends first", sd.fps(line, 2, 0) == [0, 3])
+zz = np.array([[0.0], [0.1], [0.2], [5.0], [5.1], [9.0]])
+pk = sd.select(zz, np.array([1, 1, 1, 2, 2, 2]), 4, 1)
+check("select: >= per_window from each window, then global FPS",
+      len(pk) == 4 and {int(zz[i, 0] < 4) for i, _ in pk[:2]} == {0, 1} and pk[-1][1] == "global FPS")
+with tempfile.TemporaryDirectory() as d:
+    sym = ["C", "C", "O", "C", "C", "C"] + ["H"] * 8
+    rng = np.random.default_rng(3)
+    frs = []
+    for k in range(12):
+        x = gas0 + rng.normal(0, 0.05, gas0.shape)
+        if k == 5:
+            x[8] = gas0[5] + (gas0[8] - gas0[1])  # H9 onto C6
+        frs.append({"symbols": sym, "pos": x.tolist(), "arrays": {},
+                    "info": {"frame_id": f"t-w{46 + k // 6}-{k:05d}", "source_id": f"t-w{46 + k // 6}",
+                             "window_id": 46 + k // 6, "rc": -2.6 - 0.1 * (k // 6), "phase": "gas", "selected": 1}})
+    sys.path.insert(0, os.path.join(here, ".."))
+    import b2_io  # noqa: E402
+    b2_io.write_extxyz(os.path.join(d, "f.extxyz"), frs)
+    sd.main(["--frames", os.path.join(d, "f.extxyz"), "--n", "4", "--per-window", "2", "--n-random", "3",
+             "--out", os.path.join(d, "o.json")])
+    o = json.load(open(os.path.join(d, "o.json")))
+    ids = [f["frame_id"] for f in o["frames"]]
+    check("diverse subset: H-hop frame excluded, 2 per window, unique ids",
+          o["n_excluded_h_topology"] == 1 and "t-w46-00005" not in ids and o["per_window"] == {"46": 2, "47": 2})
+    check("diverse subset: ids unique and n = 4", len(set(ids)) == 4 == o["n"])
+
 print("ALL PASSED" if ok else "SOME CHECKS FAILED")
 sys.exit(0 if ok else 1)
