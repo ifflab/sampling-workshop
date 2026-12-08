@@ -3,6 +3,7 @@
 import csv
 import hashlib
 import io
+import json
 import math
 import subprocess
 import sys
@@ -67,6 +68,7 @@ class PinnedModelTest(unittest.TestCase):
             self.assertEqual(meta, {
                 "path": name, "git_commit": first, "git_blob": git("rev-parse", f"{first}:{name}"),
                 "descriptor_sha256": hashlib.sha256(descriptor_bytes).hexdigest(),
+                "mace_model_sha256": hashlib.sha256(descriptor_bytes).hexdigest(),
                 "state_dict_path": archive, "state_dict_git_blob": git("rev-parse", f"{first}:{archive}"),
                 "state_dict_sha256": hashlib.sha256(tensor_bytes).hexdigest(),
             })
@@ -78,12 +80,40 @@ class PinnedModelTest(unittest.TestCase):
                 _, meta = c_mace_eval.load_main_calculator(legacy, stage, "cpu")
             native.MACECalculator.assert_called_once_with(model_paths=[str(stage / "legacy.model")], device="cpu")
             self.assertEqual(meta, {"path": legacy, "git_commit": second,
+                                    "mace_model_sha256": hashlib.sha256(b"native fixture").hexdigest(),
                                     "git_blob": git("rev-parse", f"{second}:{legacy}")})
 
     def test_untracked_paths_are_rejected(self):
         for invalid in ("other/weights.json", "models/../weights.json", "models/other.json", "models/state_dict.npz"):
             with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "under models"):
                 c_mace_eval.copy_main_model(invalid, Path("unused"))
+
+    def test_cli_appends_exact_identity_to_every_frame(self):
+        from ase import Atoms
+        from ase.calculators.lj import LennardJones
+        from ase.io import write
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            frames = []
+            for number in range(2):
+                atoms = Atoms("H2", positions=[[0, 0, 0], [1.2 + 0.1 * number, 0, 0]])
+                atoms.info.update(frame_id=f"example-{number}", source_id="example", phase="gas",
+                                  window_id=0, level="test", rc=0.0, REF_energy=0.0)
+                atoms.arrays["REF_forces"] = np.zeros((2, 3))
+                frames.append(atoms)
+            labels = folder / "labels.extxyz"
+            write(labels, frames, format="extxyz")
+            for name in ("models/gas/weights.json", "models/gas.model"):
+                model_hash = hashlib.sha256(name.encode()).hexdigest()
+                args = ["c_mace_eval", "--test", str(labels), "--model", name, "--out", str(folder)]
+                with patch.object(sys, "argv", args), patch.object(c_mace_eval, "load_main_calculator",
+                        return_value=(LennardJones(), {"mace_model_sha256": model_hash})):
+                    c_mace_eval.main()
+                with (folder / "mace_frames.csv").open(newline="") as stream:
+                    rows = list(csv.DictReader(stream))
+                self.assertEqual([r["mace_model_sha256"] for r in rows], [model_hash, model_hash])
+                self.assertEqual(json.loads((folder / "mace_metrics.json").read_bytes())["model"]["mace_model_sha256"], model_hash)
 
 
 class SnapshotIntegrationTest(unittest.TestCase):
