@@ -110,6 +110,22 @@ def phase_windows(rc, phase=None):
 
 
 # ----------------------------------------------------------------------------- geometry
+def h_topology(symbols, xyz):
+    """{H index (1-based): 1-based index of its nearest non-H atom}. Comparing this map with a
+    reference structure catches H migration (e.g. H9 from C2 to C6, #81)."""
+    heavy = [i for i, s in enumerate(symbols) if s != "H"]
+    return {i + 1: min(heavy, key=lambda j: math.dist(xyz[i], xyz[j])) + 1
+            for i, s in enumerate(symbols) if s == "H"}
+
+
+def h_moves(symbols, xyz, ref_topology):
+    """List of 'H<i>:<A><a>-><B><b>' for every H whose nearest heavy atom differs from
+    ref_topology (empty list: same H topology)."""
+    now = h_topology(symbols, xyz)
+    return [f"H{h}:{symbols[ref_topology[h] - 1]}{ref_topology[h]}->{symbols[now[h] - 1]}{now[h]}"
+            for h in sorted(now) if now[h] != ref_topology[h]]
+
+
 def rc_value(xyz, atoms):
     """RC from a list of (x, y, z) with 1-based atom indices."""
     def d(a, b):

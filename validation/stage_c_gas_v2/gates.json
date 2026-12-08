@@ -1,0 +1,258 @@
+{
+  "model": {
+    "v1": {
+      "mace_model_sha256": "a0dd4a95cd4b2f0c272374f4ec5db696090e6442a4a3d815e340485902d6d46e",
+      "state_dict_sha256": "2017ac7e851468673f64e6a7329008ff4bb08bdcad6ae6996734474371d09a1a",
+      "native_sha256": "67df93eb8482866f33b1dd16baa4ebf29c138e79555235e215d68fbd4f6e9869"
+    },
+    "v2": {
+      "mace_model_sha256": "91a7d5417a78946fc3f10494a58a7ed1c18f2d08741b6cc12d19a03e960c0aa8",
+      "state_dict_sha256": "7e4bc4b9450b4f65dc45d56e42663119cd744021b79160fd3e3d41ef1465fa14",
+      "native_sha256": "2e6c3ebce5511f5e3eb01264d97c8c4734142c013c36d9056dcdb0cf13ee2f88"
+    }
+  },
+  "prepared_data_commit": "3b45386ec3ee2907fd0087108573d19db63af81d",
+  "prepared_provenance_sha256": "fa9e24b06e15ce1420661352500897f71d13aadf6d93116003f9bbc089c6b8b0",
+  "primary_nominal_targets_A": [
+    2.5,
+    2.75,
+    3.0
+  ],
+  "reference_scope": "Numerical comparisons use the accepted neutral singlet RKS labels. SCF convergence alone does not establish stability against unrestricted solutions. Interpret the physical wall only alongside the independent electronic-state evidence.",
+  "fixed_benchmark_ratios": {
+    "original_source_heldout": {
+      "energy_rmse_eV": {
+        "published_v1": 0.07021485942542088,
+        "rerun_v1": 0.07021485942542088,
+        "v2": 0.04911587334509404,
+        "ratio_to_published_v1": 0.6995082486387764,
+        "passed": true
+      },
+      "force_component_rmse_eV_per_A": {
+        "published_v1": 0.06347463612869603,
+        "rerun_v1": 0.06347463612869603,
+        "v2": 0.0658109476536839,
+        "ratio_to_published_v1": 1.0368070093422979,
+        "passed": true
+      }
+    },
+    "independent_TS_trajectory": {
+      "energy_rmse_eV": {
+        "published_v1": 0.06922028837048627,
+        "rerun_v1": 0.06922028837048627,
+        "v2": 0.026204204141585977,
+        "ratio_to_published_v1": 0.37856248158536665,
+        "passed": true
+      },
+      "force_component_rmse_eV_per_A": {
+        "published_v1": 0.07676179754257956,
+        "rerun_v1": 0.07676179671349707,
+        "v2": 0.08107816202436267,
+        "ratio_to_published_v1": 1.0562306332051283,
+        "passed": true
+      }
+    }
+  },
+  "early_stretch": {
+    "valid": {
+      "RKS_numerical_gate": "validation diagnostic",
+      "eligible": 6,
+      "planned_parents": 1,
+      "eligible_RKS_to_UHF_checks": {
+        "unmeasured": 6
+      },
+      "electronic_state_evidence": "inconclusive: eligible reference stability is unmeasured or an instability is present",
+      "metrics": {
+        "v1": {
+          "frames": 3,
+          "energy_differences": 2,
+          "projection_endpoints": 4,
+          "delta_E_RMSE_eV": 0.9820883794152178,
+          "projected_force_RMSE_eV_per_A": 2.3918492392506128,
+          "cartesian_force_RMSE_eV_per_A": 0.4056302164323268
+        },
+        "v2": {
+          "frames": 3,
+          "energy_differences": 2,
+          "projection_endpoints": 4,
+          "delta_E_RMSE_eV": 0.016838193345728787,
+          "projected_force_RMSE_eV_per_A": 0.10196052162725296,
+          "cartesian_force_RMSE_eV_per_A": 0.07259627393911143
+        }
+      },
+      "v2_improved": {
+        "delta_E_RMSE_eV": true,
+        "projected_force_RMSE_eV_per_A": true
+      },
+      "parents": {
+        "b1-gas-w26-00286": {
+          "status": "resolvable",
+          "start": "al1-stretch-w26-d250",
+          "end": "al1-stretch-w26-d300",
+          "delta_E_eV": {
+            "ORCA": 1.0528299118295763,
+            "v1": -0.171875,
+            "v2": 1.029296875
+          },
+          "v2_correct_sign": true,
+          "complete_primary_grid": true,
+          "metrics": {
+            "v1": {
+              "frames": 3,
+              "energy_differences": 2,
+              "projection_endpoints": 4,
+              "delta_E_RMSE_eV": 0.9820883794152178,
+              "projected_force_RMSE_eV_per_A": 2.3918492392506128,
+              "cartesian_force_RMSE_eV_per_A": 0.4056302164323268
+            },
+            "v2": {
+              "frames": 3,
+              "energy_differences": 2,
+              "projection_endpoints": 4,
+              "delta_E_RMSE_eV": 0.016838193345728787,
+              "projected_force_RMSE_eV_per_A": 0.10196052162725296,
+              "cartesian_force_RMSE_eV_per_A": 0.07259627393911143
+            }
+          }
+        }
+      },
+      "parents_missing_primary_targets": [],
+      "excluded_reasons": {}
+    },
+    "test": {
+      "RKS_numerical_gate": "pass",
+      "eligible": 12,
+      "planned_parents": 2,
+      "eligible_RKS_to_UHF_checks": {
+        "unmeasured": 12
+      },
+      "electronic_state_evidence": "inconclusive: eligible reference stability is unmeasured or an instability is present",
+      "metrics": {
+        "v1": {
+          "frames": 6,
+          "energy_differences": 4,
+          "projection_endpoints": 8,
+          "delta_E_RMSE_eV": 0.8997039201054784,
+          "projected_force_RMSE_eV_per_A": 2.193276734817634,
+          "cartesian_force_RMSE_eV_per_A": 0.409678354981062
+        },
+        "v2": {
+          "frames": 6,
+          "energy_differences": 4,
+          "projection_endpoints": 8,
+          "delta_E_RMSE_eV": 0.02145298322818351,
+          "projected_force_RMSE_eV_per_A": 0.060989192491857566,
+          "cartesian_force_RMSE_eV_per_A": 0.09458425567248434
+        }
+      },
+      "v2_improved": {
+        "delta_E_RMSE_eV": true,
+        "projected_force_RMSE_eV_per_A": true
+      },
+      "parents": {
+        "b1-gas-w20-00447": {
+          "status": "resolvable",
+          "start": "al1-stretch-w20-d250",
+          "end": "al1-stretch-w20-d300",
+          "delta_E_eV": {
+            "ORCA": 0.7407178051844312,
+            "v1": -0.353515625,
+            "v2": 0.7177734375
+          },
+          "v2_correct_sign": true,
+          "complete_primary_grid": true,
+          "metrics": {
+            "v1": {
+              "frames": 3,
+              "energy_differences": 2,
+              "projection_endpoints": 4,
+              "delta_E_RMSE_eV": 0.8817023245906838,
+              "projected_force_RMSE_eV_per_A": 2.1657067355590587,
+              "cartesian_force_RMSE_eV_per_A": 0.42764462702710115
+            },
+            "v2": {
+              "frames": 3,
+              "energy_differences": 2,
+              "projection_endpoints": 4,
+              "delta_E_RMSE_eV": 0.017979502072634875,
+              "projected_force_RMSE_eV_per_A": 0.05279050638839161,
+              "cartesian_force_RMSE_eV_per_A": 0.1200672959938017
+            }
+          }
+        },
+        "b1-gas-w23-00456": {
+          "status": "resolvable",
+          "start": "al1-stretch-w23-d250",
+          "end": "al1-stretch-w23-d300",
+          "delta_E_eV": {
+            "ORCA": 0.9610794810632797,
+            "v1": -0.19091796875,
+            "v2": 0.93359375
+          },
+          "v2_correct_sign": true,
+          "complete_primary_grid": true,
+          "metrics": {
+            "v1": {
+              "frames": 3,
+              "energy_differences": 2,
+              "projection_endpoints": 4,
+              "delta_E_RMSE_eV": 0.9173523306329552,
+              "projected_force_RMSE_eV_per_A": 2.2205044486644754,
+              "cartesian_force_RMSE_eV_per_A": 0.3908871730497557
+            },
+            "v2": {
+              "frames": 3,
+              "energy_differences": 2,
+              "projection_endpoints": 4,
+              "delta_E_RMSE_eV": 0.024437644812820316,
+              "projected_force_RMSE_eV_per_A": 0.0682094248390565,
+              "cartesian_force_RMSE_eV_per_A": 0.05895936969619488
+            }
+          }
+        }
+      },
+      "parents_missing_primary_targets": [],
+      "excluded_reasons": {}
+    }
+  },
+  "stationary_points": {
+    "electronic_energy_eV": {
+      "reactant": {
+        "ORCA": -7358.9973340829365,
+        "v1": -7358.93505859375,
+        "v2": -7358.939453125
+      },
+      "ts": {
+        "ORCA": -7357.956497742685,
+        "v1": -7357.88134765625,
+        "v2": -7357.95361328125
+      },
+      "reactant_extended": {
+        "ORCA": -7359.027093271276,
+        "v1": -7358.83935546875,
+        "v2": -7358.75927734375
+      }
+    },
+    "difference_kcal_mol": {
+      "ts_minus_folded_reactant": {
+        "ORCA": 24.002256394915253,
+        "v1": 24.29915166288086,
+        "v2": 22.734007046967776
+      },
+      "reactant_extended_minus_folded_reactant": {
+        "ORCA": -0.6862631914321038,
+        "v1": 2.2069665087695314,
+        "v2": 4.1549522537548835
+      }
+    },
+    "snapshot_sha256": {
+      "reactant": "96cf41af901b6c4c3e26b81bc72aee66b87a664505c07f96c997ea4dbce2c0b8",
+      "ts": "a6eed3592ecbd88f8ab7f6c604e6a10c4ee4ba16005900f6e5e3f66e637edf5c",
+      "reactant_extended": "0086c827333b5c35f195899ac7d1de3f03a45e1a960975608763942002af2aea"
+    },
+    "mace_model_sha256": {
+      "v1": "a0dd4a95cd4b2f0c272374f4ec5db696090e6442a4a3d815e340485902d6d46e",
+      "v2": "91a7d5417a78946fc3f10494a58a7ed1c18f2d08741b6cc12d19a03e960c0aa8"
+    }
+  }
+}

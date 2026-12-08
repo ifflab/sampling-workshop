@@ -43,6 +43,22 @@ training. **Not an umbrella grid for a PMF**: training and labelling geometries 
 - Made with `scripts/b1/stretch_windows.py` (this PR), `run_windows.sh`, `select_frames.py`
   from `main`, on a local machine (AmberTools 24.8, 10 cores, about 3 min wall).
   `gasstretch_select.json` holds each run's `windows.json` and the per-window selection summary.
+- **H migration (#81): use only `h_topology_ok=1` frames for training.** In many windows the
+  s-restraint drove an H transfer off the Claisen path: H9 moves from C2 to C6, giving
+  propene + ketene (+5.8 … +26.2 kcal/mol in the #81 labels) instead of a stretched allyl vinyl
+  ether. Every frame now carries `h_topology_ok` (1: each H has the same nearest heavy atom as
+  in the chain's start structure) and `h_moved` (e.g. `H9:C2->C6`, or `none`). Of the 300
+  selected frames, 122 are intact and 178 are migrated; of all 5,500 candidates, 1,931 are
+  intact. By restraint target: every intact selected frame has target m ≤ 2.75 Å (m = 2.3 and
+  2.5 Å are intact in every RC window, m = 2.75 Å only in windows 22–23 and 2 of 10 in window 21,
+  m ≥ 3.0 Å is migrated everywhere). Measured, the shorter reactive bond of the 122 intact
+  selected frames spans 2.050–2.803 Å (4 above 2.75 Å). None reaches the #65 sum-wall onset
+  s = |RC0| + 5.6 Å of its own window (closest: 0.070 Å below; KunYang0615's check on #83).
+  The wall is a finite harmonic penalty, so D can still make excursions above the onset that
+  these frames do not cover. This file keeps `selected=1` on all 300 so it still matches the #81 labels. Re-running
+  `stretch_windows.py --handoff` now sets `selected=0` on migrated frames, unless
+  `--keep-h-migration` is given. This file was rewritten with that flag; positions and all
+  earlier keys are unchanged.
 
 ## Reactant-side extension of the umbrella grid (#76)
 
@@ -61,3 +77,29 @@ same force constants).
 prepared before this change, although their centres, k and temperature are identical. For those runs
 use the previous file, `git show 7919aae:system/rc.json` (the last `main` commit before the
 extension), or a Hamiltonian-only digest if stage D adopts one.
+
+## Gas extension windows 46–65 (#76): `gasext.extxyz`
+
+DFTB2/mio-1-1 gas umbrella windows on the reactant-side extension of `rc.json` (ids 46–65,
+RC centres −2.6 … −4.5 Å). Same Hamiltonian, restraint, MD settings and selection settings as
+`gas.extxyz` (2 ps seed, 20 ps eq, 100 ps prod, `ntwx=100`; `select_frames.py --max-per-window
+200 --n-select 50 --min-spacing 2 --seed 12`). Together with ids 0–45 in `gas.extxyz` they form
+the 66-window gas grid of `rc.json`; neighbours by centre, so w46 sits next to w00.
+
+| file | content |
+|---|---|
+| `gasext.extxyz` | 3,884 decorrelated candidates, 1,000 flagged `selected=1` (50 per window). Frame IDs `b1-gas-w46-…` to `b1-gas-w65-…`, `phase=gas`, `window_id` 46–65 |
+| `gasext_select.json` | per-window frames, tau_int, stride, candidates, selected |
+| `gasext_coverage.json` | `check_coverage.py` output for windows 46–65 |
+| `gasext_windows.json` | `make_windows.py --phase gas --windows 46,…,65` record (phase stored per window, gas grid of 66 windows) |
+
+- Seeding: one serial chain downward (w46 → w65) from the last w00 production frame of
+  `gas.extxyz` (`b1-gas-w00-00998`, RC −2.447 Å).
+- All 20 windows ended normally (`prod.done`). Every window's RC mean is within 0.04 Å of its
+  centre, except w60–w62 (+0.06, +0.09, +0.13 Å, pulled towards the extended anti conformer basin
+  near −3.65 … −4.0 Å). Neighbour overlap is 0.45–0.64, except w63/w62 at 0.11, which is low but
+  non-zero; no empty bins in −4.5 … −2.6 Å.
+- w53 has τ_int 0.57 ps (84 candidates); all others 0.05–0.08 ps (200 candidates).
+- Geometry: O3–C4 stays bonded (1.36–1.59 Å), C1–C6 spans 3.85–6.13 Å. No H changes its
+  nearest heavy atom (the #83 check), so these are intact extended reactant conformers.
+- Run on a local machine, AmberTools 24.8, 10 cores, ~8 min wall (seed chain ~1 min).
