@@ -107,12 +107,17 @@ def barrier(x, F, ts_window=DEFAULT_TS_WINDOW):
 
     Returns (barrier, rc of the top, reaction free energy). The reaction free
     energy is F(lowest to the right of the top) - F(lowest to the left).
-    NaN when the profile is not defined there.
+    NaN when the profile is not defined there, or when the bins do not span the whole `ts_window`.
     """
     x = np.asarray(x)
     F = np.asarray(F, float)
     fin = np.isfinite(F)
     nan3 = (np.nan, np.nan, np.nan)
+    # The histogram must cover the whole TS search interval: with data-following (or explicit)
+    # edges, a profile that stops inside the interval would show its last rising bin as the top.
+    half = 0.5 * float(np.median(np.diff(x))) if len(x) > 1 else 0.0
+    if len(x) < 2 or x[0] - half > ts_window[0] + 1e-9 or x[-1] + half < ts_window[1] - 1e-9:
+        return nan3
     m = (x >= ts_window[0]) & (x <= ts_window[1])
     # An unsampled (non-finite) bin inside the TS window means the top is unresolved.
     if not m.any() or not fin[m].all():

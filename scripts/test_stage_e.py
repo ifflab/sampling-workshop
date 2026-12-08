@@ -24,6 +24,7 @@ import reweight  # noqa: E402
 KT = pmf.KB * 300.0
 B, A_WELL = 12.0, 1.3
 TS_WINDOW = (-0.5, 0.5)
+TS_WINDOW_DEFAULT = pmf.DEFAULT_TS_WINDOW
 CENTERS = np.linspace(-2.0, 1.6, 37)
 KAPPA = 20.0
 N_PER_WINDOW = 600
@@ -193,7 +194,8 @@ def main():
         with contextlib.redirect_stdout(buf):
             pmf.main([path, "--bootstrap", "3"])
         out = buf.getvalue()
-        ok &= check("pmf.py CLI defaults run on the 46-window grid", float("# barrier" in out), 1.0, 0)
+        ok &= check("pmf.py CLI defaults run on the 46-window grid and give a finite barrier",
+                    float("# barrier = " in out and "UNAVAILABLE" not in out and "valid bootstrap barriers: 3/3" in out), 1.0, 0)
         err = io.StringIO()
         with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
             try:
@@ -202,6 +204,47 @@ def main():
                 pass  # an end window may have no sample inside a too-narrow range
         ok &= check("an explicit too-narrow range warns about the frames it drops",
                     float("lie outside the histogram range" in err.getvalue()), 1.0, 0)
+
+    # 7. truncated profile (KunYang0615, PR #29): observations only from -2.0 to -0.8 A, TS window -1.0..0.5.
+    #    The rising edge must not be reported as a barrier; a full control must still give a finite value.
+    centers_t = np.linspace(-2.0, -0.8, 13)
+    rng_t = np.random.default_rng(5)
+    rc_t = np.concatenate([rng_t.normal(c, np.sqrt(KT / 100.0), 200) for c in centers_t])
+    win_t = np.repeat(np.arange(13), 200)
+    edges_t = pmf.edges_for(rc_t)
+    x_t, F_t, _ = pmf.wham(rc_t, win_t, centers_t, 100.0, KT, edges_t)
+    ok &= check("truncated profile (ends at -0.8 A) -> barrier NaN", float(np.isnan(pmf.barrier(x_t, F_t, TS_WINDOW_DEFAULT)[0])), 1.0, 0)
+    bs_t = pmf.bootstrap(rc_t, win_t, centers_t, 100.0, KT, edges_t, None, 5, 0, TS_WINDOW_DEFAULT)
+    ok &= check("truncated profile -> 0 valid bootstraps", float(bs_t["n_valid"]), 0.0, 0)
+    x_c, F_c2, _ = pmf.wham(rc, win, CENTERS, KAPPA, KT, pmf.edges_for(rc))
+    ok &= check("full control with data-following edges -> finite barrier",
+                float(np.isfinite(pmf.barrier(x_c, F_c2, TS_WINDOW)[0])), 1.0, 0)
+    with tempfile.TemporaryDirectory() as tmp:
+        for tag, extra in (("auto range", []), ("explicit range", ["--range", "-2.0", "-0.8"])):
+            path = os.path.join(tmp, "trunc.npz")
+            np.savez(path, rc=rc_t, window=win_t, centers=centers_t, kappas=np.full(13, 100.0))
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                pmf.main([path, "--bootstrap", "4"] + extra)
+            ok &= check(f"pmf.py CLI, truncated data, {tag}: UNAVAILABLE and 0 valid bootstraps",
+                        float("UNAVAILABLE" in buf.getvalue() and "valid bootstrap barriers: 0/4" in buf.getvalue()), 1.0, 0)
+            path2 = os.path.join(tmp, "trunc2.npz")
+            np.savez(path2, rc=rc_t, window=win_t, centers=centers_t, kappas=np.full(13, 100.0),
+                     dE=np.zeros(len(rc_t)))
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                reweight.main([path2, "--bootstrap", "4"] + extra)
+            out = buf.getvalue()
+            ok &= check(f"reweight.py CLI, truncated data, {tag}: both barriers UNAVAILABLE",
+                        float(out.count("UNAVAILABLE") == 2 and "valid bootstrap barriers ML/MM : 0/4" in out), 1.0, 0)
+        path3 = os.path.join(tmp, "full.npz")
+        np.savez(path3, rc=rc46, window=win46, centers=centers46, kappas=np.full(46, 100.0))
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            pmf.main([path3, "--bootstrap", "3"])
+        ok &= check("pmf.py CLI, full 46-window data: finite barrier, all 3 bootstraps valid (control)",
+                    float("# barrier = " in buf.getvalue() and "UNAVAILABLE" not in buf.getvalue()
+                          and "valid bootstrap barriers: 3/3" in buf.getvalue()), 1.0, 0)
 
     print("ALL PASSED" if ok else "SOME CHECKS FAILED")
     return 0 if ok else 1
