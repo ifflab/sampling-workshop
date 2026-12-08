@@ -3,7 +3,7 @@
 
 Reads the production RC time series of every window (<windows_dir>/w<ii>/prod_rc.dat, the
 sander DUMPAVE file: time, RC), histograms them on a common grid, and reports per window
-the mean, std and range of RC, plus the overlap with the next window (overlap coefficient
+the mean, std and range of RC, plus the overlap with the next window in RC order (overlap coefficient
 sum_b min(p_i(b), p_j(b))). Grid bins over [first centre, last centre] that no window
 visits are listed as gaps.
 
@@ -61,16 +61,20 @@ def main(argv=None):
     hists = {i: np.histogram(s, edges)[0] / len(s) for i, (_, s) in series.items()}
 
     rows, flags = [], []
-    ids = sorted(series)
-    for k, i in enumerate(ids):
+    # neighbours are taken in RC order over the whole grid, so window ids need not follow the RC
+    grid = sorted(meta["windows"], key=lambda w: w["center"])
+    next_of = {w["window_id"]: grid[k + 1]["window_id"] for k, w in enumerate(grid[:-1])}
+    for i in sorted(series, key=lambda i: series[i][0]):
         c, s = series[i]
         row = {"window_id": i, "center": c, "n": int(len(s)), "mean": float(s.mean()),
                "std": float(s.std()), "min": float(s.min()), "max": float(s.max())}
-        if k + 1 < len(ids) and ids[k + 1] == i + 1:
-            ov = float(np.minimum(hists[i], hists[i + 1]).sum())
+        j = next_of.get(i)
+        if j is not None and j in series:
+            ov = float(np.minimum(hists[i], hists[j]).sum())
+            row["next_window_id"] = j
             row["overlap_next"] = ov
             if ov < a.min_overlap:
-                flags.append(f"low overlap between windows {i} and {i + 1}: {ov:.3f}")
+                flags.append(f"low overlap between windows {i} and {j}: {ov:.3f}")
         rows.append(row)
     total = sum(hists.values())
     xb = 0.5 * (edges[1:] + edges[:-1])
@@ -99,11 +103,11 @@ def main(argv=None):
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
         fig, ax = plt.subplots(figsize=(8, 3))
-        for i in ids:
+        for i in sorted(series, key=lambda i: series[i][0]):
             ax.plot(xb, hists[i], lw=1)
         ax.set_xlabel("RC = d(O3-C4) - d(C1-C6) / Å")
         ax.set_ylabel("fraction per bin")
-        ax.set_title(f"B1 {meta['phase']}: {len(ids)} windows")
+        ax.set_title(f"B1 {meta['phase']}: {len(series)} windows")
         fig.tight_layout()
         fig.savefig(out + ".png", dpi=150)
     except ImportError:

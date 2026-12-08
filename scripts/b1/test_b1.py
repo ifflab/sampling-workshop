@@ -113,12 +113,13 @@ check("kept water placed next to the solute, not at the far image", np.allclose(
 from scipy.io import netcdf_file  # noqa: E402
 
 
-def fake_window(d, nframes=20, nrc=20, done=True, finished=True, natom=None, xyz0=None):
+def fake_window(d, nframes=20, nrc=20, done=True, finished=True, natom=None, xyz0=None, rcs=None):
     os.makedirs(d, exist_ok=True)
     open(os.path.join(d, "prod.in"), "w").write(
         " &cntrl\n  nstlim=2000,\n  ntwx=100,\n /\n &wt type='DUMPFREQ', istep1=100 /\n")
     open(os.path.join(d, "prod.out"), "w").write("...\n" + ("   Final Performance Info:\n" if finished else ""))
-    open(os.path.join(d, "prod_rc.dat"), "w").write("".join(f"{100 * k:8d} {-2.1:9.3f}\n" for k in range(nrc)))
+    rcs = [-2.1] * nrc if rcs is None else rcs
+    open(os.path.join(d, "prod_rc.dat"), "w").write("".join(f"{100 * k:8d} {rcs[k]:9.3f}\n" for k in range(nrc)))
     if done:
         open(os.path.join(d, "prod.done"), "w").close()
     natom = natom or len(xyz0)
@@ -169,6 +170,29 @@ with tempfile.TemporaryDirectory() as d:
     check("--allow-partial: only the complete window is used, skip recorded",
           "b1-gas-w04-" in frames and "b1-gas-w05-" not in frames and "w05" in sel["skipped_incomplete"])
     check("no temporary files left", sorted(os.listdir(outd)) == ["gas.extxyz", "gas_select.json"])
+
+
+# 9. window ids need not follow the RC (e.g. extension windows appended with new ids)
+ids9 = [0, 1, 2, 3, 4, 5]
+cen9 = [-2.5, -2.4, -2.3, -2.2, -2.6, -2.7]
+ch9 = mw.seeding_chains(ids9, cen9, -2.45)
+check("seeding chains follow RC order across appended ids",
+      ch9 == [{"start": 0, "up": [0, 1, 2, 3], "down": [4, 5]}])
+import check_coverage as cc  # noqa: E402
+with tempfile.TemporaryDirectory() as d:
+    rng9 = np.random.default_rng(9)
+    for i, c in zip(ids9, cen9):
+        fake_window(os.path.join(d, f"w{i:02d}"), xyz0=gas0, rcs=list(c + 0.05 * rng9.normal(size=20)))
+    json.dump({"phase": "gas", "windows": [{"window_id": i, "dir": f"w{i:02d}", "center": c}
+                                           for i, c in zip(ids9, cen9)]},
+              open(os.path.join(d, "windows.json"), "w"))
+    cc.main([d, "--out", os.path.join(d, "cov")])
+    cov = json.load(open(os.path.join(d, "cov.json")))
+    nxt = {r["window_id"]: r.get("next_window_id") for r in cov["windows"]}
+    check("coverage pairs neighbours by RC: 5->4->0->1->2->3, none after 3",
+          nxt == {5: 4, 4: 0, 0: 1, 1: 2, 2: 3, 3: None})
+    check("no fictitious low-overlap flag between the last base and first appended id",
+          not any("3 and 4" in f for f in cov["flags"]))
 
 print("ALL PASSED" if ok else "SOME CHECKS FAILED")
 sys.exit(0 if ok else 1)

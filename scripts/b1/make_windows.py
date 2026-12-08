@@ -107,6 +107,15 @@ def chains(centers, rc_start, rc_start2=None):
     return out
 
 
+def seeding_chains(ids, centers, rc_start, rc_start2=None):
+    """chains() over windows given by global ids and centres in any order: neighbours are
+    taken in RC order, and the chains list global ids."""
+    order = sorted(range(len(ids)), key=lambda p: centers[p])
+    gid = [ids[p] for p in order]
+    return [{"start": ch["start"], "up": [gid[p] for p in ch["up"]], "down": [gid[p] for p in ch["down"]]}
+            for ch in chains([centers[p] for p in order], rc_start, rc_start2)]
+
+
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--phase", required=True, choices=("gas", "water"))
@@ -143,8 +152,7 @@ def main(argv=None):
     centers = [all_centers[i] for i in ids]
     rc0 = bc.rc_value(bc.read_rst7(a.start), rc["atoms"])
     rc1 = bc.rc_value(bc.read_rst7(a.start2), rc["atoms"]) if a.start2 else None
-    seeding = [{"start": ch["start"], "up": [ids[p] for p in ch["up"]], "down": [ids[p] for p in ch["down"]]}
-               for ch in chains(centers, rc0, rc1)]
+    seeding = seeding_chains(ids, centers, rc0, rc1)
 
     steps = lambda ps: int(round(ps / a.dt))  # noqa: E731
     save = steps(a.save_ps)
