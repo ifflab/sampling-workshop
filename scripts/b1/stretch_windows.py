@@ -16,6 +16,15 @@ check_coverage.py work unchanged:
 start.rst7 is written from the first selected frame of that RC window in the B1 gas data
 (--b1-frames, default data/b1/gas.extxyz). Since s = |RC| + 2 min(d1, d2), an s centre
 of |RC0| + 2 m puts the shorter reactive bond near m.
+
+After select_frames.py has run in every <out>/rc<id> (output in <out>/rc<id>/frames),
+    stretch_windows.py --handoff <out> --handoff-file data/b1/gasstretch.extxyz
+writes the B2 handoff: phase=gas (read by b2_make_inputs.py), window_id=-1 (not a PMF
+window; E excludes it), and the provenance in source_window_id, rc_window_id, s_center,
+min_bond_target, parent_frame_id/parent_source_id (the B1 start frame of the chain) and
+sibling_group (b1-gasstretch-rc<id>: the six windows of one chain are correlated through
+the seeding chain, so C should keep a group in one split). Frame and source IDs keep the
+b1-gasstretch-w<id> form.
 """
 
 import argparse
@@ -55,11 +64,40 @@ def first_selected(frames, window_id):
     raise ValueError(f"no selected B1 frame for window {window_id}")
 
 
+def handoff(out, path):
+    """Merge <out>/rc*/frames/gasstretch.extxyz into one B2-ready file (see module doc)."""
+    import glob
+    sys.path.insert(0, os.path.join(ROOT, "scripts"))
+    import b2_io
+    frames = []
+    for d in sorted(glob.glob(os.path.join(out, "rc*"))):
+        meta = json.load(open(os.path.join(d, "windows.json")))
+        rid = int(os.path.basename(d)[2:])
+        wins = {w["window_id"]: w for w in meta["windows"]}
+        parent = meta["start_frame_id"]
+        for fr in b2_io.read_extxyz(os.path.join(d, "frames", "gasstretch.extxyz")):
+            info = fr["info"]
+            w = wins[info["window_id"]]
+            new = {"frame_id": info["frame_id"], "source_id": info["source_id"], "window_id": -1,
+                   "rc": info["rc"], "phase": "gas", "selected": info["selected"],
+                   "source_window_id": info["window_id"], "rc_window_id": rid, "rc_center": w["center"],
+                   "s_center": w["s_center"], "min_bond_target": w["min_bond_target"],
+                   "parent_frame_id": parent, "parent_source_id": parent.rsplit("-", 1)[0],
+                   "sibling_group": f"b1-gasstretch-rc{rid:02d}", "k_amber": info["k_amber"],
+                   "k_sum_amber": meta["k_sum_amber"], "time_ps": info["time_ps"], "tau_ps": info["tau_ps"],
+                   "level": info["level"], "ensemble": "diagnostic"}
+            frames.append({"symbols": fr["symbols"], "pos": fr["pos"], "arrays": {}, "info": new})
+    b2_io.write_extxyz(path, frames)
+    return frames
+
+
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--rc-json", default=os.path.join(ROOT, "system", "rc.json"))
     p.add_argument("--b1-frames", default=os.path.join(ROOT, "data", "b1", "gas.extxyz"))
-    p.add_argument("--out", required=True)
+    p.add_argument("--out", help="output directory (window mode)")
+    p.add_argument("--handoff", help="merge the frames of an existing <out> into a B2 handoff file")
+    p.add_argument("--handoff-file", default=os.path.join(ROOT, "data", "b1", "gasstretch.extxyz"))
     p.add_argument("--rc-windows", default="19,20,21,22,23", help="rc.json window ids (TS region)")
     p.add_argument("--min-bond", default="2.3,2.5,2.75,3.0,3.5,4.0",
                    help="target shorter reactive bond m (A); s centre = |RC0| + 2 m")
@@ -76,6 +114,12 @@ def parse_args(argv=None):
 
 def main(argv=None):
     a = parse_args(argv)
+    if a.handoff:
+        fr = handoff(a.handoff, a.handoff_file)
+        print(f"{len(fr)} frames, {sum(f['info']['selected'] for f in fr)} selected -> {a.handoff_file}")
+        return 0
+    if not a.out:
+        sys.exit("--out is required")
     if not a.slko:
         sys.exit("--slko not given and AMBERHOME not set")
     slko = a.slko if a.slko.endswith("/") else a.slko + "/"

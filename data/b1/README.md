@@ -30,6 +30,13 @@ training. **Not an umbrella grid for a PMF**: training and labelling geometries 
 - Frames: 5,500 decorrelated candidates (`--max-per-window 200`, τ_int 0.05–0.09 ps), of
   which **300 have `selected=1`** (10 per window, `--n-select 10 --seed 12`). Frame IDs are
   `b1-gasstretch-w<id>-<frame>`, source IDs `b1-gasstretch-w<id>` (one trajectory per window).
+- B2 handoff (`stretch_windows.py --handoff`): `phase=gas` (read by `b2_make_inputs.py`, which
+  gives exactly these 300 pending jobs), `window_id=-1` (not a PMF window, so E excludes it),
+  `ensemble=diagnostic`. Provenance per frame: `source_window_id`, `rc_window_id`, `rc_center`,
+  `s_center`, `min_bond_target`, `parent_frame_id`/`parent_source_id` (the B1 start frame of the
+  chain) and `sibling_group` (`b1-gasstretch-rc<id>`: the six windows of one seeding chain; keep a
+  group in one C split). 78 of the 300 selected frames have the shorter reactive bond above 3.5 Å,
+  so check the RKS state applicability there separately.
 - Coverage: the shorter reactive bond spans 1.92–4.17 Å (inside MACE's 5 Å cut-off), with
   each window's RC mean within 0.1 Å of its centre (the lowest-s windows sit up to 0.2 Å
   off-centre, where the two restraints compete).
