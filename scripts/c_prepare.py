@@ -9,7 +9,7 @@ import re
 import shlex
 import sys
 import tempfile
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 import numpy as np
@@ -18,8 +18,9 @@ from ase.io.extxyz import key_val_str_to_dict, output_column_format
 
 
 LEVEL = "r2SCAN-3c / ORCA 6.1.0"
+BENCHMARKED_LEVELS = (LEVEL, "r2SCAN-3c / ORCA 6.1.1")
 SPLITS = ("train", "valid", "test")
-METADATA = ("frame_id", "source_id", "phase", "window_id", "rc")
+METADATA = ("frame_id", "source_id", "phase", "window_id", "rc", "level")
 # Midpoints between the approximate reactant, TS and product RCs in roadmap #4.
 RC_EDGES = (-1.0, 0.45)
 
@@ -52,8 +53,9 @@ def validate(atoms, expected_numbers, level):
             raise ValueError(f"missing or invalid {key}")
     if info.get("phase") not in ("gas", "water"):
         raise ValueError("phase must be gas or water")
-    if info.get("level") != level:
-        raise ValueError(f"reference level {info.get('level')!r} differs from {level!r}")
+    accepted_levels = (level,) if isinstance(level, str) else level
+    if not isinstance(info.get("level"), str) or info["level"] not in accepted_levels:
+        raise ValueError(f"reference level {info.get('level')!r} not in accepted levels {accepted_levels!r}")
     check_units(info)
     scalar(info.get("rc"), "rc")
     numbers = atoms.numbers
@@ -159,13 +161,15 @@ def split_sources(records, seed):
     return assignment
 
 
-def coverage(frames):
+def coverage(frames, accepted_levels=()):
     report = {}
     for phase in ("gas", "water"):
         rows = [atoms.info for atoms in frames if atoms.info["phase"] == phase]
         rc = np.array([row["rc"] for row in rows])
+        level_counts = Counter(row["level"] for row in rows)
         report[phase] = {
             "frames": len(rows),
+            "level_counts": {level: level_counts[level] for level in accepted_levels or sorted(level_counts)},
             "sources": len({str(row["source_id"]) for row in rows}),
             "windows": sorted({str(row["window_id"]) for row in rows}),
             "rc_range_A": [float(rc.min()), float(rc.max())] if len(rc) else None,
@@ -191,24 +195,29 @@ def write_split(path, frames):
                 stream.write(fmt % tuple(value for field in row for value in field))
 
 
-def prepare(inputs, out, seed=2026, level=LEVEL, reference_xyz=None):
+def prepare(inputs, out, seed=2026, level=LEVEL, reference_xyz=None, allow_benchmarked_orca_versions=False):
     if out.exists():
         raise ValueError(f"output directory already exists: {out}")
+    if allow_benchmarked_orca_versions and level not in BENCHMARKED_LEVELS:
+        raise ValueError(f"--allow-benchmarked-orca-versions conflicts with --level {level!r}")
+    accepted_levels = BENCHMARKED_LEVELS if allow_benchmarked_orca_versions else (level,)
     inputs = tuple(inputs)
-    records = read_records(inputs, level, reference_xyz)
+    records = read_records(inputs, accepted_levels, reference_xyz)
     assignment = split_sources(records, seed)
     splits = {name: [] for name in SPLITS}
     for key in sorted(records):
         atoms = records[key]
         splits[assignment[str(atoms.info["source_id"])]].append(atoms)
+    actual_levels = sorted({atoms.info["level"] for atoms in records.values()})
     summary = {
-        "seed": seed, "level": level,
+        "seed": seed, "level": actual_levels[0] if len(actual_levels) == 1 else None,
+        "accepted_levels": list(accepted_levels), "actual_levels": actual_levels,
         "inputs": sorted(({"name": path.name, "sha256": file_hash(path)} for path in inputs),
                          key=lambda item: (item["name"], item["sha256"])),
         "ordered_atomic_numbers": next(iter(records.values())).numbers.tolist(),
         "units": {"energy": "eV", "forces": "eV/Angstrom", "positions": "Angstrom", "rc": "Angstrom"},
         "rc_region_edges_A": RC_EDGES, "rc_regions": ["reactant-side", "transition-region", "product-side"],
-        "splits": {name: coverage(frames) for name, frames in splits.items()},
+        "splits": {name: coverage(frames, accepted_levels) for name, frames in splits.items()},
     }
     if reference_xyz is not None:
         summary["reference_xyz"] = {"name": reference_xyz.name, "sha256": file_hash(reference_xyz)}
@@ -245,11 +254,14 @@ def main():
     parser.add_argument("--out", type=Path, required=True, help="new output directory")
     parser.add_argument("--seed", type=int, default=2026, help="source shuffle seed (default 2026)")
     parser.add_argument("--level", default=LEVEL, help="required common B2 reference level (default %(default)s)")
+    parser.add_argument("--allow-benchmarked-orca-versions", action="store_true",
+                        help="accept r2SCAN-3c labels from both ORCA 6.1.0 and 6.1.1 under the stage X benchmark")
     parser.add_argument("--reference-xyz", type=Path,
                         help="compare the ordered solute elements to the stage A structure (e.g. system/reactant.xyz)")
     args = parser.parse_args()
     try:
-        prepare(args.inputs, args.out, args.seed, args.level, args.reference_xyz)
+        prepare(args.inputs, args.out, args.seed, args.level, args.reference_xyz,
+                allow_benchmarked_orca_versions=args.allow_benchmarked_orca_versions)
     except (OSError, ValueError) as exc:
         parser.exit(1, f"{parser.prog}: {exc}\n")
 
