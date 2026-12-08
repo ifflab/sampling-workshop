@@ -106,3 +106,12 @@ not accepted) is checked as follows:
 
 Cross-window pairs (s > r3 of another window, with the harmonic bias already huge) are not gated. The exact
 treatment is the wall term in the bias matrix, u_j = harmonic_j + wall_j(s), a separate Stage E change.
+
+## Extension windows (`--phase`, proposal #76)
+
+`read_rc_json(path, phase=None)` returns the base grid for `phase=None`. With `--phase gas|water` and an
+`umbrella.extension` block in `rc.json`, centres are indexed by **global window id**: the base grid followed by the
+extension ids listed for that phase (gas 46-65, water 46-68). The block is validated: ids contiguous from the base
+size, one finite centre per id, `k_harmonic == 2 * k_amber` and equal to the base force constant, no repeated
+centre, phase ids dense from the base size. A label with `window_id >= 46` without `--phase` is refused with a hint,
+and `--phase` must equal the phase of the labels. WHAM itself is unchanged: it uses the `centers` array of the `.npz`.
