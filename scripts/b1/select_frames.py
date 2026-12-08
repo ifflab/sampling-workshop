@@ -14,9 +14,15 @@ Output (the format read by scripts/b2_make_inputs.py):
                                 rc, phase, selected, rc_center, k_amber, k_harmonic,
                                 time_ps, tau_ps, level.
     <outdir>/water_pc.npz       water only, selected frames only: point charges (e) and
-                                positions (A) of every whole MM molecule with any atom
-                                within --cutoff of any solute atom, minimum-imaged around
-                                the solute (CSR layout of b2_io.save_pc).
+                                positions (A) of the MM sites around the solute (CSR layout
+                                of b2_io.save_pc). Every MM molecule is minimum-imaged around
+                                the solute as a whole; --pc-selection then keeps
+                                  atomwise (default): every MM site within --cutoff of any
+                                    solute atom, the field sander (qmcut, qm_ewald=0) and
+                                    sire.qm.emle use in stage D ("sander_atomwise_12A",
+                                    #54, #99); boundary waters can be split;
+                                  molecule: every site of each molecule with any site within
+                                    --cutoff (whole, neutral waters; "whole_water_12A").
     <outdir>/<phase>_select.json per window: n_frames, tau_ps, stride, n_candidates, n_selected.
 
 IDs: frame_id = b1-<phase>-w<ii>-<frame index>, source_id = b1-<phase>-w<ii> (one
@@ -113,6 +119,19 @@ def write_extxyz(fh, symbols, pos, info):
         fh.write(f"{s} {x:.8f} {y:.8f} {z:.8f}\n")
 
 
+FIELD_CONVENTION = {"atomwise": "sander_atomwise_{:g}A", "molecule": "whole_water_{:g}A"}
+
+
+def pc_keep(pos_mm, dmol, mol_start, solute_xyz, cutoff, selection):
+    """Boolean mask over MM sites (already imaged by image_near_solute).
+    atomwise: site within cutoff of any solute atom (sander qmcut / sire.qm.emle, #99);
+    molecule: all sites of each molecule whose closest site is within cutoff."""
+    if selection == "molecule":
+        return np.repeat(dmol <= cutoff, np.diff(np.append(mol_start, len(pos_mm))))
+    d2 = ((pos_mm[:, None, :] - solute_xyz[None, :, :]) ** 2).sum(-1).min(axis=1)
+    return d2 <= cutoff * cutoff
+
+
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("windows_dir")
@@ -121,6 +140,9 @@ def parse_args(argv=None):
     p.add_argument("--max-per-window", type=int, default=200)
     p.add_argument("--n-select", type=int, default=50, help="random subset flagged selected=1")
     p.add_argument("--cutoff", type=float, default=12.0, help="point-charge cut-off, A (water)")
+    p.add_argument("--pc-selection", choices=("atomwise", "molecule"), default="atomwise",
+                   help="water point charges: sites within --cutoff of any solute atom (atomwise, the "
+                        "stage D sander/sire field) or whole molecules with any site within it")
     p.add_argument("--min-spacing", type=float, default=2.0, help="candidate spacing in units of tau")
     p.add_argument("--seed", type=int, default=12)
     p.add_argument("--windows", help="comma-separated window indices (default: all in windows.json)")
@@ -200,7 +222,7 @@ def main(argv=None):
             if phase == "water" and f in sel:
                 L = lattice(box[0][f], box[1][f])
                 pos_mm, dmol = image_near_solute(xyz[f, mm], mol_start, xyz[f, solute], L)
-                keep = np.repeat(dmol <= a.cutoff, np.diff(np.append(mol_start, len(mm))))
+                keep = pc_keep(pos_mm, dmol, mol_start, xyz[f, solute], a.cutoff, a.pc_selection)
                 pc_ids.append(fid)
                 pc_q.append(q_all[mm][keep])
                 pc_pos.append(pos_mm[keep])
@@ -218,6 +240,9 @@ def main(argv=None):
                             pos=np.concatenate(pc_pos) if pc_pos else np.zeros((0, 3)))
     with open(tmp["json"], "w") as fh:
         json.dump({"phase": phase, "cutoff_A": a.cutoff, "seed": a.seed,
+                   "pc_selection": a.pc_selection if phase == "water" else None,
+                   "embedding_field_convention": (FIELD_CONVENTION[a.pc_selection].format(a.cutoff)
+                                                  if phase == "water" else None),
                    "skipped_incomplete": {f"w{i:02d}": s for i, s in sorted(bad.items())},
                    "windows": summary}, fh, indent=1)
     for k in ("xyz", "pc", "json"):  # publish only after every file is complete

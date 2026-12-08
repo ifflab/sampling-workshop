@@ -13,7 +13,14 @@ Per window: 2 ps seed (serial chain from `system/gas.rst7`, RC −2.110 Å) + 20
 All 46 windows ended normally (`prod.done`). `select_frames.py` defaults: `--max-per-window 200 --n-select 50
 --min-spacing 2 --seed 12`. Run 2026-12-08 on a CentOS 7 / Skylake cluster node, 36 cores, 9 min wall.
 
-Water: pending the rebuilt box (proposal #36).
+Water: pending the rebuilt box (proposal #36). Water point charges (`water_pc.npz`) follow the
+stage D field by default: `select_frames.py --pc-selection atomwise` keeps every MM site within
+12 Å of any solute atom ("sander_atomwise_12A", the field of sander `qmcut` and of
+`sire.qm.emle`; on the w21 water seed both give the same 1,088 sites, net +6.27 e). B2 labels made
+from B1 water frames then share D's and E's convention. `--pc-selection molecule` gives the
+earlier whole-water shell ("whole_water_12A", neutral; 1,212 sites at w21), for comparison
+(#54). The choice is recorded in `water_select.json` (`pc_selection`,
+`embedding_field_convention`).
 
 ## Stretched-bond wall (proposal #70, row 6): `gasstretch.extxyz`
 
