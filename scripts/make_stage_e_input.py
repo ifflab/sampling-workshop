@@ -90,12 +90,17 @@ def _norm_unit(u):
     return "".join(str(u).lower().split()).replace("å", "a").replace("\u00c5", "a")
 
 
-def read_rc_json(path):
+def read_rc_json(path, phase=None):
     """Window centres, force constant and temperature from stage A's system/rc.json.
 
     Reads umbrella.centers (A), umbrella.force_constant.k_harmonic (kcal/mol/A^2, E = 0.5 k (x - x0)^2)
     and umbrella.temperature_K. k_amber (E = k (x - x0)^2) must equal k_harmonic / 2 if given, so the
     two conventions cannot be mixed up silently. Returns (centers, k_harmonic, temperature_K).
+
+    phase=None returns the base grid (window ids 0..n-1). With phase="gas" or "water" and an
+    umbrella.extension block (proposal #76) the centres are indexed by GLOBAL window id: the base grid
+    followed by the extension ids listed for that phase (contiguous from n, same force constant,
+    k_harmonic == 2 * k_amber, no repeated centre).
     """
     import json
     with open(path) as fh:
@@ -128,7 +133,41 @@ def read_rc_json(path):
                          "conventions are inconsistent")
     if "0.5" not in str(fc.get("harmonic_formula", "0.5")):
         raise InputError("rc.json: harmonic_formula does not contain the factor 0.5")
+    if phase is not None:
+        if phase not in ("gas", "water"):
+            raise InputError(f"unknown phase {phase!r}")
+        centers = _extend_centers(um.get("extension"), centers, k, phase)
     return centers, k, temperature
+
+
+def _extend_centers(ext, base, k, phase):
+    """Base centres plus the umbrella.extension centres of `phase`, indexed by global window id."""
+    if ext is None:
+        return base
+    nb = len(base)
+    try:
+        ids = [int(i) for i in ext["window_ids"]]
+        cen = [float(c) for c in ext["centers"]]
+        ka, kh = float(ext["k_amber"]), float(ext["k_harmonic"])
+        phase_ids = ext["phases"].get(phase)
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        raise InputError(f"rc.json: umbrella.extension is malformed ({exc!r})")
+    if len(ids) != len(cen) or not np.isfinite(cen).all() or ids != list(range(nb, nb + len(ids))):
+        raise InputError(f"rc.json: umbrella.extension needs window_ids contiguous from {nb} and one finite "
+                         "centre per id")
+    if not (np.isfinite(ka) and np.isfinite(kh) and ka > 0) or abs(kh - 2.0 * ka) > 1e-9 * kh:
+        raise InputError("rc.json: umbrella.extension needs k_harmonic == 2 * k_amber")
+    if abs(kh - k) > 1e-9 * k:
+        raise InputError(f"rc.json: umbrella.extension k_harmonic {kh} differs from the base grid ({k}); "
+                         "one force constant per input is required")
+    if len(set(np.round(np.concatenate([base, cen]), 9))) != nb + len(cen):
+        raise InputError("rc.json: umbrella.extension repeats a base or extension centre")
+    if phase_ids is None:
+        return base
+    phase_ids = sorted(int(i) for i in phase_ids)
+    if phase_ids != list(range(nb, nb + len(phase_ids))) or any(i not in ids for i in phase_ids):
+        raise InputError(f"rc.json: umbrella.extension.phases.{phase} must be a dense id range starting at {nb}")
+    return np.concatenate([base, np.asarray(cen)[: len(phase_ids)]])
 
 
 def read_ml_table(path):
@@ -316,7 +355,8 @@ def build(frames, ml, pc=None, centers=None, kappa=None, selection="unknown", sk
 
     window = np.array([int(i["window_id"]) for i in infos])
     if window.min() < 0 or window.max() >= len(centers):
-        raise InputError(f"window_id outside 0..{len(centers) - 1}: window_id must index the centres")
+        raise InputError(f"window_id outside 0..{len(centers) - 1}: window_id must index the centres "
+                         "(extension windows need --rc-json with umbrella.extension and --phase)")
     rc = np.array([float(i["rc"]) for i in infos])
 
     missing = [f for f in ids if f not in ml]
@@ -461,6 +501,9 @@ def parse_args(argv=None):
     p.add_argument("--mace-model-sha256", default=None,
                    help="digest of the MACE model (stage D manifest mace_model_sha256); required for production "
                         "unless the stage C table has a mace_model_sha256 column")
+    p.add_argument("--phase", choices=("gas", "water"), default=None,
+                   help="phase of the labels; selects the umbrella.extension windows of rc.json (global ids "
+                        ">= 46). Required when a label has window_id >= the base grid size")
     p.add_argument("--extraction-manifest", default=None,
                    help="stage D extraction_manifest.json; with the sum wall enabled, production input is "
                         "refused when wall contacts are non-zero or missing, or a frame has d_sum_A > r3")
@@ -474,7 +517,7 @@ def main(argv=None):
         if args.rc_json:
             if args.centers is not None or args.kappa is not None:
                 raise InputError("give --rc-json or --centers/--kappa, not both")
-            centers, kappa, temperature = read_rc_json(args.rc_json)
+            centers, kappa, temperature = read_rc_json(args.rc_json, args.phase)
         elif args.centers is not None and args.kappa is not None:
             centers, kappa = np.linspace(args.centers[0], args.centers[1], int(args.centers[2])), args.kappa
         else:
@@ -491,6 +534,10 @@ def main(argv=None):
             sys.stderr.write(f"ERROR: cannot read --extraction-manifest: {exc}\n")
             return 1
     frames = b2_io.read_extxyz(args.labels)
+    bad_phase = {str(f["info"].get("phase")) for f in frames} - {args.phase} if args.phase else set()
+    if bad_phase:
+        sys.stderr.write(f"ERROR: --phase {args.phase} but the labels have phase {sorted(bad_phase)}\n")
+        return 1
     pc_path = args.pc or (args.labels[:-len(".extxyz")] if args.labels.endswith(".extxyz")
                           else args.labels) + "_pc.npz"
     pc = b2_io.load_pc(pc_path) if os.path.exists(pc_path) else None

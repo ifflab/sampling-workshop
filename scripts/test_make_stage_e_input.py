@@ -425,6 +425,56 @@ def main():
     check("wall guard: diagnostic only warns",
           len(chk(with_pos(7.0), man(wall_contacts_total_dumpave=3), "diagnostic")) == 1)
 
+    # rc.json umbrella.extension (#76)
+    import json as _json
+    real = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "system", "rc.json")
+    if os.path.exists(real):
+        base_c, kk, _t = mk.read_rc_json(real)
+        gas_c, kg, _ = mk.read_rc_json(real, "gas")
+        wat_c, kw, _ = mk.read_rc_json(real, "water")
+        ext = _json.load(open(real))["umbrella"].get("extension")
+        if ext:
+            check("extension: phase=None is the base grid, gas/water extend it by global id",
+                  len(base_c) == 46 and len(gas_c) == 66 and len(wat_c) == 69 and kk == kg == kw)
+            check("extension: base centres unchanged and centre of global id 65 is the file's",
+                  np.allclose(gas_c[:46], base_c) and abs(gas_c[65] - ext["centers"][19]) < 1e-12
+                  and abs(wat_c[68] - ext["centers"][22]) < 1e-12)
+    with tempfile.TemporaryDirectory() as td:
+        def rc_with(**chg):
+            doc = {"units": "Angstrom", "umbrella": {"centers": [-2.0, -1.9, -1.8], "temperature_K": 300.0,
+                   "force_constant": {"k_harmonic": 100.0, "k_amber": 50.0},
+                   "extension": {"window_ids": [3, 4], "centers": [-2.1, -2.2], "k_amber": 50.0,
+                                 "k_harmonic": 100.0, "phases": {"gas": [3], "water": [3, 4]}}}}
+            doc["umbrella"]["extension"].update(chg)
+            pth = os.path.join(td, "rc.json")
+            with open(pth, "w") as fh:
+                _json.dump(doc, fh)
+            return pth
+        c, _, _ = mk.read_rc_json(rc_with(), "gas")
+        check("extension: gas phase takes only its own ids", list(c) == [-2.0, -1.9, -1.8, -2.1])
+        c, _, _ = mk.read_rc_json(rc_with(), "water")
+        check("extension: water phase takes both", list(c) == [-2.0, -1.9, -1.8, -2.1, -2.2])
+        check("extension: no phase keeps the base grid", len(mk.read_rc_json(rc_with())[0]) == 3)
+        check("extension: unknown phase refused", raises(lambda: mk.read_rc_json(rc_with(), "vacuum"), "phase"))
+        check("extension: ids not contiguous from the base size refused",
+              raises(lambda: mk.read_rc_json(rc_with(window_ids=[4, 5]), "gas"), "contiguous"))
+        check("extension: k_harmonic != 2 k_amber refused",
+              raises(lambda: mk.read_rc_json(rc_with(k_amber=40.0), "gas"), "2 * k_amber"))
+        check("extension: force constant differing from the base refused",
+              raises(lambda: mk.read_rc_json(rc_with(k_amber=60.0, k_harmonic=120.0), "gas"), "differs"))
+        check("extension: repeated centre refused",
+              raises(lambda: mk.read_rc_json(rc_with(centers=[-2.1, -1.9]), "gas"), "repeats"))
+        check("extension: phase ids not dense from the base size refused",
+              raises(lambda: mk.read_rc_json(rc_with(phases={"gas": [4], "water": [3, 4]}), "gas"), "dense"))
+        ec, _, _ = mk.read_rc_json(rc_with(), "water")
+        ef, em = gas_data(3)
+        for i, fr in enumerate(ef):
+            fr["info"]["window_id"] = 3 + (i % 2)
+            fr["info"]["rc"] = float(ec[fr["info"]["window_id"]])
+            fr["info"]["phase"] = "water"
+        check("extension: window_id 3 refused on the base grid, with the hint",
+              raises(lambda: mk.build(ef, em, None, c[:3], 100.0, "random"), "--phase"))
+
     ok = all(RESULTS)
     print(f"{sum(RESULTS)}/{len(RESULTS)} checks passed")
     print("ALL PASSED" if ok else "SOME CHECKS FAILED")
