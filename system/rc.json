@@ -1,0 +1,351 @@
+{
+  "system": "Claisen rearrangement of allyl vinyl ether (AVE) to pent-4-enal",
+  "residue_name": "AVE",
+  "n_solute_atoms": 14,
+  "atom_order_1based": {
+    "C1": 1,
+    "C2": 2,
+    "O3": 3,
+    "C4": 4,
+    "C5": 5,
+    "C6": 6,
+    "H7": 7,
+    "H8": 8,
+    "H9": 9,
+    "H10": 10,
+    "H11": 11,
+    "H12": 12,
+    "H13": 13,
+    "H14": 14,
+    "atoms": [
+      {
+        "index": 1,
+        "name": "C1",
+        "element": "C",
+        "role": "vinyl terminal =CH2 (forms C1-C6 bond)"
+      },
+      {
+        "index": 2,
+        "name": "C2",
+        "element": "C",
+        "role": "vinyl internal =CH-O (becomes aldehyde carbonyl C)"
+      },
+      {
+        "index": 3,
+        "name": "O3",
+        "element": "O",
+        "role": "ether oxygen -O- (breaks O3-C4 bond -> carbonyl O3=C2)"
+      },
+      {
+        "index": 4,
+        "name": "C4",
+        "element": "C",
+        "role": "allyl -CH2- (breaks O3-C4 bond -> terminal alkene =CH2)"
+      },
+      {
+        "index": 5,
+        "name": "C5",
+        "element": "C",
+        "role": "allyl internal -CH="
+      },
+      {
+        "index": 6,
+        "name": "C6",
+        "element": "C",
+        "role": "allyl terminal =CH2 (forms C1-C6 bond)"
+      },
+      {
+        "index": 7,
+        "name": "H7",
+        "element": "H",
+        "role": "on C1"
+      },
+      {
+        "index": 8,
+        "name": "H8",
+        "element": "H",
+        "role": "on C1"
+      },
+      {
+        "index": 9,
+        "name": "H9",
+        "element": "H",
+        "role": "on C2"
+      },
+      {
+        "index": 10,
+        "name": "H10",
+        "element": "H",
+        "role": "on C4"
+      },
+      {
+        "index": 11,
+        "name": "H11",
+        "element": "H",
+        "role": "on C4"
+      },
+      {
+        "index": 12,
+        "name": "H12",
+        "element": "H",
+        "role": "on C5"
+      },
+      {
+        "index": 13,
+        "name": "H13",
+        "element": "H",
+        "role": "on C6"
+      },
+      {
+        "index": 14,
+        "name": "H14",
+        "element": "H",
+        "role": "on C6"
+      }
+    ]
+  },
+  "atom_order_0based": {
+    "C1": 0,
+    "C2": 1,
+    "O3": 2,
+    "C4": 3,
+    "C5": 4,
+    "C6": 5,
+    "H7": 6,
+    "H8": 7,
+    "H9": 8,
+    "H10": 9,
+    "H11": 10,
+    "H12": 11,
+    "H13": 12,
+    "H14": 13,
+    "atoms": [
+      {
+        "index": 0,
+        "name": "C1",
+        "element": "C",
+        "role": "vinyl terminal =CH2 (forms C1-C6 bond)"
+      },
+      {
+        "index": 1,
+        "name": "C2",
+        "element": "C",
+        "role": "vinyl internal =CH-O (becomes aldehyde carbonyl C)"
+      },
+      {
+        "index": 2,
+        "name": "O3",
+        "element": "O",
+        "role": "ether oxygen -O- (breaks O3-C4 bond -> carbonyl O3=C2)"
+      },
+      {
+        "index": 3,
+        "name": "C4",
+        "element": "C",
+        "role": "allyl -CH2- (breaks O3-C4 bond -> terminal alkene =CH2)"
+      },
+      {
+        "index": 4,
+        "name": "C5",
+        "element": "C",
+        "role": "allyl internal -CH="
+      },
+      {
+        "index": 5,
+        "name": "C6",
+        "element": "C",
+        "role": "allyl terminal =CH2 (forms C1-C6 bond)"
+      },
+      {
+        "index": 6,
+        "name": "H7",
+        "element": "H",
+        "role": "on C1"
+      },
+      {
+        "index": 7,
+        "name": "H8",
+        "element": "H",
+        "role": "on C1"
+      },
+      {
+        "index": 8,
+        "name": "H9",
+        "element": "H",
+        "role": "on C2"
+      },
+      {
+        "index": 9,
+        "name": "H10",
+        "element": "H",
+        "role": "on C4"
+      },
+      {
+        "index": 10,
+        "name": "H11",
+        "element": "H",
+        "role": "on C4"
+      },
+      {
+        "index": 11,
+        "name": "H12",
+        "element": "H",
+        "role": "on C5"
+      },
+      {
+        "index": 12,
+        "name": "H13",
+        "element": "H",
+        "role": "on C6"
+      },
+      {
+        "index": 13,
+        "name": "H14",
+        "element": "H",
+        "role": "on C6"
+      }
+    ]
+  },
+  "rc_definition": "d(O3-C4) - d(C1-C6)",
+  "units": "Angstrom",
+  "amber_disang": {
+    "iat": [
+      3,
+      4,
+      1,
+      6
+    ],
+    "rstwt": [
+      1.0,
+      -1.0
+    ],
+    "index_convention": "1-based Amber atom indices: 1.0 * d(O3[3]-C4[4]) - 1.0 * d(C1[1]-C6[6])"
+  },
+  "structures": {
+    "reactant": {
+      "xyz_file": "reactant.xyz",
+      "d_O3_C4": 1.4267,
+      "d_C1_C6": 3.5371,
+      "rc": -2.1105
+    },
+    "reactant_extended": {
+      "xyz_file": "reactant_extended.xyz",
+      "d_O3_C4": 1.4223,
+      "d_C1_C6": 5.074,
+      "rc": -3.6517
+    },
+    "ts": {
+      "xyz_file": "ts.xyz",
+      "d_O3_C4": 1.8938,
+      "d_C1_C6": 2.3266,
+      "rc": -0.4329
+    },
+    "ts_boat": {
+      "xyz_file": null,
+      "d_O3_C4": 1.9694,
+      "d_C1_C6": 2.4098,
+      "rc": -0.4405
+    },
+    "product_folded": {
+      "xyz_file": "product_folded.xyz",
+      "d_O3_C4": 3.4681,
+      "d_C1_C6": 1.5319,
+      "rc": 1.9362
+    },
+    "product": {
+      "xyz_file": "product.xyz",
+      "d_O3_C4": 5.268,
+      "d_C1_C6": 1.5287,
+      "rc": 3.7393
+    }
+  },
+  "umbrella": {
+    "centers": [
+      -2.5,
+      -2.4,
+      -2.3,
+      -2.2,
+      -2.1,
+      -2.0,
+      -1.9,
+      -1.8,
+      -1.7,
+      -1.6,
+      -1.5,
+      -1.4,
+      -1.3,
+      -1.2,
+      -1.1,
+      -1.0,
+      -0.9,
+      -0.8,
+      -0.7,
+      -0.6,
+      -0.5,
+      -0.4,
+      -0.3,
+      -0.2,
+      -0.1,
+      0.0,
+      0.1,
+      0.2,
+      0.3,
+      0.4,
+      0.5,
+      0.6,
+      0.7,
+      0.8,
+      0.9,
+      1.0,
+      1.1,
+      1.2,
+      1.3,
+      1.4,
+      1.5,
+      1.6,
+      1.7,
+      1.8,
+      1.9,
+      2.0
+    ],
+    "n_windows": 46,
+    "range_angstrom": [
+      -2.5,
+      2.0
+    ],
+    "spacing_angstrom": 0.1,
+    "temperature_K": 300.0,
+    "force_constant": {
+      "k_amber": 50.0,
+      "amber_formula": "E = k_amber * (RC - RC0)^2",
+      "k_harmonic": 100.0,
+      "harmonic_formula": "E = 0.5 * k_harmonic * (RC - RC0)^2",
+      "units": "kcal/(mol*A^2)"
+    },
+    "notes": "Extended smoothly at 0.1 A spacing from [-2.0, +1.6] A to [-2.5, +2.0] A (46 windows) so the grid comfortably covers the folded pre-reactive reactant (RC = -2.11 A), chair TS (RC = -0.43 A), and folded pent-4-enal product (RC = +1.94 A). Extended anti conformers lie at RC = -3.65 A (-0.69 kcal/mol in E / -0.70 kcal/mol in G vs folded reactant) and RC = +3.74 A (-0.77 kcal/mol in E / -0.91 kcal/mol in G vs folded product)."
+  },
+  "solvated_box": {
+    "prmtop": "water.prmtop",
+    "rst7": "water.rst7",
+    "solute_forcefield": "GAFF2 (AM1-BCC charges)",
+    "water_model": "OPC3",
+    "n_atoms": 2288,
+    "n_waters": 758,
+    "box_shape": "truncated_octahedron",
+    "initial_buffer_angstrom": 12.0,
+    "equilibrated_box_angstrom_deg": [
+      31.013149,
+      31.013149,
+      31.013149,
+      109.471219,
+      109.471219,
+      109.471219
+    ],
+    "equilibrated_volume_A3": 22962.32,
+    "equilibrated_density_g_cm3_final": 0.9936,
+    "equilibrated_density_g_cm3_sander_20ps_mean": 0.9909,
+    "equilibrated_density_g_cm3_openmm_500ps_mean": 0.9934,
+    "equilibrated_solute_rc_A": -2.0642,
+    "equilibration_protocol": "OpenMM 8.3.1 (min + 50 ps NVT 10->300 K + 1 ns NPT 300 K/1 bar) followed by 20 ps sander NPT validation (300 K, 1 bar, SHAKE on water only, NMR RC restraint)"
+  }
+}
