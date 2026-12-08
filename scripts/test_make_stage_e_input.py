@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+"""Tests for make_stage_e_input.py on mock B2 labels and a mock ML table (no QM, no data).
+
+Run: python3 scripts/test_make_stage_e_input.py
+"""
+
+import os
+import sys
+import tempfile
+
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import b2_io  # noqa: E402
+import make_stage_e_input as mk  # noqa: E402
+import pmf  # noqa: E402
+import reweight  # noqa: E402
+
+CENTERS = np.linspace(-2.0, 1.6, 37)
+KAPPA = 20.0
+LEVEL = "r2SCAN-3c / ORCA 6.1.0"
+RESULTS = []
+
+
+def check(name, ok):
+    RESULTS.append(bool(ok))
+    print(f"{'PASS' if ok else 'FAIL'} {name}")
+
+
+def raises(fn, text=""):
+    try:
+        fn()
+    except mk.InputError as exc:
+        return text in str(exc)
+    return False
+
+
+def frame(fid, window, rc, phase, e_vac, e_int=None, level=LEVEL, selected=1):
+    info = {"frame_id": fid, "source_id": "s", "window_id": window, "rc": rc, "phase": phase,
+            "selected": selected, "level": level, "energy_vac": e_vac}
+    if e_int is not None:
+        info["e_int"] = e_int
+    return {"symbols": ["C"], "pos": np.zeros((1, 3)), "arrays": {}, "info": info}
+
+
+def gas_data(n=40):
+    frames, ml = [], {}
+    for k in range(n):
+        w = k % 37
+        fid = f"g{k}"
+        frames.append(frame(fid, w, float(CENTERS[w]), "gas", -100.0 + 0.001 * k))
+        ml[fid] = {"e_vac_mace": -100.0 + 0.001 * k - 0.02 - 0.0005 * (k % 3)}
+    return frames, ml
+
+
+def water_data(n=10, npc=30):
+    frames, ml, pc = [], {}, {}
+    for k in range(n):
+        fid = f"w{k}"
+        frames.append(frame(fid, k, float(CENTERS[k]), "water", -100.0, e_int=-0.30 - 0.001 * k))
+        ml[fid] = {"e_vac_mace": -100.0 + 0.010, "e_int_emle": -0.30 - 0.001 * k + 0.004, "n_pc": float(npc)}
+        pc[fid] = (np.zeros(npc), np.zeros((npc, 3)))
+    return frames, ml, pc
+
+
+def main():
+    # 1. unit constant against an independent literal: 1 Eh = 627.5094740631 kcal/mol
+    check("eV->kcal/mol agrees with 1 Eh = 627.5094740631 kcal/mol",
+          abs(mk.HARTREE_TO_EV * mk.EV_TO_KCAL - 627.5094740631) < 1e-5)
+
+    # 2. gas dE = E_vac(DFT) - E_vac(MACE), converted
+    frames, ml = gas_data()
+    out, warns = mk.build(frames, ml, None, CENTERS, KAPPA, "random")
+    want = np.array([(-100.0 + 0.001 * k) - ml[f"g{k}"]["e_vac_mace"] for k in range(40)]) * 23.06054801
+    check("gas dE matches the hand-computed value", np.allclose(out["dE"], want, atol=1e-9))
+    check("no warnings for a random-subset gas set", warns == [])
+    check("window indices and counts", out["n_per_window"].sum() == 40 and out["window"][5] == 5)
+
+    # 3. water dE = both brackets
+    frames, ml, pc = water_data()
+    out, _ = mk.build(frames, ml, pc, CENTERS, KAPPA, "random")
+    want_w = np.full(10, ((-100.0 - (-100.0 + 0.010)) + (-0.004)) * 23.06054801)
+    check("water dE = vacuum bracket + embedding bracket", np.allclose(out["dE"], want_w, atol=1e-9))
+    check("point-charge check recorded as passed", str(out["pc_check"]) == "passed")
+
+    # 4. refusals
+    f, m, p = water_data()
+    m["w3"]["n_pc"] = 29.0
+    check("EMLE/B2 charge-count mismatch refused", raises(lambda: mk.build(f, m, p, CENTERS, KAPPA, "random"), "do not cancel"))
+    f, m, p = water_data()
+    del m["w2"]["n_pc"]
+    check("missing n_pc refused", raises(lambda: mk.build(f, m, p, CENTERS, KAPPA, "random"), "n_pc missing"))
+    f, m, p = water_data()
+    del m["w2"]["n_pc"]
+    o, w = mk.build(f, m, p, CENTERS, KAPPA, "random", skip_pc_check=True)
+    check("skip flag works and is recorded and warned",
+          str(o["pc_check"]) == "SKIPPED" and any("skipped" in x for x in w))
+    check("empty windows are reported in a single warning", sum("without labelled frames" in x for x in w) == 1)
+    f, m, p = water_data()
+    check("water without sidecar refused", raises(lambda: mk.build(f, m, None, CENTERS, KAPPA, "random"), "sidecar"))
+    f, m = gas_data()
+    del m["g7"]
+    check("labelled frame without ML prediction refused", raises(lambda: mk.build(f, m, None, CENTERS, KAPPA, "random"), "no ML prediction"))
+    f, m = gas_data()
+    f[3]["info"]["level"] = "r2SCAN-3c / ORCA 6.1.1"
+    check("mixed reference levels refused", raises(lambda: mk.build(f, m, None, CENTERS, KAPPA, "random"), "mix reference levels"))
+    f, m = gas_data()
+    m["g4"]["rc"] = f[4]["info"]["rc"] + 0.05
+    check("rc mismatch (different geometry) refused", raises(lambda: mk.build(f, m, None, CENTERS, KAPPA, "random"), "not the same geometry"))
+    f, m = gas_data()
+    f[0]["info"]["selected"] = 0
+    check("selected = 0 frame refused", raises(lambda: mk.build(f, m, None, CENTERS, KAPPA, "random"), "selected = 0"))
+    f, m = gas_data()
+    f[0]["info"]["window_id"] = 99
+    check("window_id outside the centres refused", raises(lambda: mk.build(f, m, None, CENTERS, KAPPA, "random"), "window_id outside"))
+    f, m = gas_data()
+    fw, mw, pw = water_data(2)
+    check("mixed phases refused", raises(lambda: mk.build(f[:2] + fw, {**m, **mw}, pw, CENTERS, KAPPA, "random"), "mix phases"))
+    f, m = gas_data()
+    f[1]["info"]["frame_id"] = f[0]["info"]["frame_id"]
+    check("duplicate frame_id refused", raises(lambda: mk.build(f, m, None, CENTERS, KAPPA, "random"), "duplicate"))
+
+    # 5. warnings
+    f, m = gas_data()
+    _, w = mk.build(f, m, None, CENTERS, KAPPA)
+    check("undeclared selection warns", any("not declared" in x for x in w))
+    _, w = mk.build(f, m, None, CENTERS, KAPPA, "uncertainty")
+    check("uncertainty selection warns", any("biased" in x for x in w))
+    f, m = gas_data()
+    for fr in f:
+        fr["info"]["rc"] += 0.5  # window_id no longer the index into the centres
+    _, w = mk.build(f, m, None, CENTERS, KAPPA, "random")
+    check("window/rc inconsistency warns", any("index into --centers" in x for x in w))
+
+    # 6. end to end: files -> CLI -> npz -> reweight.window_corrections
+    with tempfile.TemporaryDirectory() as tmp:
+        f, m, p = water_data()
+        b2_io.write_extxyz(os.path.join(tmp, "water.extxyz"), f)
+        b2_io.save_pc(os.path.join(tmp, "water_pc.npz"), list(p), [p[k][0] for k in p], [p[k][1] for k in p])
+        with open(os.path.join(tmp, "ml.csv"), "w") as fh:
+            fh.write("frame_id,e_vac_mace,e_int_emle,n_pc,rc\n")
+            for fid, r in m.items():
+                fh.write(f"{fid},{r['e_vac_mace']},{r['e_int_emle']},{int(r['n_pc'])},"
+                         f"{f[int(fid[1:])]['info']['rc']}\n")
+        rc_ = mk.main([os.path.join(tmp, "water.extxyz"), "--ml", os.path.join(tmp, "ml.csv"),
+                       "--out", os.path.join(tmp, "in.npz"), "--centers", "-2.0", "1.6", "37",
+                       "--kappa", "20", "--selection", "random"])
+        check("CLI exits 0", rc_ == 0)
+        d = np.load(os.path.join(tmp, "in.npz"), allow_pickle=False)
+        check("npz loads without pickles and carries the metadata",
+              str(d["phase"]) == "water" and str(d["level"]) == LEVEL and str(d["selection"]) == "random")
+        corr = reweight.window_corrections(d["dE"], d["window"], len(d["centers"]), pmf.KB * 300.0, 5, 0)
+        check("reweight.window_corrections accepts the npz (constant dE per frame -> dF = dE)",
+              np.allclose(corr[:10, 0], d["dE"][:10], atol=1e-6))
+        txt = ""
+        for name in os.listdir(tmp):
+            if name.endswith(".csv"):
+                txt += open(os.path.join(tmp, name)).read()
+        check("no absolute path in the written text files", tmp not in txt and "/Users/" not in txt)
+
+    ok = all(RESULTS)
+    print(f"{sum(RESULTS)}/{len(RESULTS)} checks passed")
+    print("ALL PASSED" if ok else "SOME CHECKS FAILED")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
