@@ -6,6 +6,7 @@ Pure numpy + scipy + stdlib — requires no GPU, sander, emle-server, or MACE.
 
 import csv
 import getpass
+import hashlib
 import json
 import math
 import os
@@ -715,6 +716,131 @@ assert 'mace.calculators' not in sys.modules
                         bad_flag, bad_val,
                     ]))
 
+    def test_reprepare_refuses_modified_disang_with_completed_parts(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            outdir = td_path / "run_reprep"
+            base_argv = [
+                "--rc-json", str(REAL_RC_JSON),
+                "--outdir", str(outdir),
+                "--phase", "gas",
+                "--windows", "21,25",
+                "--run-id", "d1_reprep",
+                "--mace-model", "models/stage-c.model",
+            ]
+            d_prepare.prepare(d_prepare.parse_args(base_argv))
+
+            w21 = outdir / "gas" / "w21"
+            disang_sha_21 = d_prepare.sha256_file(w21 / "disang.rst")
+            (w21 / "part01_done.json").write_text(
+                json.dumps({
+                    "part": 1,
+                    "status": "completed",
+                    "disang_sha256": disang_sha_21,
+                }, indent=2) + "\n",
+                encoding="utf-8",
+            )
+
+            orig_manifest = (outdir / "run_manifest.json").read_bytes()
+            orig_wmeta_21 = (w21 / "window_meta.json").read_bytes()
+            orig_disang_21 = (w21 / "disang.rst").read_bytes()
+            orig_wmeta_25 = (outdir / "gas" / "w25" / "window_meta.json").read_bytes()
+            orig_disang_25 = (outdir / "gas" / "w25" / "disang.rst").read_bytes()
+
+            # Mutating wall/restraint settings in place MUST raise ValueError and touch ZERO files
+            for extra_args in (
+                ["--no-sum-wall"],
+                ["--sum-wall-k", "25.0"],
+                ["--sum-wall-width", "1.5"],
+                ["--sum-wall-margin", "4.8"],
+            ):
+                with self.assertRaises(ValueError) as ctx:
+                    d_prepare.prepare(d_prepare.parse_args(base_argv + extra_args))
+                msg = str(ctx.exception)
+                self.assertIn("fresh --outdir", msg)
+                self.assertIn("--run-id", msg)
+                self.assertEqual((outdir / "run_manifest.json").read_bytes(), orig_manifest)
+                self.assertEqual((w21 / "window_meta.json").read_bytes(), orig_wmeta_21)
+                self.assertEqual((w21 / "disang.rst").read_bytes(), orig_disang_21)
+                self.assertEqual((outdir / "gas" / "w25" / "window_meta.json").read_bytes(), orig_wmeta_25)
+                self.assertEqual((outdir / "gas" / "w25" / "disang.rst").read_bytes(), orig_disang_25)
+
+            # Modified rc.json force constant is also refused without modifying any files
+            alt_rc = td_path / "alt_rc.json"
+            rc_data = json.loads(REAL_RC_JSON.read_text(encoding="utf-8"))
+            rc_data["umbrella"]["force_constant"]["k_harmonic"] = 120.0
+            rc_data["umbrella"]["force_constant"]["k_amber"] = 60.0
+            alt_rc.write_text(json.dumps(rc_data, indent=2), encoding="utf-8")
+            alt_argv = [
+                "--rc-json", str(alt_rc),
+                "--outdir", str(outdir),
+                "--phase", "gas",
+                "--windows", "21,25",
+                "--run-id", "d1_reprep",
+                "--mace-model", "models/stage-c.model",
+            ]
+            with self.assertRaises(ValueError):
+                d_prepare.prepare(d_prepare.parse_args(alt_argv))
+            self.assertEqual((outdir / "run_manifest.json").read_bytes(), orig_manifest)
+            self.assertEqual((w21 / "disang.rst").read_bytes(), orig_disang_21)
+
+            # Re-preparing with identical disang.rst remains allowed
+            m_same = d_prepare.prepare(d_prepare.parse_args(base_argv))
+            self.assertTrue(m_same["sum_wall_enabled"])
+            self.assertEqual((w21 / "disang.rst").read_bytes(), orig_disang_21)
+
+            # eq_done.json alone (without part*_done.json) also blocks modified re-prepare
+            (w21 / "part01_done.json").unlink()
+            (w21 / "eq_done.json").write_text(
+                json.dumps({"status": "completed", "disang_sha256": disang_sha_21}, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                d_prepare.prepare(d_prepare.parse_args(base_argv + ["--no-sum-wall"]))
+            self.assertEqual((outdir / "run_manifest.json").read_bytes(), orig_manifest)
+            self.assertEqual((w21 / "disang.rst").read_bytes(), orig_disang_21)
+
+            # min_done.json alone (interrupted after minimization) also blocks modified re-prepare
+            (w21 / "eq_done.json").unlink()
+            (w21 / "min_done.json").write_text(
+                json.dumps({"status": "completed", "disang_sha256": disang_sha_21}, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError) as ctx_min:
+                d_prepare.prepare(d_prepare.parse_args(base_argv + ["--no-sum-wall"]))
+            self.assertIn("min_done.json", str(ctx_min.exception))
+            self.assertEqual((outdir / "run_manifest.json").read_bytes(), orig_manifest)
+            self.assertEqual((w21 / "disang.rst").read_bytes(), orig_disang_21)
+
+            # Marker with missing disang_sha256 (unknown provenance) must ALSO be refused even on same args
+            (w21 / "min_done.json").write_text(
+                json.dumps({"status": "completed"}, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError) as ctx_unk:
+                d_prepare.prepare(d_prepare.parse_args(base_argv))
+            self.assertIn("missing disang_sha256", str(ctx_unk.exception))
+            self.assertEqual((w21 / "disang.rst").read_bytes(), orig_disang_21)
+
+            # Fresh prepare writes canonical LF bytes matching sha256; resuming a matching CRLF run
+            # preserves the original CRLF bytes and matching disang_sha256 verbatim.
+            self.assertNotIn(b"\r\n", orig_disang_21)
+            crlf_bytes = orig_disang_21.replace(b"\n", b"\r\n")
+            crlf_sha = hashlib.sha256(crlf_bytes).hexdigest()
+            (w21 / "disang.rst").write_bytes(crlf_bytes)
+            (w21 / "min_done.json").write_text(
+                json.dumps({"status": "completed", "disang_sha256": crlf_sha}, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            d_prepare.prepare(d_prepare.parse_args(base_argv))
+            self.assertEqual((w21 / "disang.rst").read_bytes(), crlf_bytes)
+            self.assertEqual(d_prepare.sha256_file(w21 / "disang.rst"), crlf_sha)
+
+            # Mutating wall params on a CRLF run is still refused and leaves CRLF bytes untouched
+            with self.assertRaises(ValueError):
+                d_prepare.prepare(d_prepare.parse_args(base_argv + ["--no-sum-wall"]))
+            self.assertEqual((w21 / "disang.rst").read_bytes(), crlf_bytes)
+
 
 class TestStageDOrcaCapture(unittest.TestCase):
     def test_step_alignment_and_lossless_capture(self):
@@ -911,6 +1037,7 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
         for w in windows:
             wdir = root / phase / f"w{w:02d}"
             rc0 = float(centers[w])
+            disang_sha = d_prepare.sha256_file(wdir / "disang.rst")
             # Bias shift if testing reactant-minimum edge warning
             mean_shift = -0.05 if (tilted_left and rc0 < -0.5) else 0.0
             # Generate 2 parts x n_part steps with mild correlation (phi=0.6)
@@ -951,6 +1078,7 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
                     "rc_json_sha256": rc_sha,
                     "mace_model_sha256": mace_sha,
                     "emle_model_sha256": emle_sha,
+                    "disang_sha256": disang_sha,
                     "backend": backend,
                     "method": "electrostatic",
                 }, indent=2) + "\n",
@@ -985,6 +1113,7 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
                     "rc_json_sha256": rc_sha,
                     "mace_model_sha256": mace_sha,
                     "emle_model_sha256": emle_sha,
+                    "disang_sha256": disang_sha,
                     "backend": backend,
                     "method": "electrostatic",
                 }, indent=2) + "\n",
@@ -1375,8 +1504,8 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
             # 4. Per-part prmtop_sha256 mismatch -> refused in production
             p1_path = run_dir / "water" / "w04" / "part01_done.json"
             orig_p1 = json.loads(p1_path.read_text(encoding="utf-8"))
-            p1_path.write_text(json.dumps(dict(orig_p1, prmtop_sha256="1" * 64, disang_sha256="2" * 64)), encoding="utf-8")
-            p2_path.write_text(json.dumps(dict(orig_p2, prmtop_sha256="9" * 64, disang_sha256="2" * 64)), encoding="utf-8")
+            p1_path.write_text(json.dumps(dict(orig_p1, prmtop_sha256="1" * 64)), encoding="utf-8")
+            p2_path.write_text(json.dumps(dict(orig_p2, prmtop_sha256="9" * 64)), encoding="utf-8")
             with self.assertRaises(ValueError) as ctx_top:
                 d_extract.extract(d_extract.parse_args([
                     str(run_dir), "--phase", "water", "--outdir", str(td_path / "out_bad_prmtop"),
@@ -2194,16 +2323,17 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
             _write_ascii_rst7(w0 / "eq.rst7", ext_react, title="ext_react")
             _write_ascii_rst7(w0 / "prod_part01.rst7", ext_react, title="ext_react_p1")
 
-            # Window 21: intact TS (1.97, 2.31 A) in eq.rst7 + one early-warning capture at min(2.70, 3.10) = 2.70 A
+            # Window 21: intact TS (1.97, 2.31 A) in eq.rst7 + one early-warning capture at min(2.55, 2.95) = 2.55 A
+            # (RC = -0.40, s = 5.50 < 5.60 so zero own-window or cross-window wall contacts)
             w21 = run_dir / "gas" / "w21"
             ts_pos = _geom_with_bonds(base_pos, 1.97, 2.31)
             _write_ascii_rst7(w21 / "eq.rst7", ts_pos, title="ts_intact")
 
-            warn_pos = _geom_with_bonds(base_pos, 2.70, 3.10)  # RC = -0.40, s = 5.80, min = 2.70 in (2.5, 3.0]
+            warn_pos = _geom_with_bonds(base_pos, 2.55, 2.95)  # RC = -0.40, s = 5.50, min = 2.55 in (2.5, 3.0]
             p1_21 = w21 / "rc_prod_part01.dat"
             p1_21.write_text(
                 "\n".join(
-                    f"{100:8d} {-0.400:10.3f} {5.800:10.3f}" if ln.strip().startswith("100 ") else ln
+                    f"{100:8d} {-0.400:10.3f} {5.500:10.3f}" if ln.strip().startswith("100 ") else ln
                     for ln in p1_21.read_text(encoding="utf-8").splitlines()
                 ) + "\n",
                 encoding="utf-8",
@@ -2220,6 +2350,7 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
             ]))
             self.assertTrue(manifest["integrity_gate_passed"])
             self.assertFalse(manifest["integrity_gate_bypassed"])
+            self.assertFalse(manifest["wall_affected"])
             self.assertEqual(manifest["ensemble_status"], "production")
             self.assertEqual(manifest["dissociated_windows"], [])
 
@@ -2231,11 +2362,11 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
             self.assertAlmostEqual(pw[0]["d_form_max_A"], 5.90, places=4)
             self.assertLessEqual(pw[0]["min_reactive_bond_max_A"], 2.5)
 
-            # Window 21 TS + 1 warning frame at min=2.70 A -> passes, n_warn_above_threshold == 1
+            # Window 21 TS + 1 warning frame at min=2.55 A -> passes, n_warn_above_threshold == 1
             self.assertEqual(pw[21]["n_warn_above_threshold"], 1)
             self.assertEqual(pw[21]["n_dissociated_total"], 0)
             self.assertIsNone(pw[21]["first_dissociation"])
-            self.assertAlmostEqual(pw[21]["min_reactive_bond_max_A"], 2.70, places=4)
+            self.assertAlmostEqual(pw[21]["min_reactive_bond_max_A"], 2.55, places=4)
 
     def test_sum_wall_extract_3col_npz_and_contacts(self):
         with tempfile.TemporaryDirectory() as td:
@@ -2244,12 +2375,31 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
             # Windows w21 (RC0=-0.4, r3=6.0) and w25 (RC0=0.0, r3=5.6)
             self._build_synthetic_run(run_dir, "gas", "d1_wall3", [21, 25], n_part=100, sum_wall=True)
 
+            # 1. Clean wall-enabled run with 0 contacts passes --ensemble production with wall_affected=False & selected=1
+            out_clean = td_path / "ext_wall_clean"
+            m_clean = d_extract.extract(d_extract.parse_args([
+                str(run_dir), "--phase", "gas", "--outdir", str(out_clean),
+                "--ensemble", "production", "--allow-missing-windows", "--equil-ps", "0.02",
+            ]))
+            self.assertTrue(m_clean["wall_enabled"])
+            self.assertFalse(m_clean["wall_affected"])
+            self.assertEqual(m_clean["ensemble"], "production")
+            self.assertEqual(m_clean["ensemble_status"], "production")
+            for npz_name in ("gas_ml_full.npz", "gas_ml_decorr.npz"):
+                zc = np.load(out_clean / npz_name)
+                self.assertTrue(bool(zc["wall_enabled"]))
+                self.assertFalse(bool(zc["wall_affected"]))
+                self.assertEqual(str(zc["ensemble"]), "production")
+            clean_frames = b2_io.read_extxyz(str(out_clean / "frames.extxyz"))
+            self.assertGreater(len(clean_frames), 0)
+            self.assertTrue(all(int(fr["info"]["selected"]) == 1 for fr in clean_frames))
+
             syms, base_pos = _load_reactant_geom()
             w21 = run_dir / "gas" / "w21"
             p1_path = w21 / "rc_prod_part01.dat"
             p1_lines = p1_path.read_text(encoding="utf-8").splitlines()
 
-            # Inject exact wall contacts in w21 (r3 = 6.0 A) while keeping min(d1, d2) <= 3.0 A:
+            # 2. Inject exact wall contacts in w21 (r3 = 6.0 A) while keeping min(d1, d2) <= 3.0 A:
             # - steps 50, 51, 52: RC=-0.400, s=6.200 (> 6.0 -> own-window contact + cross-window contact!)
             # - step 60: RC=-0.400, s=5.800 (<= 6.0 -> 0 own-window contact, BUT > r3(w25)=5.6 with U_harm(w25)=8 < 50!)
             #   Keep step 50, 60 aligned with snapshots too.
@@ -2264,7 +2414,8 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
                     patched.append(ln)
             p1_path.write_text("\n".join(patched) + "\n", encoding="utf-8")
 
-            # Matching intact snapshots at step 50 (2.90, 3.30 -> s=6.20 > 6.0) and step 60 (2.70, 3.10 -> s=5.80 <= 6.0)
+            # Matching intact snapshots at step 50 (2.90, 3.30 -> min=2.90<=3.0, s=6.20>6.0)
+            # and step 60 (2.70, 3.10 -> min=2.70<=3.0, s=5.80<=6.0)
             pos_contact = _geom_with_bonds(base_pos, 2.90, 3.30)
             pos_cross = _geom_with_bonds(base_pos, 2.70, 3.10)
             _write_snapshot(
@@ -2275,18 +2426,44 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
                 w21 / "snapshots" / "part01" / "step_000060",
                 syms, pos_cross, part=1, md_step=60, local_step=60, dt_ps=0.001, phase="gas",
             )
-            # Restart prod_part01.rst7 & NetCDF prod_part01.nc each with 1 intact wall-contacting geometry
+            # Restart prod_part01.rst7 & NetCDF prod_part01.nc (ntwx=30 -> 3 frames at steps 30, 60, 90)
+            (w21 / "prod_part01.in").write_text(" &cntrl\n  nstlim=100, ntwx=30,\n /\n", encoding="utf-8")
             _write_ascii_rst7(w21 / "prod_part01.rst7", pos_contact, title="p1_contact")
             intact_frame = _geom_with_bonds(base_pos, 1.95, 2.35)
             _write_nc_traj(w21 / "prod_part01.nc", np.stack([intact_frame, pos_contact, intact_frame]))
 
-            out_dir = td_path / "ext_wall3"
+            # 2a. Production mode MUST refuse wall-affected run BEFORE creating outdir or writing any files
+            out_prod_fail = td_path / "ext_wall3_prod_fail"
+            with self.assertRaises(ValueError) as ctx_wall_prod:
+                d_extract.extract(d_extract.parse_args([
+                    str(run_dir), "--phase", "gas", "--outdir", str(out_prod_fail),
+                    "--ensemble", "production", "--allow-missing-windows", "--equil-ps", "0.02",
+                ]))
+            wall_err = str(ctx_wall_prod.exception)
+            self.assertIn("w21", wall_err)
+            self.assertIn("dumpave_contacts=3", wall_err)
+            self.assertIn("geometry_contacts=3", wall_err)
+            self.assertIn("cross_window_pairs=", wall_err)
+            self.assertIn("--ensemble diagnostic", wall_err)
+            self.assertFalse(out_prod_fail.exists())
+
+            # 2b. Diagnostic mode succeeds, quarantines frames (selected=0), skips plain WHAM, and preserves wall arrays
+            out_dir = td_path / "ext_wall3_diag"
             manifest = d_extract.extract(d_extract.parse_args([
                 str(run_dir), "--phase", "gas", "--outdir", str(out_dir),
-                "--ensemble", "production", "--allow-missing-windows", "--equil-ps", "0.02",
+                "--ensemble", "diagnostic", "--allow-missing-windows", "--equil-ps", "0.02",
             ]))
             self.assertTrue(manifest["integrity_gate_passed"])
+            self.assertEqual(manifest["ensemble"], "diagnostic")
+            self.assertEqual(manifest["ensemble_status"], "diagnostic_wall_affected")
             self.assertTrue(manifest["wall_enabled"])
+            self.assertTrue(manifest["wall_affected"])
+            self.assertEqual(manifest["wham_check"]["status"], "skipped_wall_contacts")
+            self.assertIn(21, manifest["wham_check"]["wall_contact_windows"])
+            self.assertIn(25, manifest["wham_check"]["wall_contact_windows"])
+            self.assertGreater(manifest["wham_check"]["n_cross_window_pairs"], 0)
+            self.assertGreater(manifest["wham_check"]["n_total_wall_pairs"], 0)
+            self.assertIsNone(manifest["wham_check"]["reactant_edge_warning"])
             self.assertAlmostEqual(manifest["wall_margin_A"], 5.6, places=6)
             self.assertAlmostEqual(manifest["wall_k_amber"], 50.0, places=6)
             self.assertAlmostEqual(manifest["wall_width_A"], 1.0, places=6)
@@ -2317,20 +2494,22 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
             # Max excess: s=6.200 against r3(w25)=5.600 -> 0.600 A
             self.assertAlmostEqual(cw["max_s_minus_r3_A"], 0.6, places=4)
 
-            # Verify BOTH full and decorr .npz files carry exact Stage E wall fields + aligned s & d_sum_A
+            # Verify BOTH full and decorr .npz files carry exact Stage E wall fields + wall_affected=True + aligned s & d_sum_A
             for npz_name in ("gas_ml_full.npz", "gas_ml_decorr.npz"):
                 z = np.load(out_dir / npz_name)
                 for key in (
                     "rc", "window", "centers", "kappas", "temperature",
                     "s", "d_sum_A",
-                    "wall_enabled", "wall_r3_per_window", "wall_k_amber", "wall_width_A",
+                    "wall_enabled", "wall_affected", "wall_r3_per_window", "wall_k_amber", "wall_width_A",
                     "wall_contacts_per_window", "wall_retained_contacts_per_window",
                     "wall_contact_fraction_per_window",
                 ):
                     self.assertIn(key, z.files, msg=f"Missing {key} in {npz_name}")
+                self.assertEqual(str(z["ensemble"]), "diagnostic")
                 self.assertEqual(z["s"].shape, z["rc"].shape)
                 self.assertTrue(np.array_equal(z["s"], z["d_sum_A"]))
                 self.assertTrue(bool(z["wall_enabled"]))
+                self.assertTrue(bool(z["wall_affected"]))
                 self.assertEqual(z["wall_r3_per_window"].shape, (46,))
                 self.assertAlmostEqual(float(z["wall_r3_per_window"][21]), 6.0, places=6)
                 self.assertAlmostEqual(float(z["wall_k_amber"]), 50.0, places=6)
@@ -2343,6 +2522,25 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
             expected_ret_contacts = int(np.sum(z_dec["s"][dec_w21_mask] > 6.0))
             self.assertEqual(int(z_dec["wall_retained_contacts_per_window"][21]), expected_ret_contacts)
             self.assertEqual(pw[21]["wall_contacts_retained"], expected_ret_contacts)
+
+            # Verify frames.extxyz stamps selected=0 on ALL frames and is refused by make_stage_e_input.build
+            disk_frames = b2_io.read_extxyz(str(out_dir / "frames.extxyz"))
+            self.assertGreater(len(disk_frames), 0)
+            labeled_frames = []
+            dummy_ml = {}
+            for fr in disk_frames:
+                self.assertEqual(int(fr["info"]["selected"]), 0)
+                fr_copy = dict(fr)
+                fr_copy["info"] = dict(fr["info"], level="r2SCAN-3c", energy_vac=-7000.0)
+                labeled_frames.append(fr_copy)
+                dummy_ml[str(fr["info"]["frame_id"])] = {"e_vac_mace": -7000.0}
+            centers, k_harm, temp_k = make_stage_e_input.read_rc_json(str(REAL_RC_JSON))
+            with self.assertRaises(make_stage_e_input.InputError) as ctx_se:
+                make_stage_e_input.build(
+                    labeled_frames, dummy_ml, centers=centers, kappa=k_harm,
+                    ensemble="diagnostic", run_id="d1_wall3", temperature=temp_k, skip_pc_check=True,
+                )
+            self.assertIn("selected = 0", str(ctx_se.exception))
 
             # Perturb snapshot s (while keeping RC identical) -> must trigger sum-coordinate s mismatch!
             _write_snapshot(
@@ -2357,6 +2555,371 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
                 ]))
             self.assertIn("sum-coordinate s mismatch", str(ctx_s.exception))
 
+    def test_cross_window_only_wall_contact_refused_in_production(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            run_dir = td_path / "run_cross_only"
+            # w21 (RC0=-0.4, r3=6.0) and w25 (RC0=0.0, r3=5.6)
+            self._build_synthetic_run(run_dir, "gas", "d1_cross", [21, 25], n_part=100, sum_wall=True)
+
+            syms, base_pos = _load_reactant_geom()
+            w21 = run_dir / "gas" / "w21"
+            p1_path = w21 / "rc_prod_part01.dat"
+            # Single frame in w21 with RC=-0.400, s=5.800 (<= r3(w21)=6.0 -> 0 own-window contacts,
+            # BUT > r3(w25)=5.6 with U_harm(w25)=8.0 < 50 kcal/mol -> cross-window contact only!)
+            patched = [
+                f"{60:8d} {-0.400:10.3f} {5.800:10.3f}" if ln.split() and ln.split()[0] == "60" else ln
+                for ln in p1_path.read_text(encoding="utf-8").splitlines()
+            ]
+            p1_path.write_text("\n".join(patched) + "\n", encoding="utf-8")
+            _write_snapshot(
+                w21 / "snapshots" / "part01" / "step_000060",
+                syms, _geom_with_bonds(base_pos, 2.70, 3.10),
+                part=1, md_step=60, local_step=60, dt_ps=0.001, phase="gas",
+            )
+
+            out_prod = td_path / "ext_cross_prod"
+            with self.assertRaises(ValueError) as ctx:
+                d_extract.extract(d_extract.parse_args([
+                    str(run_dir), "--phase", "gas", "--outdir", str(out_prod),
+                    "--ensemble", "production", "--allow-missing-windows", "--equil-ps", "0.02",
+                ]))
+            self.assertIn("significant_cross_window_pairs=", str(ctx.exception))
+            self.assertFalse(out_prod.exists())
+
+            out_diag = td_path / "ext_cross_diag"
+            m = d_extract.extract(d_extract.parse_args([
+                str(run_dir), "--phase", "gas", "--outdir", str(out_diag),
+                "--ensemble", "diagnostic", "--allow-missing-windows", "--equil-ps", "0.02",
+            ]))
+            self.assertTrue(m["wall_affected"])
+            self.assertEqual(m["wall_contacts_total_dumpave"], 0)
+            self.assertEqual(m["wall_contacts_total_geometries"], 0)
+            self.assertGreater(m["wall_cross_window_contacts"]["n_significant_cross_window_pairs_full"], 0)
+            self.assertGreater(m["wall_cross_window_contacts"]["n_cross_window_pairs_full"], 0)
+            self.assertEqual(m["ensemble_status"], "diagnostic_wall_affected")
+            self.assertEqual(m["wham_check"]["status"], "skipped_wall_contacts")
+            self.assertIn(25, m["wham_check"]["wall_contact_windows"])
+            frames = b2_io.read_extxyz(str(out_diag / "frames.extxyz"))
+            self.assertTrue(all(int(fr["info"]["selected"]) == 0 for fr in frames))
+
+    def test_eq_discarded_and_distant_cross_wall_contacts_allow_production(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            run_dir = td_path / "run_eq_discarded"
+            # w00 (RC0=-2.5, r3=8.1) and w21 (RC0=-0.4, r3=6.0)
+            self._build_synthetic_run(run_dir, "gas", "d1_eq_ok", [0, 21], n_part=100, sum_wall=True)
+            syms, base_pos = _load_reactant_geom()
+            w21 = run_dir / "gas" / "w21"
+            w00 = run_dir / "gas" / "w00"
+
+            # 1. Plant wall contact ONLY at eq.rst7 in w21 (s = 2.95 + 3.35 = 6.30 > r3=6.0,
+            #    while min_bond = 2.95 <= 3.0 -> intact, NOT dissociated)
+            _write_ascii_rst7(w21 / "eq.rst7", _geom_with_bonds(base_pos, 2.95, 3.35))
+
+            # 2. Plant wall contact in DISCARDED pre-equilibration production (step 10, t=0.01 ps < equil_ps=0.03)
+            #    in both DUMPAVE and capture, while all retained production (t >= 0.03 ps) is clean
+            p1_path = w21 / "rc_prod_part01.dat"
+            patched_21 = [
+                f"{10:8d} {-0.400:10.3f} {6.200:10.3f}" if ln.split() and ln.split()[0] == "10" else ln
+                for ln in p1_path.read_text(encoding="utf-8").splitlines()
+            ]
+            p1_path.write_text("\n".join(patched_21) + "\n", encoding="utf-8")
+            _write_snapshot(
+                w21 / "snapshots" / "part01" / "step_000010",
+                syms, _geom_with_bonds(base_pos, 2.90, 3.30),
+                part=1, md_step=10, local_step=10, dt_ps=0.001, phase="gas",
+            )
+
+            # 3. Plant a distant reactant-edge frame in w00 (RC=-2.500, s=6.500 <= r3(w00)=8.1,
+            #    but > r3(w21)=6.0 with U_harm(w21)=0.5*100*2.1^2=220.5 kcal/mol -> delta_weight == 0!)
+            p1_00 = w00 / "rc_prod_part01.dat"
+            patched_00 = [
+                f"{60:8d} {-2.500:10.3f} {6.500:10.3f}" if ln.split() and ln.split()[0] == "60" else ln
+                for ln in p1_00.read_text(encoding="utf-8").splitlines()
+            ]
+            p1_00.write_text("\n".join(patched_00) + "\n", encoding="utf-8")
+            _write_snapshot(
+                w00 / "snapshots" / "part01" / "step_000060",
+                syms, _geom_with_bonds(base_pos, 2.00, 4.50),
+                part=1, md_step=60, local_step=60, dt_ps=0.001, phase="gas",
+            )
+
+            # Production extraction MUST succeed with wall_affected=False while recording eq/discarded/raw counts
+            out_prod = td_path / "ext_eq_ok"
+            m = d_extract.extract(d_extract.parse_args([
+                str(run_dir), "--phase", "gas", "--outdir", str(out_prod),
+                "--ensemble", "production", "--allow-missing-windows", "--equil-ps", "0.03",
+            ]))
+            self.assertFalse(m["wall_affected"])
+            self.assertEqual(m["ensemble_status"], "production")
+            self.assertEqual(m["wall_contacts_total_eq"], 1)
+            self.assertEqual(m["wall_contacts_total_discarded_dumpave"], 1)
+            self.assertEqual(m["wall_contacts_total_discarded_geometries"], 1)
+            self.assertEqual(m["wall_contacts_total_dumpave"], 0)
+            self.assertEqual(m["wall_contacts_total_retained"], 0)
+            self.assertEqual(m["wall_contacts_total_geometries"], 0)
+            self.assertGreater(m["wall_cross_window_contacts"]["n_raw_cross_window_pairs_full"], 0)
+            self.assertEqual(m["wall_cross_window_contacts"]["n_significant_cross_window_pairs_full"], 0)
+            self.assertEqual(m["wall_cross_window_contacts"]["n_cross_window_pairs_full"], 0)
+
+            w21_stat = [r for r in m["per_window"] if r["window_id"] == 21][0]
+            self.assertEqual(w21_stat["wall_contacts_eq_restarts"], 1)
+            self.assertEqual(w21_stat["wall_contacts_discarded_dumpave"], 1)
+            self.assertEqual(w21_stat["wall_contacts_discarded_captures"], 1)
+            self.assertEqual(w21_stat["wall_contacts_geometries_total"], 0)
+
+            # Verify eq.rst7 dissociation STILL triggers the #62 reactive-bond integrity gate!
+            _write_ascii_rst7(w21 / "eq.rst7", _geom_with_bonds(base_pos, 3.20, 3.60))
+            with self.assertRaises(ValueError) as ctx_diss:
+                d_extract.extract(d_extract.parse_args([
+                    str(run_dir), "--phase", "gas", "--outdir", str(td_path / "ext_eq_diss"),
+                    "--ensemble", "production", "--allow-missing-windows", "--equil-ps", "0.03",
+                ]))
+            self.assertIn("integrity gate failed", str(ctx_diss.exception))
+
+    def test_non_divisible_netcdf_stride_and_barrier_offset_cross_window_gate(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            syms, base_pos = _load_reactant_geom()
+
+            # 1. Non-divisible part length (125 steps, ntwx=50): Amber saves steps 50 and 100.
+            #    With first retained DUMPAVE step at 60 (equil_ps=0.06), a sole wall contact
+            #    at true step 50 MUST be classified as discarded (NOT retained at 62.5) both
+            #    with stored NetCDF 'time' and with fallback to ntwx=50.
+            run_nc = td_path / "run_nc_stride"
+            self._build_synthetic_run(run_nc, "gas", "d1_nc125", [21], n_part=125, sum_wall=True)
+            w21 = run_nc / "gas" / "w21"
+            import shutil
+            for p_rm in w21.glob("*part02*"):
+                p_rm.unlink()
+            if (w21 / "snapshots" / "part02").is_dir():
+                shutil.rmtree(w21 / "snapshots" / "part02")
+            wm = json.loads((w21 / "window_meta.json").read_text(encoding="utf-8"))
+            wm["ntwx"] = 50
+            (w21 / "window_meta.json").write_text(json.dumps(wm, indent=2) + "\n", encoding="utf-8")
+            (w21 / "prod.in").write_text(" &cntrl\n  nstlim=125, ntwx=50,\n /\n", encoding="utf-8")
+            (w21 / "prod_part01.in").write_text(" &cntrl\n  nstlim=125, ntwx=50,\n /\n", encoding="utf-8")
+
+            # Write NetCDF with 2 frames using real Amber continuing-eq clock (1.00 ps eq -> 1.05, 1.10 ps):
+            # frame 0 at production step 50 (time=1.050 ps, s=6.20 > r3=6.0) and
+            # frame 1 at production step 100 (time=1.100 ps, s=4.20 <= 6.0).
+            nc_path = w21 / "prod_part01.nc"
+            coords_2 = np.stack([
+                _geom_with_bonds(base_pos, 2.90, 3.30),
+                _geom_with_bonds(base_pos, 1.90, 2.30),
+            ], axis=0)
+            with netcdf_file(str(nc_path), "w") as nc:
+                nc.createDimension("frame", 2)
+                nc.createDimension("atom", coords_2.shape[1])
+                nc.createDimension("spatial", 3)
+                v_c = nc.createVariable("coordinates", "f", ("frame", "atom", "spatial"))
+                v_c[:] = coords_2.astype(np.float32)
+                v_t = nc.createVariable("time", "f", ("frame",))
+                v_t[:] = np.array([1.050, 1.100], dtype=np.float32)
+
+            m_time = d_extract.extract(d_extract.parse_args([
+                str(run_nc), "--phase", "gas", "--outdir", str(td_path / "ext_nc_time"),
+                "--ensemble", "production", "--allow-missing-windows", "--equil-ps", "0.06",
+            ]))
+            self.assertFalse(m_time["wall_affected"])
+            self.assertEqual(m_time["wall_contacts_total_geometries"], 0)
+            self.assertEqual(m_time["wall_contacts_total_discarded_geometries"], 1)
+
+            # Same continuing-clock check for the exact #56 layout (start_step=0, end_step=1000,
+            # ntwx=50, 20 frames at 1.05..2.00 ps -> production steps 50..1000)
+            run_56 = td_path / "run_56_clock"
+            self._build_synthetic_run(run_56, "gas", "d1_56clk", [21], n_part=1000, sum_wall=True)
+            w21_56 = run_56 / "gas" / "w21"
+            for p_rm in w21_56.glob("*part02*"):
+                p_rm.unlink()
+            if (w21_56 / "snapshots" / "part02").is_dir():
+                shutil.rmtree(w21_56 / "snapshots" / "part02")
+            wm56 = json.loads((w21_56 / "window_meta.json").read_text(encoding="utf-8"))
+            wm56["ntwx"] = 50
+            (w21_56 / "window_meta.json").write_text(json.dumps(wm56, indent=2) + "\n", encoding="utf-8")
+            (w21_56 / "prod_part01.in").write_text(" &cntrl\n  nstlim=1000, ntwx=50,\n /\n", encoding="utf-8")
+            coords_20 = np.stack(
+                [_geom_with_bonds(base_pos, 2.90, 3.30)] + [_geom_with_bonds(base_pos, 1.90, 2.30)] * 19,
+                axis=0,
+            )
+            with netcdf_file(str(w21_56 / "prod_part01.nc"), "w") as nc:
+                nc.createDimension("frame", 20)
+                nc.createDimension("atom", coords_20.shape[1])
+                nc.createDimension("spatial", 3)
+                v_c = nc.createVariable("coordinates", "f", ("frame", "atom", "spatial"))
+                v_c[:] = coords_20.astype(np.float32)
+                v_t = nc.createVariable("time", "f", ("frame",))
+                v_t[:] = (1.0 + np.arange(1, 21, dtype=np.float32) * 0.05)
+
+            m_56 = d_extract.extract(d_extract.parse_args([
+                str(run_56), "--phase", "gas", "--outdir", str(td_path / "ext_56_ok"),
+                "--ensemble", "production", "--allow-missing-windows", "--equil-ps", "0.06",
+            ]))
+            self.assertFalse(m_56["wall_affected"])
+            self.assertEqual(m_56["wall_contacts_total_geometries"], 0)
+            self.assertEqual(m_56["wall_contacts_total_discarded_geometries"], 1)
+
+            # High-precision 3D capture rounding check: DUMPAVE 3-decimal prints 6.000 (<= r3=6.0),
+            # while matched retained capture has d_sum = 6.0004 > 6.0 -> MUST still refuse production!
+            p1_56 = w21_56 / "rc_prod_part01.dat"
+            patched_56 = [
+                f"{100:8d} {-0.400:10.3f} {6.000:10.3f}" if ln.split() and ln.split()[0] == "100" else ln
+                for ln in p1_56.read_text(encoding="utf-8").splitlines()
+            ]
+            p1_56.write_text("\n".join(patched_56) + "\n", encoding="utf-8")
+            _write_snapshot(
+                w21_56 / "snapshots" / "part01" / "step_000100",
+                syms, _geom_with_bonds(base_pos, 2.8002, 3.2002),  # RC=-0.4000, d_sum=6.0004 > 6.0!
+                part=1, md_step=100, local_step=100, dt_ps=0.001, phase="gas",
+            )
+            with self.assertRaises(ValueError) as ctx_rnd:
+                d_extract.extract(d_extract.parse_args([
+                    str(run_56), "--phase", "gas", "--outdir", str(td_path / "ext_56_rnd"),
+                    "--ensemble", "production", "--allow-missing-windows", "--equil-ps", "0.06",
+                ]))
+            self.assertIn("geometry_contacts=1", str(ctx_rnd.exception))
+
+            # Same 125-step trajectory WITHOUT NetCDF 'time' variable -> falls back to ntwx=50 -> still step 50 discarded!
+            with netcdf_file(str(nc_path), "w") as nc:
+                nc.createDimension("frame", 2)
+                nc.createDimension("atom", coords_2.shape[1])
+                nc.createDimension("spatial", 3)
+                v_c = nc.createVariable("coordinates", "f", ("frame", "atom", "spatial"))
+                v_c[:] = coords_2.astype(np.float32)
+
+            m_ntwx = d_extract.extract(d_extract.parse_args([
+                str(run_nc), "--phase", "gas", "--outdir", str(td_path / "ext_nc_ntwx"),
+                "--ensemble", "production", "--allow-missing-windows", "--equil-ps", "0.06",
+            ]))
+            self.assertFalse(m_ntwx["wall_affected"])
+            self.assertEqual(m_ntwx["wall_contacts_total_geometries"], 0)
+            self.assertEqual(m_ntwx["wall_contacts_total_discarded_geometries"], 1)
+
+            # 2. Barrier-offset cross-window contact (w20 at RC=-0.50, s=5.65 vs w25 r3=5.60):
+            #    u_harm = 12.5 kcal/mol (< 50 kcal/mol), delta_w = 1.48e-10 (< 1e-8).
+            #    MUST be refused when w25 is sampled (N_25 > 0), and allowed when w25 is unsampled (N_25 == 0).
+            run_bo = td_path / "run_barrier_offset"
+            self._build_synthetic_run(run_bo, "gas", "d1_bo", [20, 25], n_part=100, sum_wall=True)
+            w20 = run_bo / "gas" / "w20"
+            p1_20 = w20 / "rc_prod_part01.dat"
+            patched_20 = [
+                f"{60:8d} {-0.500:10.3f} {5.650:10.3f}" if ln.split() and ln.split()[0] == "60" else ln
+                for ln in p1_20.read_text(encoding="utf-8").splitlines()
+            ]
+            p1_20.write_text("\n".join(patched_20) + "\n", encoding="utf-8")
+            _write_snapshot(
+                w20 / "snapshots" / "part01" / "step_000060",
+                syms, _geom_with_bonds(base_pos, 2.575, 3.075),
+                part=1, md_step=60, local_step=60, dt_ps=0.001, phase="gas",
+            )
+
+            out_bo_prod = td_path / "ext_bo_prod"
+            with self.assertRaises(ValueError) as ctx_bo:
+                d_extract.extract(d_extract.parse_args([
+                    str(run_bo), "--phase", "gas", "--outdir", str(out_bo_prod),
+                    "--ensemble", "production", "--allow-missing-windows", "--equil-ps", "0.02",
+                ]))
+            self.assertIn("cross_window_pairs=", str(ctx_bo.exception))
+            self.assertFalse(out_bo_prod.exists())
+
+            # Remove w25 so N_25 == 0 (unsampled target window under --allow-missing-windows):
+            # w25 does not enter WHAM's denominator -> production extraction MUST pass!
+            import shutil
+            shutil.rmtree(run_bo / "gas" / "w25")
+            m_bo_single = d_extract.extract(d_extract.parse_args([
+                str(run_bo), "--phase", "gas", "--outdir", str(td_path / "ext_bo_single"),
+                "--ensemble", "production", "--allow-missing-windows", "--equil-ps", "0.02",
+            ]))
+            self.assertFalse(m_bo_single["wall_affected"])
+            self.assertEqual(m_bo_single["wall_cross_window_contacts"]["n_cross_window_pairs_full"], 0)
+
+    def test_tampered_disang_and_3col_wall_off_refused_before_writing(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            run_dir = td_path / "run_tamper"
+            self._build_synthetic_run(run_dir, "gas", "d1_tamper", [21], n_part=100, sum_wall=True)
+            w21 = run_dir / "gas" / "w21"
+            orig_disang = (w21 / "disang.rst").read_text(encoding="utf-8")
+
+            # 1. Tamper disang.rst after completed parts -> disang_sha256 mismatch refused before writing
+            (w21 / "disang.rst").write_text(orig_disang + "\n! tampered\n", encoding="utf-8")
+            out_t1 = td_path / "out_tamper_disang"
+            with self.assertRaises(ValueError) as ctx1:
+                d_extract.extract(d_extract.parse_args([
+                    str(run_dir), "--phase", "gas", "--outdir", str(out_t1),
+                    "--ensemble", "production", "--allow-missing-windows",
+                ]))
+            self.assertIn("disang_sha256", str(ctx1.exception))
+            self.assertFalse(out_t1.exists())
+
+            # Diagnostic mode warns and records mismatch in hamiltonian_provenance
+            out_t1_diag = td_path / "out_tamper_disang_diag"
+            m_t1_diag = d_extract.extract(d_extract.parse_args([
+                str(run_dir), "--phase", "gas", "--outdir", str(out_t1_diag),
+                "--ensemble", "diagnostic", "--allow-missing-windows",
+            ]))
+            self.assertFalse(m_t1_diag["hamiltonian_provenance"]["verified"])
+            self.assertTrue(any("disang_sha256" in m for m in m_t1_diag["hamiltonian_provenance"]["mismatches"]))
+
+            # 2. Missing disang.rst refused before writing
+            (w21 / "disang.rst").unlink()
+            out_t2 = td_path / "out_missing_disang"
+            with self.assertRaises(ValueError) as ctx2:
+                d_extract.extract(d_extract.parse_args([
+                    str(run_dir), "--phase", "gas", "--outdir", str(out_t2),
+                    "--ensemble", "production", "--allow-missing-windows",
+                ]))
+            self.assertIn("missing disang.rst", str(ctx2.exception))
+            self.assertFalse(out_t2.exists())
+
+            # 3. Tamper run_manifest.json + window_meta.json to sum_wall_enabled=False (and update disang.rst
+            #    and partNN_done.json disang_sha256 to match wall-off) while DUMPAVE still has 3 columns:
+            #    MUST STILL be refused before writing by the 3-col DUMPAVE vs sum_wall_enabled=False guard!
+            wall_off_disang = d_prepare.format_disang([3, 4, 1, 6], [1.0, -1.0], -0.4, 50.0, sum_wall_enabled=False)
+            (w21 / "disang.rst").write_text(wall_off_disang, encoding="utf-8")
+            off_sha = d_prepare.sha256_file(w21 / "disang.rst")
+            for tag in ("01", "02"):
+                dp = w21 / f"part{tag}_done.json"
+                dobj = json.loads(dp.read_text(encoding="utf-8"))
+                dobj["disang_sha256"] = off_sha
+                dp.write_text(json.dumps(dobj, indent=2) + "\n", encoding="utf-8")
+
+            rm_path = run_dir / "run_manifest.json"
+            rm = json.loads(rm_path.read_text(encoding="utf-8"))
+            rm["sum_wall_enabled"] = False
+            rm["sum_wall_margin_A"] = None
+            rm["sum_wall_k_amber"] = None
+            rm["sum_wall_width_A"] = None
+            rm["sum_wall_r3_per_window"] = None
+            rm_path.write_text(json.dumps(rm, indent=2) + "\n", encoding="utf-8")
+
+            wm_path = w21 / "window_meta.json"
+            wm = json.loads(wm_path.read_text(encoding="utf-8"))
+            wm["sum_wall_enabled"] = False
+            wm["sum_wall_r3_A"] = None
+            wm["sum_wall_r4_A"] = None
+            wm["sum_wall_k_amber"] = None
+            wm_path.write_text(json.dumps(wm, indent=2) + "\n", encoding="utf-8")
+
+            out_t3 = td_path / "out_3col_wall_off"
+            with self.assertRaises(ValueError) as ctx3:
+                d_extract.extract(d_extract.parse_args([
+                    str(run_dir), "--phase", "gas", "--outdir", str(out_t3),
+                    "--ensemble", "production", "--allow-missing-windows",
+                ]))
+            self.assertIn("3 columns", str(ctx3.exception))
+            self.assertIn("sum_wall_enabled=False", str(ctx3.exception))
+            self.assertFalse(out_t3.exists())
+
+            # Diagnostic mode warns rather than raising
+            out_t3_diag = td_path / "out_3col_wall_off_diag"
+            m_t3_diag = d_extract.extract(d_extract.parse_args([
+                str(run_dir), "--phase", "gas", "--outdir", str(out_t3_diag),
+                "--ensemble", "diagnostic", "--allow-missing-windows",
+            ]))
+            self.assertTrue(any("3 columns" in w and "sum_wall_enabled=False" in w for w in m_t3_diag["warnings"]))
+
     def test_legacy_2col_dumpave_and_no_sum_wall_compat(self):
         with tempfile.TemporaryDirectory() as td:
             td_path = Path(td)
@@ -2369,6 +2932,7 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
                 "--ensemble", "production", "--allow-missing-windows",
             ]))
             self.assertFalse(manifest["wall_enabled"])
+            self.assertFalse(manifest["wall_affected"])
             self.assertIsNone(manifest["wall_margin_A"])
             self.assertAlmostEqual(manifest["wall_k_amber"], 0.0)
             self.assertAlmostEqual(manifest["wall_width_A"], 0.0)
@@ -2380,6 +2944,7 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
             for npz_name in ("gas_ml_full.npz", "gas_ml_decorr.npz"):
                 z = np.load(out_dir / npz_name)
                 self.assertFalse(bool(z["wall_enabled"]))
+                self.assertFalse(bool(z["wall_affected"]))
                 self.assertEqual(z["wall_r3_per_window"].shape, (46,))
                 self.assertTrue(np.all(np.isnan(z["wall_r3_per_window"])))
                 self.assertAlmostEqual(float(z["wall_k_amber"]), 0.0)

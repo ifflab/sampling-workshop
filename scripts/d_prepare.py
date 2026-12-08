@@ -18,6 +18,7 @@ import json
 import math
 import os
 import platform
+import re
 import shutil
 import stat
 import sys
@@ -1694,6 +1695,120 @@ def prepare(args):
             sys.stderr.write(f"WARNING: {msg}\n")
 
     outdir = Path(args.outdir)
+
+    # Pre-render disang.rst for every requested window and refuse to re-prepare an
+    # existing run directory with modified restraint/wall parameters if any window
+    # already has completed eq_done.json or part*_done.json markers.
+    def _render_window_disang(w_idx: int):
+        rc0_val = float(centers[w_idx])
+        w_r3, w_r4 = (
+            compute_sum_wall_bounds(rc0_val, args.sum_wall_margin, args.sum_wall_width)
+            if sum_wall_enabled
+            else (None, None)
+        )
+        d_txt = format_disang(
+            rc_info["iat"],
+            rc_info["rstwt"],
+            rc0_val,
+            rc_info["k_amber"],
+            sum_wall_enabled=sum_wall_enabled,
+            sum_wall_iat=rc_info["reactive_bond_iat"],
+            sum_wall_r3=w_r3,
+            sum_wall_r4=w_r4,
+            sum_wall_k=args.sum_wall_k,
+        )
+        return d_txt, w_r3, w_r4
+
+    rendered_disang = {w: _render_window_disang(w) for w in win_indices}
+    preserved_disang_bytes: dict[tuple[str, int], bytes] = {}
+
+    if outdir.is_dir():
+        win_dir_re = re.compile(r"^w(\d+)$")
+        check_targets = {(ph, w) for ph in phases for w in win_indices}
+        for ph in ("gas", "water"):
+            ph_dir = outdir / ph
+            if not ph_dir.is_dir():
+                continue
+            for child in ph_dir.iterdir():
+                if child.is_dir():
+                    m_w = win_dir_re.match(child.name)
+                    if m_w:
+                        w_idx = int(m_w.group(1))
+                        if 0 <= w_idx < n_windows:
+                            check_targets.add((ph, w_idx))
+
+        reprepare_conflicts = []
+        for ph, w_idx in sorted(check_targets):
+            wdir_chk = outdir / ph / f"w{w_idx:02d}"
+            if not wdir_chk.is_dir():
+                continue
+            done_files = []
+            for marker_name in ("min_done.json", "eq_done.json"):
+                marker_p = wdir_chk / marker_name
+                if marker_p.is_file():
+                    done_files.append(marker_p)
+            done_files.extend(sorted(p for p in wdir_chk.glob("part*_done.json") if p.is_file()))
+
+            disang_txt = (
+                rendered_disang[w_idx][0]
+                if w_idx in rendered_disang
+                else _render_window_disang(w_idx)[0]
+            )
+            lf_bytes = disang_txt.encode("utf-8")
+            lf_sha = hashlib.sha256(lf_bytes).hexdigest()
+            existing_disang = wdir_chk / "disang.rst"
+
+            # Preserve exact on-disk bytes (e.g. legacy CRLF on Windows) when semantically identical,
+            # so resuming an existing run keeps its original disang_sha256 intact.
+            expected_sha = lf_sha
+            if existing_disang.is_file():
+                existing_bytes = existing_disang.read_bytes()
+                existing_sha = hashlib.sha256(existing_bytes).hexdigest()
+                if existing_bytes.replace(b"\r\n", b"\n") == lf_bytes:
+                    preserved_disang_bytes[(ph, w_idx)] = existing_bytes
+                    expected_sha = existing_sha
+                elif done_files:
+                    reprepare_conflicts.append(
+                        f"{ph}/w{w_idx:02d}: existing disang.rst ({existing_sha[:12]}...) != "
+                        f"newly rendered disang.rst ({lf_sha[:12]}...)"
+                    )
+
+            if not done_files:
+                continue
+
+            for done_p in done_files:
+                try:
+                    done_data = json.loads(done_p.read_text(encoding="utf-8"))
+                except Exception as exc:
+                    reprepare_conflicts.append(
+                        f"{ph}/w{w_idx:02d}/{done_p.name}: unreadable completion marker ({exc})"
+                    )
+                    continue
+                if not isinstance(done_data, dict):
+                    reprepare_conflicts.append(
+                        f"{ph}/w{w_idx:02d}/{done_p.name}: completion marker is not a JSON object"
+                    )
+                    continue
+                rec_sha = done_data.get("disang_sha256")
+                if not rec_sha:
+                    reprepare_conflicts.append(
+                        f"{ph}/w{w_idx:02d}/{done_p.name}: missing disang_sha256 (unknown provenance; "
+                        "cannot verify existing min/eq/part restart matches current disang.rst)"
+                    )
+                elif str(rec_sha) != expected_sha:
+                    reprepare_conflicts.append(
+                        f"{ph}/w{w_idx:02d}/{done_p.name}: recorded disang_sha256={str(rec_sha)[:12]}... "
+                        f"!= expected disang.rst ({expected_sha[:12]}...)"
+                    )
+
+        if reprepare_conflicts:
+            raise ValueError(
+                "Refusing to re-prepare existing run directory with modified or unverifiable "
+                "restraint/wall provenance while completed min/eq/production part(s) exist ("
+                + "; ".join(reprepare_conflicts)
+                + "). Use a fresh --outdir and --run-id when changing the sampling Hamiltonian/restraints."
+            )
+
     outdir.mkdir(parents=True, exist_ok=True)
 
     # Copy rc.json verbatim into <outdir>/rc.json
@@ -1748,25 +1863,9 @@ def prepare(args):
 
             rst7_src = init_rst7_map[(phase, w)] if init_dir is not None else default_rst7
 
-            wall_r3, wall_r4 = (
-                compute_sum_wall_bounds(rc0, args.sum_wall_margin, args.sum_wall_width)
-                if sum_wall_enabled
-                else (None, None)
-            )
-            (wdir / "disang.rst").write_text(
-                format_disang(
-                    rc_info["iat"],
-                    rc_info["rstwt"],
-                    rc0,
-                    rc_info["k_amber"],
-                    sum_wall_enabled=sum_wall_enabled,
-                    sum_wall_iat=rc_info["reactive_bond_iat"],
-                    sum_wall_r3=wall_r3,
-                    sum_wall_r4=wall_r4,
-                    sum_wall_k=args.sum_wall_k,
-                ),
-                encoding="utf-8",
-            )
+            disang_text, wall_r3, wall_r4 = rendered_disang[w]
+            disang_bytes = preserved_disang_bytes.get((phase, w), disang_text.encode("utf-8"))
+            (wdir / "disang.rst").write_bytes(disang_bytes)
             (wdir / "orc_job.tpl").write_text("! EnGrad\n", encoding="utf-8")
             (wdir / "min.in").write_text(
                 format_min_in(phase, rc_info["residue_name"], args.min_steps, args.cut, args.qmcut),
