@@ -224,5 +224,15 @@ with tempfile.TemporaryDirectory() as d:
     check("NetCDF restart read = ASCII coordinates", np.array_equal(back, gas0))
     check("NetCDF restart RC", abs(bc.rc_value(bc.read_rst7(p), rc["atoms"]) + 2.1105) < 2e-3)
 
+# 12. stretched-bond wall windows (#70 row 6): s restraint and start-structure writer
+import stretch_windows as sw  # noqa: E402
+txt = sw.sum_restraint(rc["atoms"], 6.4, 50.0)
+check("s restraint: iat 3,4,1,6, rstwt 1,1, r2=r3=s0, rk 50",
+      "iat=3,4,1,6" in txt and "rstwt=1.0,1.0" in txt and "r2=6.4000, r3=6.4000" in txt and "rk2=50.0" in txt)
+with tempfile.TemporaryDirectory() as d:
+    p = os.path.join(d, "s.rst7")
+    sw.write_rst7(p, gas0)
+    check("stretch start rst7 round-trips to 1e-7 A", np.abs(np.array(bc.read_rst7(p)) - gas0).max() < 1e-7)
+
 print("ALL PASSED" if ok else "SOME CHECKS FAILED")
 sys.exit(0 if ok else 1)

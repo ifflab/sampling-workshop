@@ -1,0 +1,860 @@
+{
+ "phase": "gasstretch",
+ "runs": [
+  {
+   "rc_window_id": 19,
+   "start_frame_id": "b1-gas-w19-00020",
+   "windows_json": {
+    "stage": "B1-stretch",
+    "phase": "gasstretch",
+    "rc": "d(O3-C4) - d(C1-C6)",
+    "rc_unit": "A",
+    "atoms_1based": {
+     "C1": 1,
+     "O3": 3,
+     "C4": 4,
+     "C6": 6
+    },
+    "k_amber": 50.0,
+    "k_harmonic": 100.0,
+    "s": "d(O3-C4) + d(C1-C6)",
+    "k_sum_amber": 50.0,
+    "k_amber_convention": "E = k_amber * (RC - RC0)^2 + k_sum_amber * (s - s0)^2",
+    "level": "DFTB2/mio-1-1 (sander)",
+    "temperature_K": 300.0,
+    "dt_ps": 0.001,
+    "save_ps": 0.1,
+    "seed_ps": 1.0,
+    "eq_ps": 5.0,
+    "prod_ps": 20.0,
+    "start_frame_id": "b1-gas-w19-00020",
+    "start_rc": [
+     -0.6244406211472961
+    ],
+    "chains": [
+     {
+      "start": 0,
+      "up": [
+       190,
+       191,
+       192,
+       193,
+       194,
+       195
+      ],
+      "down": []
+     }
+    ],
+    "windows": [
+     {
+      "window_id": 190,
+      "dir": "w190",
+      "center": -0.6,
+      "rc_window_id": 19,
+      "s_center": 5.199999999999999,
+      "min_bond_target": 2.3
+     },
+     {
+      "window_id": 191,
+      "dir": "w191",
+      "center": -0.6,
+      "rc_window_id": 19,
+      "s_center": 5.6,
+      "min_bond_target": 2.5
+     },
+     {
+      "window_id": 192,
+      "dir": "w192",
+      "center": -0.6,
+      "rc_window_id": 19,
+      "s_center": 6.1,
+      "min_bond_target": 2.75
+     },
+     {
+      "window_id": 193,
+      "dir": "w193",
+      "center": -0.6,
+      "rc_window_id": 19,
+      "s_center": 6.6,
+      "min_bond_target": 3.0
+     },
+     {
+      "window_id": 194,
+      "dir": "w194",
+      "center": -0.6,
+      "rc_window_id": 19,
+      "s_center": 7.6,
+      "min_bond_target": 3.5
+     },
+     {
+      "window_id": 195,
+      "dir": "w195",
+      "center": -0.6,
+      "rc_window_id": 19,
+      "s_center": 8.6,
+      "min_bond_target": 4.0
+     }
+    ],
+    "note": "not an umbrella grid for a PMF: training/labelling geometries only"
+   },
+   "select": {
+    "phase": "gasstretch",
+    "cutoff_A": 12.0,
+    "seed": 12,
+    "skipped_incomplete": {},
+    "windows": [
+     {
+      "window_id": 190,
+      "center": -0.6,
+      "n_frames": 200,
+      "tau_ps": 0.04999995231628418,
+      "stride": 1,
+      "n_candidates": 200,
+      "n_selected": 10,
+      "rc_mean": -0.7264833946913535,
+      "rc_std": 0.08935057569491399
+     },
+     {
+      "window_id": 191,
+      "center": -0.6,
+      "n_frames": 200,
+      "tau_ps": 0.04999995231628418,
+      "stride": 1,
+      "n_candidates": 200,
+      "n_selected": 10,
+      "rc_mean": -0.7254080926479961,
+      "rc_std": 0.09143287888481463
+     },
+     {
+      "window_id": 192,
+      "center": -0.6,
+      "n_frames": 200,
+      "tau_ps": 0.04999971389770508,
+      "stride": 1,
+      "n_candidates": 200,
+      "n_selected": 10,
+      "rc_mean": -0.5883827447840255,
+      "rc_std": 0.08373744697255645
+     },
+     {
+      "window_id": 193,
+      "center": -0.6,
+      "n_frames": 200,
+      "tau_ps": 0.04999971389770508,
+      "stride": 1,
+      "n_candidates": 200,
+      "n_selected": 10,
+      "rc_mean": -0.5960332397895791,
+      "rc_std": 0.0689983864160519
+     },
+     {
+      "window_id": 194,
+      "center": -0.6,
+      "n_frames": 200,
+      "tau_ps": 0.04999971389770508,
+      "stride": 1,
+      "n_candidates": 200,
+      "n_selected": 10,
+      "rc_mean": -0.6011457429185663,
+      "rc_std": 0.08181567571577969
+     },
+     {
+      "window_id": 195,
+      "center": -0.6,
+      "n_frames": 200,
+      "tau_ps": 0.04999971389770508,
+      "stride": 1,
+      "n_candidates": 200,
+      "n_selected": 10,
+      "rc_mean": -0.5918267188606815,
+      "rc_std": 0.07578721589905597
+     }
+    ]
+   }
+  },
+  {
+   "rc_window_id": 20,
+   "start_frame_id": "b1-gas-w20-00005",
+   "windows_json": {
+    "stage": "B1-stretch",
+    "phase": "gasstretch",
+    "rc": "d(O3-C4) - d(C1-C6)",
+    "rc_unit": "A",
+    "atoms_1based": {
+     "C1": 1,
+     "O3": 3,
+     "C4": 4,
+     "C6": 6
+    },
+    "k_amber": 50.0,
+    "k_harmonic": 100.0,
+    "s": "d(O3-C4) + d(C1-C6)",
+    "k_sum_amber": 50.0,
+    "k_amber_convention": "E = k_amber * (RC - RC0)^2 + k_sum_amber * (s - s0)^2",
+    "level": "DFTB2/mio-1-1 (sander)",
+    "temperature_K": 300.0,
+    "dt_ps": 0.001,
+    "save_ps": 0.1,
+    "seed_ps": 1.0,
+    "eq_ps": 5.0,
+    "prod_ps": 20.0,
+    "start_frame_id": "b1-gas-w20-00005",
+    "start_rc": [
+     -0.8953438380953724
+    ],
+    "chains": [
+     {
+      "start": 0,
+      "up": [
+       200,
+       201,
+       202,
+       203,
+       204,
+       205
+      ],
+      "down": []
+     }
+    ],
+    "windows": [
+     {
+      "window_id": 200,
+      "dir": "w200",
+      "center": -0.5,
+      "rc_window_id": 20,
+      "s_center": 5.1,
+      "min_bond_target": 2.3
+     },
+     {
+      "window_id": 201,
+      "dir": "w201",
+      "center": -0.5,
+      "rc_window_id": 20,
+      "s_center": 5.5,
+      "min_bond_target": 2.5
+     },
+     {
+      "window_id": 202,
+      "dir": "w202",
+      "center": -0.5,
+      "rc_window_id": 20,
+      "s_center": 6.0,
+      "min_bond_target": 2.75
+     },
+     {
+      "window_id": 203,
+      "dir": "w203",
+      "center": -0.5,
+      "rc_window_id": 20,
+      "s_center": 6.5,
+      "min_bond_target": 3.0
+     },
+     {
+      "window_id": 204,
+      "dir": "w204",
+      "center": -0.5,
+      "rc_window_id": 20,
+      "s_center": 7.5,
+      "min_bond_target": 3.5
+     },
+     {
+      "window_id": 205,
+      "dir": "w205",
+      "center": -0.5,
+      "rc_window_id": 20,
+      "s_center": 8.5,
+      "min_bond_target": 4.0
+     }
+    ],
+    "note": "not an umbrella grid for a PMF: training/labelling geometries only"
+   },
+   "select": {
+    "phase": "gasstretch",
+    "cutoff_A": 12.0,
+    "seed": 12,
+    "skipped_incomplete": {},
+    "windows": [
+     {
+      "window_id": 200,
+      "center": -0.5,
+      "n_frames": 200,
+      "tau_ps": 0.04999995231628418,
+      "stride": 1,
+      "n_candidates": 200,
+      "n_selected": 10,
+      "rc_mean": -0.5751844949015713,
+      "rc_std": 0.09009481372435128
+     },
+     {
+      "window_id": 201,
+      "center": -0.5,
+      "n_frames": 200,
+      "tau_ps": 0.05413147757744931,
+      "stride": 2,
+      "n_candidates": 100,
+      "n_selected": 10,
+      "rc_mean": -0.5794949413924962,
+      "rc_std": 0.09742971669152686
+     },
+     {
+      "window_id": 202,
+      "center": -0.5,
+      "n_frames": 200,
+      "tau_ps": 0.04999971389770508,
+      "stride": 1,
+      "n_candidates": 200,
+      "n_selected": 10,
+      "rc_mean": -0.4940087899198818,
+      "rc_std": 0.06972987368689179
+     },
+     {
+      "window_id": 203,
+      "center": -0.5,
+      "n_frames": 200,
+      "tau_ps": 0.04999971389770508,
+      "stride": 1,
+      "n_candidates": 200,
+      "n_selected": 10,
+      "rc_mean": -0.49900163334232106,
+      "rc_std": 0.06873676509790021
+     },
+     {
+      "window_id": 204,
+      "center": -0.5,
+      "n_frames": 200,
+      "tau_ps": 0.04999971389770508,
+      "stride": 1,
+      "n_candidates": 200,
+      "n_selected": 10,
+      "rc_mean": -0.4980833006396446,
+      "rc_std": 0.07360279147763324
+     },
+     {
+      "window_id": 205,
+      "center": -0.5,
+      "n_frames": 200,
+      "tau_ps": 0.04999971389770508,
+      "stride": 1,
+      "n_candidates": 200,
+      "n_selected": 10,
+      "rc_mean": -0.4999552940029669,
+      "rc_std": 0.0739469486268622
+     }
+    ]
+   }
+  },
+  {
+   "rc_window_id": 21,
+   "start_frame_id": "b1-gas-w21-00000",
+   "windows_json": {
+    "stage": "B1-stretch",
+    "phase": "gasstretch",
+    "rc": "d(O3-C4) - d(C1-C6)",
+    "rc_unit": "A",
+    "atoms_1based": {
+     "C1": 1,
+     "O3": 3,
+     "C4": 4,
+     "C6": 6
+    },
+    "k_amber": 50.0,
+    "k_harmonic": 100.0,
+    "s": "d(O3-C4) + d(C1-C6)",
+    "k_sum_amber": 50.0,
+    "k_amber_convention": "E = k_amber * (RC - RC0)^2 + k_sum_amber * (s - s0)^2",
+    "level": "DFTB2/mio-1-1 (sander)",
+    "temperature_K": 300.0,
+    "dt_ps": 0.001,
+    "save_ps": 0.1,
+    "seed_ps": 1.0,
+    "eq_ps": 5.0,
+    "prod_ps": 20.0,
+    "start_frame_id": "b1-gas-w21-00000",
+    "start_rc": [
+     -0.6778761331683387
+    ],
+    "chains": [
+     {
+      "start": 0,
+      "up": [
+       210,
+       211,
+       212,
+       213,
+       214,
+       215
+      ],
+      "down": []
+     }
+    ],
+    "windows": [
+     {
+      "window_id": 210,
+      "dir": "w210",
+      "center": -0.4,
+      "rc_window_id": 21,
+      "s_center": 5.0,
+      "min_bond_target": 2.3
+     },
+     {
+      "window_id": 211,
+      "dir": "w211",
+      "center": -0.4,
+      "rc_window_id": 21,
+      "s_center": 5.4,
+      "min_bond_target": 2.5
+     },
+     {
+      "window_id": 212,
+      "dir": "w212",
+      "center": -0.4,
+      "rc_window_id": 21,
+      "s_center": 5.9,
+      "min_bond_target": 2.75
+     },
+     {
+      "window_id": 213,
+      "dir": "w213",
+      "center": -0.4,
+      "rc_window_id": 21,
+      "s_center": 6.4,
+      "min_bond_target": 3.0
+     },
+     {
+      "window_id": 214,
+      "dir": "w214",
+      "center": -0.4,
+      "rc_window_id": 21,
+      "s_center": 7.4,
+      "min_bond_target": 3.5
+     },
+     {
+      "window_id": 215,
+      "dir": "w215",
+      "center": -0.4,
+      "rc_window_id": 21,
+      "s_center": 8.4,
+      "min_bond_target": 4.0
+     }
+    ],
+    "note": "not an umbrella grid for a PMF: training/labelling geometries only"
+   },
+   "select": {
+    "phase": "gasstretch",
+    "cutoff_A": 12.0,
+    "seed": 12,
+    "skipped_incomplete": {},
+    "windows": [
+     {
+      "window_id": 210,
+      "center": -0.4,
+      "n_frames": 200,
+      "tau_ps": 0.04999995231628418,
+      "stride": 1,
+      "n_candidates": 200,
+      "n_selected": 10,
+      "rc_mean": -0.40286650165864674,
+      "rc_std": 0.11462537718971676
+     },
+     {
+      "window_id": 211,
+      "center": -0.4,
+      "n_frames": 200,
+      "tau_ps": 0.0622905394988623,
+      "stride": 2,
+      "n_candidates": 100,
+      "n_selected": 10,
+      "rc_mean": -0.4268782817880765,
+      "rc_std": 0.10012278941596675
+     },
+     {
+      "window_id": 212,
+      "center": -0.4,
+      "n_frames": 200,
+      "tau_ps": 0.04999971389770508,
+      "stride": 1,
+      "n_candidates": 200,
+      "n_selected": 10,
+      "rc_mean": -0.4017833120777846,
+      "rc_std": 0.07428778745969833
+     },
+     {
+      "window_id": 213,
+      "center": -0.4,
+      "n_frames": 200,
+      "tau_ps": 0.04999971389770508,
+      "stride": 1,
+      "n_candidates": 200,
+      "n_selected": 10,
+      "rc_mean": -0.40298823592173505,
+      "rc_std": 0.07959102638919657
+     },
+     {
+      "window_id": 214,
+      "center": -0.4,
+      "n_frames": 200,
+      "tau_ps": 0.04999971389770508,
+      "stride": 1,
+      "n_candidates": 200,
+      "n_selected": 10,
+      "rc_mean": -0.4048282147696098,
+      "rc_std": 0.0796226268909153
+     },
+     {
+      "window_id": 215,
+      "center": -0.4,
+      "n_frames": 200,
+      "tau_ps": 0.04999971389770508,
+      "stride": 1,
+      "n_candidates": 200,
+      "n_selected": 10,
+      "rc_mean": -0.40746165333617285,
+      "rc_std": 0.07861351072387103
+     }
+    ]
+   }
+  },
+  {
+   "rc_window_id": 22,
+   "start_frame_id": "b1-gas-w22-00000",
+   "windows_json": {
+    "stage": "B1-stretch",
+    "phase": "gasstretch",
+    "rc": "d(O3-C4) - d(C1-C6)",
+    "rc_unit": "A",
+    "atoms_1based": {
+     "C1": 1,
+     "O3": 3,
+     "C4": 4,
+     "C6": 6
+    },
+    "k_amber": 50.0,
+    "k_harmonic": 100.0,
+    "s": "d(O3-C4) + d(C1-C6)",
+    "k_sum_amber": 50.0,
+    "k_amber_convention": "E = k_amber * (RC - RC0)^2 + k_sum_amber * (s - s0)^2",
+    "level": "DFTB2/mio-1-1 (sander)",
+    "temperature_K": 300.0,
+    "dt_ps": 0.001,
+    "save_ps": 0.1,
+    "seed_ps": 1.0,
+    "eq_ps": 5.0,
+    "prod_ps": 20.0,
+    "start_frame_id": "b1-gas-w22-00000",
+    "start_rc": [
+     -0.1275047585815321
+    ],
+    "chains": [
+     {
+      "start": 0,
+      "up": [
+       220,
+       221,
+       222,
+       223,
+       224,
+       225
+      ],
+      "down": []
+     }
+    ],
+    "windows": [
+     {
+      "window_id": 220,
+      "dir": "w220",
+      "center": -0.3,
+      "rc_window_id": 22,
+      "s_center": 4.8999999999999995,
+      "min_bond_target": 2.3
+     },
+     {
+      "window_id": 221,
+      "dir": "w221",
+      "center": -0.3,
+      "rc_window_id": 22,
+      "s_center": 5.3,
+      "min_bond_target": 2.5
+     },
+     {
+      "window_id": 222,
+      "dir": "w222",
+      "center": -0.3,
+      "rc_window_id": 22,
+      "s_center": 5.8,
+      "min_bond_target": 2.75
+     },
+     {
+      "window_id": 223,
+      "dir": "w223",
+      "center": -0.3,
+      "rc_window_id": 22,
+      "s_center": 6.3,
+      "min_bond_target": 3.0
+     },
+     {
+      "window_id": 224,
+      "dir": "w224",
+      "center": -0.3,
+      "rc_window_id": 22,
+      "s_center": 7.3,
+      "min_bond_target": 3.5
+     },
+     {
+      "window_id": 225,
+      "dir": "w225",
+      "center": -0.3,
+      "rc_window_id": 22,
+      "s_center": 8.3,
+      "min_bond_target": 4.0
+     }
+    ],
+    "note": "not an umbrella grid for a PMF: training/labelling geometries only"
+   },
+   "select": {
+    "phase": "gasstretch",
+    "cutoff_A": 12.0,
+    "seed": 12,
+    "skipped_incomplete": {},
+    "windows": [
+     {
+      "window_id": 220,
+      "center": -0.3,
+      "n_frames": 200,
+      "tau_ps": 0.0887996465559398,
+      "stride": 2,
+      "n_candidates": 100,
+      "n_selected": 10,
+      "rc_mean": -0.17773701360335528,
+      "rc_std": 0.11036771799983254
+     },
+     {
+      "window_id": 221,
+      "center": -0.3,
+      "n_frames": 200,
+      "tau_ps": 0.06546935095370356,
+      "stride": 2,
+      "n_candidates": 100,
+      "n_selected": 10,
+      "rc_mean": -0.24610058868716864,
+      "rc_std": 0.11711173030576418
+     },
+     {
+      "window_id": 222,
+      "center": -0.3,
+      "n_frames": 200,
+      "tau_ps": 0.04999971389770508,
+      "stride": 1,
+      "n_candidates": 200,
+      "n_selected": 10,
+      "rc_mean": -0.2829041757529121,
+      "rc_std": 0.09740921567881869
+     },
+     {
+      "window_id": 223,
+      "center": -0.3,
+      "n_frames": 200,
+      "tau_ps": 0.04999971389770508,
+      "stride": 1,
+      "n_candidates": 200,
+      "n_selected": 10,
+      "rc_mean": -0.30425589991077784,
+      "rc_std": 0.07060569245954898
+     },
+     {
+      "window_id": 224,
+      "center": -0.3,
+      "n_frames": 200,
+      "tau_ps": 0.04999971389770508,
+      "stride": 1,
+      "n_candidates": 200,
+      "n_selected": 10,
+      "rc_mean": -0.3004655616721713,
+      "rc_std": 0.08394745542792996
+     },
+     {
+      "window_id": 225,
+      "center": -0.3,
+      "n_frames": 200,
+      "tau_ps": 0.04999971389770508,
+      "stride": 1,
+      "n_candidates": 200,
+      "n_selected": 10,
+      "rc_mean": -0.29997778897875366,
+      "rc_std": 0.08269226343716995
+     }
+    ]
+   }
+  },
+  {
+   "rc_window_id": 23,
+   "start_frame_id": "b1-gas-w23-00004",
+   "windows_json": {
+    "stage": "B1-stretch",
+    "phase": "gasstretch",
+    "rc": "d(O3-C4) - d(C1-C6)",
+    "rc_unit": "A",
+    "atoms_1based": {
+     "C1": 1,
+     "O3": 3,
+     "C4": 4,
+     "C6": 6
+    },
+    "k_amber": 50.0,
+    "k_harmonic": 100.0,
+    "s": "d(O3-C4) + d(C1-C6)",
+    "k_sum_amber": 50.0,
+    "k_amber_convention": "E = k_amber * (RC - RC0)^2 + k_sum_amber * (s - s0)^2",
+    "level": "DFTB2/mio-1-1 (sander)",
+    "temperature_K": 300.0,
+    "dt_ps": 0.001,
+    "save_ps": 0.1,
+    "seed_ps": 1.0,
+    "eq_ps": 5.0,
+    "prod_ps": 20.0,
+    "start_frame_id": "b1-gas-w23-00004",
+    "start_rc": [
+     0.07267654472725926
+    ],
+    "chains": [
+     {
+      "start": 0,
+      "up": [
+       230,
+       231,
+       232,
+       233,
+       234,
+       235
+      ],
+      "down": []
+     }
+    ],
+    "windows": [
+     {
+      "window_id": 230,
+      "dir": "w230",
+      "center": -0.2,
+      "rc_window_id": 23,
+      "s_center": 4.8,
+      "min_bond_target": 2.3
+     },
+     {
+      "window_id": 231,
+      "dir": "w231",
+      "center": -0.2,
+      "rc_window_id": 23,
+      "s_center": 5.2,
+      "min_bond_target": 2.5
+     },
+     {
+      "window_id": 232,
+      "dir": "w232",
+      "center": -0.2,
+      "rc_window_id": 23,
+      "s_center": 5.7,
+      "min_bond_target": 2.75
+     },
+     {
+      "window_id": 233,
+      "dir": "w233",
+      "center": -0.2,
+      "rc_window_id": 23,
+      "s_center": 6.2,
+      "min_bond_target": 3.0
+     },
+     {
+      "window_id": 234,
+      "dir": "w234",
+      "center": -0.2,
+      "rc_window_id": 23,
+      "s_center": 7.2,
+      "min_bond_target": 3.5
+     },
+     {
+      "window_id": 235,
+      "dir": "w235",
+      "center": -0.2,
+      "rc_window_id": 23,
+      "s_center": 8.2,
+      "min_bond_target": 4.0
+     }
+    ],
+    "note": "not an umbrella grid for a PMF: training/labelling geometries only"
+   },
+   "select": {
+    "phase": "gasstretch",
+    "cutoff_A": 12.0,
+    "seed": 12,
+    "skipped_incomplete": {},
+    "windows": [
+     {
+      "window_id": 230,
+      "center": -0.2,
+      "n_frames": 200,
+      "tau_ps": 0.04999995231628418,
+      "stride": 1,
+      "n_candidates": 200,
+      "n_selected": 10,
+      "rc_mean": 0.024104490411054842,
+      "rc_std": 0.10012088027181419
+     },
+     {
+      "window_id": 231,
+      "center": -0.2,
+      "n_frames": 200,
+      "tau_ps": 0.061330832991950225,
+      "stride": 2,
+      "n_candidates": 100,
+      "n_selected": 10,
+      "rc_mean": -0.054571508238386086,
+      "rc_std": 0.10097729073982765
+     },
+     {
+      "window_id": 232,
+      "center": -0.2,
+      "n_frames": 200,
+      "tau_ps": 0.04999971389770508,
+      "stride": 1,
+      "n_candidates": 200,
+      "n_selected": 10,
+      "rc_mean": -0.13177102511771452,
+      "rc_std": 0.1007795791061156
+     },
+     {
+      "window_id": 233,
+      "center": -0.2,
+      "n_frames": 200,
+      "tau_ps": 0.04999971389770508,
+      "stride": 1,
+      "n_candidates": 200,
+      "n_selected": 10,
+      "rc_mean": -0.21189180116904313,
+      "rc_std": 0.08032020367570684
+     },
+     {
+      "window_id": 234,
+      "center": -0.2,
+      "n_frames": 200,
+      "tau_ps": 0.04999971389770508,
+      "stride": 1,
+      "n_candidates": 200,
+      "n_selected": 10,
+      "rc_mean": -0.2084733869043537,
+      "rc_std": 0.07651154217289743
+     },
+     {
+      "window_id": 235,
+      "center": -0.2,
+      "n_frames": 200,
+      "tau_ps": 0.04999971389770508,
+      "stride": 1,
+      "n_candidates": 200,
+      "n_selected": 10,
+      "rc_mean": -0.19717074868189136,
+      "rc_std": 0.07627764942808578
+     }
+    ]
+   }
+  }
+ ]
+}
