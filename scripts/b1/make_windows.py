@@ -40,7 +40,7 @@ def cntrl(phase, nsteps, irest, ig, save_steps, dt):
     c = {
         "imin": 0, "nstlim": nsteps, "dt": dt,
         "irest": irest, "ntx": 5 if irest else 1, "tempi": 300.0, "temp0": 300.0,
-        "ntt": 3, "ig": ig, "ntpr": save_steps, "ntwr": save_steps,
+        "ntt": 3, "ig": ig, "ntpr": 10 * save_steps, "ntwr": nsteps,
         "ntwx": save_steps, "ioutfm": 1, "nmropt": 1, "ifqnt": 1,
     }
     if phase == "gas":
