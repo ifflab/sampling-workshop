@@ -61,3 +61,29 @@ same force constants).
 prepared before this change, although their centres, k and temperature are identical. For those runs
 use the previous file, `git show 7919aae:system/rc.json` (the last `main` commit before the
 extension), or a Hamiltonian-only digest if stage D adopts one.
+
+## Gas extension windows 46–65 (#76): `gasext.extxyz`
+
+DFTB2/mio-1-1 gas umbrella windows on the reactant-side extension of `rc.json` (ids 46–65,
+RC centres −2.6 … −4.5 Å). Same Hamiltonian, restraint, MD settings and selection settings as
+`gas.extxyz` (2 ps seed, 20 ps eq, 100 ps prod, `ntwx=100`; `select_frames.py --max-per-window
+200 --n-select 50 --min-spacing 2 --seed 12`). Together with ids 0–45 in `gas.extxyz` they form
+the 66-window gas grid of `rc.json`; neighbours by centre, so w46 sits next to w00.
+
+| file | content |
+|---|---|
+| `gasext.extxyz` | 3,884 decorrelated candidates, 1,000 flagged `selected=1` (50 per window). Frame IDs `b1-gas-w46-…` to `b1-gas-w65-…`, `phase=gas`, `window_id` 46–65 |
+| `gasext_select.json` | per-window frames, tau_int, stride, candidates, selected |
+| `gasext_coverage.json` | `check_coverage.py` output for windows 46–65 |
+| `gasext_windows.json` | `make_windows.py --phase gas --windows 46,…,65` record (phase stored per window, gas grid of 66 windows) |
+
+- Seeding: one serial chain downward (w46 → w65) from the last w00 production frame of
+  `gas.extxyz` (`b1-gas-w00-00998`, RC −2.447 Å).
+- All 20 windows ended normally (`prod.done`). Every window's RC mean is within 0.03 Å of its
+  centre, except w60–w62 (up to +0.13 Å, pulled towards the extended anti conformer basin
+  near −3.65 … −4.0 Å). Neighbour overlap is 0.45–0.64, except w63/w62 at 0.11, which is low but
+  non-zero; no empty bins in −4.5 … −2.6 Å.
+- w53 has τ_int 0.57 ps (84 candidates); all others 0.05–0.08 ps (200 candidates).
+- Geometry: O3–C4 stays bonded (1.36–1.59 Å), C1–C6 spans 3.85–6.13 Å. No H changes its
+  nearest heavy atom (the #83 check), so these are intact extended reactant conformers.
+- Run on a local machine, AmberTools 24.8, 10 cores, ~8 min wall (seed chain ~1 min).

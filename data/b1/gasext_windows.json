@@ -1,0 +1,445 @@
+{
+ "stage": "B1",
+ "phase": "gas",
+ "rc": "d(O3-C4) - d(C1-C6)",
+ "rc_unit": "A",
+ "atoms_1based": {
+  "C1": 1,
+  "O3": 3,
+  "C4": 4,
+  "C6": 6
+ },
+ "k_amber": 50.0,
+ "k_harmonic": 100.0,
+ "k_unit": "kcal/mol/A^2",
+ "k_amber_convention": "E = k_amber * (RC - RC0)^2",
+ "k_harmonic_convention": "E = 0.5 * k_harmonic * (RC - RC0)^2",
+ "level": "DFTB2/mio-1-1 (sander)",
+ "temperature_K": 300.0,
+ "dt_ps": 0.001,
+ "save_ps": 0.1,
+ "seed_ps": 2.0,
+ "eq_ps": 20.0,
+ "prod_ps": 100.0,
+ "start_rc": [
+  -2.447303132270007
+ ],
+ "n_windows_grid": 66,
+ "grid": [
+  {
+   "window_id": 65,
+   "center": -4.5
+  },
+  {
+   "window_id": 64,
+   "center": -4.4
+  },
+  {
+   "window_id": 63,
+   "center": -4.3
+  },
+  {
+   "window_id": 62,
+   "center": -4.2
+  },
+  {
+   "window_id": 61,
+   "center": -4.1
+  },
+  {
+   "window_id": 60,
+   "center": -4.0
+  },
+  {
+   "window_id": 59,
+   "center": -3.9
+  },
+  {
+   "window_id": 58,
+   "center": -3.8
+  },
+  {
+   "window_id": 57,
+   "center": -3.7
+  },
+  {
+   "window_id": 56,
+   "center": -3.6
+  },
+  {
+   "window_id": 55,
+   "center": -3.5
+  },
+  {
+   "window_id": 54,
+   "center": -3.4
+  },
+  {
+   "window_id": 53,
+   "center": -3.3
+  },
+  {
+   "window_id": 52,
+   "center": -3.2
+  },
+  {
+   "window_id": 51,
+   "center": -3.1
+  },
+  {
+   "window_id": 50,
+   "center": -3.0
+  },
+  {
+   "window_id": 49,
+   "center": -2.9
+  },
+  {
+   "window_id": 48,
+   "center": -2.8
+  },
+  {
+   "window_id": 47,
+   "center": -2.7
+  },
+  {
+   "window_id": 46,
+   "center": -2.6
+  },
+  {
+   "window_id": 0,
+   "center": -2.5
+  },
+  {
+   "window_id": 1,
+   "center": -2.4
+  },
+  {
+   "window_id": 2,
+   "center": -2.3
+  },
+  {
+   "window_id": 3,
+   "center": -2.2
+  },
+  {
+   "window_id": 4,
+   "center": -2.1
+  },
+  {
+   "window_id": 5,
+   "center": -2.0
+  },
+  {
+   "window_id": 6,
+   "center": -1.9
+  },
+  {
+   "window_id": 7,
+   "center": -1.8
+  },
+  {
+   "window_id": 8,
+   "center": -1.7
+  },
+  {
+   "window_id": 9,
+   "center": -1.6
+  },
+  {
+   "window_id": 10,
+   "center": -1.5
+  },
+  {
+   "window_id": 11,
+   "center": -1.4
+  },
+  {
+   "window_id": 12,
+   "center": -1.3
+  },
+  {
+   "window_id": 13,
+   "center": -1.2
+  },
+  {
+   "window_id": 14,
+   "center": -1.1
+  },
+  {
+   "window_id": 15,
+   "center": -1.0
+  },
+  {
+   "window_id": 16,
+   "center": -0.9
+  },
+  {
+   "window_id": 17,
+   "center": -0.8
+  },
+  {
+   "window_id": 18,
+   "center": -0.7
+  },
+  {
+   "window_id": 19,
+   "center": -0.6
+  },
+  {
+   "window_id": 20,
+   "center": -0.5
+  },
+  {
+   "window_id": 21,
+   "center": -0.4
+  },
+  {
+   "window_id": 22,
+   "center": -0.3
+  },
+  {
+   "window_id": 23,
+   "center": -0.2
+  },
+  {
+   "window_id": 24,
+   "center": -0.1
+  },
+  {
+   "window_id": 25,
+   "center": 0.0
+  },
+  {
+   "window_id": 26,
+   "center": 0.1
+  },
+  {
+   "window_id": 27,
+   "center": 0.2
+  },
+  {
+   "window_id": 28,
+   "center": 0.3
+  },
+  {
+   "window_id": 29,
+   "center": 0.4
+  },
+  {
+   "window_id": 30,
+   "center": 0.5
+  },
+  {
+   "window_id": 31,
+   "center": 0.6
+  },
+  {
+   "window_id": 32,
+   "center": 0.7
+  },
+  {
+   "window_id": 33,
+   "center": 0.8
+  },
+  {
+   "window_id": 34,
+   "center": 0.9
+  },
+  {
+   "window_id": 35,
+   "center": 1.0
+  },
+  {
+   "window_id": 36,
+   "center": 1.1
+  },
+  {
+   "window_id": 37,
+   "center": 1.2
+  },
+  {
+   "window_id": 38,
+   "center": 1.3
+  },
+  {
+   "window_id": 39,
+   "center": 1.4
+  },
+  {
+   "window_id": 40,
+   "center": 1.5
+  },
+  {
+   "window_id": 41,
+   "center": 1.6
+  },
+  {
+   "window_id": 42,
+   "center": 1.7
+  },
+  {
+   "window_id": 43,
+   "center": 1.8
+  },
+  {
+   "window_id": 44,
+   "center": 1.9
+  },
+  {
+   "window_id": 45,
+   "center": 2.0
+  }
+ ],
+ "chains": [
+  {
+   "start": 0,
+   "up": [
+    46
+   ],
+   "down": [
+    47,
+    48,
+    49,
+    50,
+    51,
+    52,
+    53,
+    54,
+    55,
+    56,
+    57,
+    58,
+    59,
+    60,
+    61,
+    62,
+    63,
+    64,
+    65
+   ]
+  }
+ ],
+ "windows": [
+  {
+   "window_id": 46,
+   "phase": "gas",
+   "dir": "w46",
+   "center": -2.6
+  },
+  {
+   "window_id": 47,
+   "phase": "gas",
+   "dir": "w47",
+   "center": -2.7
+  },
+  {
+   "window_id": 48,
+   "phase": "gas",
+   "dir": "w48",
+   "center": -2.8
+  },
+  {
+   "window_id": 49,
+   "phase": "gas",
+   "dir": "w49",
+   "center": -2.9
+  },
+  {
+   "window_id": 50,
+   "phase": "gas",
+   "dir": "w50",
+   "center": -3.0
+  },
+  {
+   "window_id": 51,
+   "phase": "gas",
+   "dir": "w51",
+   "center": -3.1
+  },
+  {
+   "window_id": 52,
+   "phase": "gas",
+   "dir": "w52",
+   "center": -3.2
+  },
+  {
+   "window_id": 53,
+   "phase": "gas",
+   "dir": "w53",
+   "center": -3.3
+  },
+  {
+   "window_id": 54,
+   "phase": "gas",
+   "dir": "w54",
+   "center": -3.4
+  },
+  {
+   "window_id": 55,
+   "phase": "gas",
+   "dir": "w55",
+   "center": -3.5
+  },
+  {
+   "window_id": 56,
+   "phase": "gas",
+   "dir": "w56",
+   "center": -3.6
+  },
+  {
+   "window_id": 57,
+   "phase": "gas",
+   "dir": "w57",
+   "center": -3.7
+  },
+  {
+   "window_id": 58,
+   "phase": "gas",
+   "dir": "w58",
+   "center": -3.8
+  },
+  {
+   "window_id": 59,
+   "phase": "gas",
+   "dir": "w59",
+   "center": -3.9
+  },
+  {
+   "window_id": 60,
+   "phase": "gas",
+   "dir": "w60",
+   "center": -4.0
+  },
+  {
+   "window_id": 61,
+   "phase": "gas",
+   "dir": "w61",
+   "center": -4.1
+  },
+  {
+   "window_id": 62,
+   "phase": "gas",
+   "dir": "w62",
+   "center": -4.2
+  },
+  {
+   "window_id": 63,
+   "phase": "gas",
+   "dir": "w63",
+   "center": -4.3
+  },
+  {
+   "window_id": 64,
+   "phase": "gas",
+   "dir": "w64",
+   "center": -4.4
+  },
+  {
+   "window_id": 65,
+   "phase": "gas",
+   "dir": "w65",
+   "center": -4.5
+  }
+ ]
+}
