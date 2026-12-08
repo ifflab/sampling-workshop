@@ -1,0 +1,55 @@
+{
+  "code_model_commit": "0a700201da5dfdd5c2833703ad86e19c2264fae2",
+  "model_path": "models/stage-c-gas-v1.model",
+  "model_blob": "c0d66656baad46351b99e5faa1713059348b0939",
+  "model_sha256": "67df93eb8482866f33b1dd16baa4ebf29c138e79555235e215d68fbd4f6e9869",
+  "model_bytes": 639292,
+  "split_manifest_sha256": "606191e07e9c8158f7f8528e12ec026a3cb7222887e3af5b23e7e6cf824cb448",
+  "device": "cpu",
+  "cpu_load": "run_mace_cpu.py explicitly maps unassigned nested e3nn TorchScript loads to CPU with CUDA hidden",
+  "threads_per_library": 2,
+  "python_version": "3.12.16",
+  "packages": {
+    "ase": "3.30.0",
+    "numpy": "2.5.5",
+    "mace-torch": "0.3.17",
+    "e3nn": "0.4.4",
+    "torch": "2.14.1"
+  },
+  "evaluations": {
+    "independent_ts": {
+      "input_sha256": "59e4633e602b4ffc00d15a78c5cfafdd65ed97e86320fba99a1310c57795c806",
+      "elapsed_wall_seconds": 7.283
+    },
+    "original_heldout": {
+      "input_sha256": "ed99eaca9a98bdf559b20108e49c25f985cddf4e7325030611fba4b76a1b24d7",
+      "elapsed_wall_seconds": 12.999
+    }
+  },
+  "data_commit": "6ac583cec161a8e976a0923bb3173611fd6c0eee",
+  "label_author_commit": "a9a5ada10de495410450bfd919e283f1f8ec690b",
+  "source_seed": 2026,
+  "model_dtype": "float32",
+  "reference_level": "r2SCAN-3c / ORCA 6.1.0",
+  "report_units": {
+    "energy": "eV per configuration",
+    "force": "eV/Angstrom per Cartesian component",
+    "rc": "Angstrom"
+  },
+  "source_blob_sha256": {
+    "data/gas.extxyz": "c3722507b52b17f3b56de241c5eba621ff7ac505d4d71452d793628fb28be1cf",
+    "data/stage_c_ts_gas.extxyz": "59e4633e602b4ffc00d15a78c5cfafdd65ed97e86320fba99a1310c57795c806",
+    "system/reactant.xyz": "57f6b62726407f2a974a85a6849f656fcbda13d2cea0aec53726930bbe5cdb14",
+    "system/ts.xyz": "f18295dcd626953b71c182fa61017cf8779ffb0428656c2cdf9d47c33fb74c7a",
+    "scripts/c_mace_eval.py": "c744e3ecfec4298e5abe26f7b4cc77b4e0dd0c672193b4aca672f2692b784800",
+    "scripts/c_prepare.py": "e096629d9b3efc0d09d3b8d706b3b97f9a3c4840291680441fd9c492dc8a6fef",
+    "scripts/make_stage_e_input.py": "a69b5f52cb20e4e1f585da23e036f6e7682240c70b17b248a23f616ac5be23e9"
+  },
+  "report_file_sha256": {
+    "original_heldout.csv": "fa71c5f0ecde51e68c3e64d85512e1503ab95ba33bee07df1a8d582da438c513",
+    "independent_ts.csv": "0c95bd532eb54668c66f30f3d40ee62473d9c6f1cc8c7f93a9710041ca8ea080",
+    "metrics.json": "4d1e5990e9ab76798189232e29d0190135e58b94a186abff38a9d3d291fe29d4",
+    "run_mace_cpu.py": "dddd70633b624b50df0279e7fee2636983cd943d8a87da867a165760673c7b20",
+    "heldout_report.py": "b6d6e1c85249e8ffc6a59b956eddd30d9c4dd2e6866992467eb81038618db841"
+  }
+}
