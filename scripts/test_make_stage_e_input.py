@@ -324,6 +324,21 @@ def main():
               mk.main(base + ["--rc-json", wr(rc_doc()), "--centers", "-2", "2", "5", "--kappa", "20"]) == 1)
         check("neither --rc-json nor --centers/--kappa refused", mk.main(base) == 1)
 
+    # 9. the real stage A file, when present in the repository (guards against schema drift)
+    real = os.path.join(HERE, "..", "system", "rc.json")
+    if os.path.exists(real):
+        import json
+        with open(real) as fh:
+            doc = json.load(fh)["umbrella"]
+        c, k, t = mk.read_rc_json(real)
+        check("real system/rc.json: window count, spacing, k_harmonic and temperature agree with the file",
+              len(c) == int(doc["n_windows"]) and abs(float(np.diff(c).mean()) - doc["spacing_angstrom"]) < 1e-9
+              and k == float(doc["force_constant"]["k_harmonic"]) and t == float(doc["temperature_K"]))
+        check("real system/rc.json: range matches range_angstrom",
+              abs(c[0] - doc["range_angstrom"][0]) < 1e-9 and abs(c[-1] - doc["range_angstrom"][1]) < 1e-9)
+    else:
+        print("SKIP real system/rc.json not present")
+
     ok = all(RESULTS)
     print(f"{sum(RESULTS)}/{len(RESULTS)} checks passed")
     print("ALL PASSED" if ok else "SOME CHECKS FAILED")
