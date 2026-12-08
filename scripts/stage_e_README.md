@@ -61,8 +61,9 @@ docstring). Everything else is `--ensemble diagnostic`: marked in the output and
 * `# reactant-basin coverage` (from proposal #42, `validation/reactant_coverage/`): a screen for a reactant
   basin cut off by the lower end of the grid. It passes only if the reactant region below -1 A is sampled, the
   minimum lies >= 0.3 A inside the first centre, the histogram reaches the first centre (a narrow --range that crops
-  the edge band is UNRESOLVED), and the lower 95% bootstrap bound of the edge rise exceeds
-  3 kT. Otherwise it prints `UNRESOLVED` and the barrier must be read as a lower bound. With `--bootstrap 0`
+  the edge band is UNRESOLVED), and the lower end (2.5%) of the 95% bootstrap interval of the edge rise exceeds
+  3 kT (the same interval as validation/reactant_coverage). In `reweight.py` the lower bound is the planned
+  lowest centre: if that window has no labelled frames the screen is UNRESOLVED. Otherwise it prints `UNRESOLVED` and the barrier must be read as a lower bound. With `--bootstrap 0`
   it is always UNRESOLVED. It is descriptive, not proof of conformational coverage; it does not replace
   seeding from the extended conformers. The real B1 gas PMF (46 windows from -2.5 A) prints UNRESOLVED.
 * `ESS`, `n90`, `LOW-OVERLAP` per window: a window whose DFT/MM estimate rests on a few frames is flagged;

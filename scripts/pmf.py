@@ -169,7 +169,7 @@ def edge_diagnostic(x, F, lower, upper=EDGE_UPPER, band=EDGE_BAND, kT=KB * 300.0
 
 def coverage_verdict(central, rises, kT, min_valid=EDGE_MIN_VALID):
     """Returns (ok, reasons). The screen passes only if the reactant region is sampled, the minimum
-    is >= 0.3 A inside the first centre, and the lower 5% bootstrap bound of the edge rise
+    is >= 0.3 A inside the first centre, and the lower end (2.5%) of the 95% bootstrap interval of the edge rise
     exceeds 3 kT. Missing information is unresolved, never a pass."""
     if central is None:
         return False, ["the histogram does not span the lower edge band and the reactant region, "
@@ -184,9 +184,9 @@ def coverage_verdict(central, rises, kT, min_valid=EDGE_MIN_VALID):
     if len(rises) < min_valid:
         reasons.append(f"only {len(rises)} bootstrap replicates resolved the edge (need >= {min_valid})")
     else:
-        lo = float(np.percentile(rises, 5.0))
+        lo = float(np.percentile(rises, 2.5))
         if lo <= 3.0 * kT:
-            reasons.append(f"edge rise {central['rise']:.2f} kcal/mol, lower 95% bound {lo:.2f} <= 3 kT = {3.0 * kT:.2f}")
+            reasons.append(f"edge rise {central['rise']:.2f} kcal/mol, lower bound of the 2.5-97.5% interval {lo:.2f} <= 3 kT = {3.0 * kT:.2f}")
     return not reasons, reasons, n_res
 
 

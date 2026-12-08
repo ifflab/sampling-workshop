@@ -285,6 +285,14 @@ def main():
         ok &= check("control: the same wall with bins that reach the first centre passes",
                     float(pmf.coverage_verdict(pmf.edge_diagnostic(np.arange(-2.475, 0.0, 0.05), 20.0 * (np.arange(-2.475, 0.0, 0.05) + 1.825) ** 2, -2.5, kT=kt),
                                                [50.0] * 50, kt)[0]), 1.0, 0)
+        # lowest planned window without frames: judged against the planned grid, never passes
+        keep = win46 != 0
+        r_low = reweight.reweighted_pmf(rc46[keep], win46[keep], centers46, np.full(46, 100.0),
+                                        np.zeros(int(keep.sum())), kt, pmf.edges_for(rc46[keep]), 25, 0)
+        okl, why, _ = r_low["coverage_ml"]
+        ok &= check("empty lowest planned window: coverage UNRESOLVED and names the window",
+                    float((not okl) and any("planned lowest window" in x for x in why)
+                          and (not r_low["coverage_dft"][0])), 1.0, 0)
         # the CLI states the verdict; the full-basin synthetic grid must print one of the two lines
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
