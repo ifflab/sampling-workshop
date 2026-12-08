@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""Synthetic checks for pmf.py and reweight.py (no real data needed).
+
+Run: python3 scripts/test_stage_e.py
+
+Model: double well V(x) = B (1 - (x/a)^2)^2, 37 umbrella windows on [-2.0, 1.6] A,
+frames drawn exactly (independent samples) from each biased density on a fine
+grid. The "DFT/MM" potential is V + dE(x) with a Gaussian bump dE at the barrier.
+The WHAM / reweighted barriers must match the analytic ones from the grid.
+"""
+
+import os
+import sys
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import pmf  # noqa: E402
+import reweight  # noqa: E402
+
+KT = pmf.KB * 300.0
+B, A_WELL = 12.0, 1.3
+TS_WINDOW = (-0.5, 0.5)
+CENTERS = np.linspace(-2.0, 1.6, 37)
+KAPPA = 20.0
+N_PER_WINDOW = 600
+
+
+def V(x):
+    return B * (1 - (x / A_WELL) ** 2) ** 2
+
+
+def dE_of(x):
+    return 3.0 * np.exp(-x ** 2 / (2 * 0.4 ** 2))
+
+
+def sample(rng, extra=None):
+    grid = np.linspace(-2.8, 2.4, 6001)
+    dx = grid[1] - grid[0]
+    rc, win = [], []
+    for i, c in enumerate(CENTERS):
+        u = V(grid) + 0.5 * KAPPA * (grid - c) ** 2
+        p = np.exp(-(u - u.min()) / KT)
+        p /= p.sum()
+        x = rng.choice(grid, N_PER_WINDOW, p=p) + rng.uniform(-dx / 2, dx / 2, N_PER_WINDOW)
+        rc.append(x)
+        win.append(np.full(N_PER_WINDOW, i))
+    return np.concatenate(rc), np.concatenate(win)
+
+
+def analytic_barrier(potential):
+    x = np.linspace(-2.2, 1.8, 4001)
+    F = potential(x)
+    m = (x >= TS_WINDOW[0]) & (x <= TS_WINDOW[1])
+    i = np.flatnonzero(m)[np.argmax(F[m])]
+    return F[i] - F[x < x[i]].min()
+
+
+def check(name, got, want, tol):
+    ok = abs(got - want) <= tol
+    print(f"{'PASS' if ok else 'FAIL'} {name}: got {got:.3f}, expected {want:.3f} (tol {tol})")
+    return ok
+
+
+def main():
+    rng = np.random.default_rng(1)
+    rc, win = sample(rng)
+    edges = pmf.make_edges(-2.2, 1.8, 80)
+    ok = True
+
+    # 1. plain WHAM recovers the barrier of V
+    x, F, _ = pmf.wham(rc, win, CENTERS, KAPPA, KT, edges)
+    bar = pmf.barrier(x, F, TS_WINDOW)[0]
+    ok &= check("WHAM barrier", bar, analytic_barrier(V), 0.4)
+    bs = pmf.bootstrap(rc, win, CENTERS, KAPPA, KT, edges, None, 30, 0, TS_WINDOW)
+    ok &= check("bootstrap error is positive and small", float(0 < bs["barrier_err"] < 0.5), 1.0, 0)
+
+    # 2. constant dE: window corrections equal the constant, PMF unchanged
+    c = 1.7
+    corr = reweight.window_corrections(np.full(len(rc), c), win, len(CENTERS), KT, 20, 0)
+    ok &= check("constant dE -> dF_i", float(np.abs(corr[:, 0] - c).max()), 0.0, 1e-9)
+    ok &= check("constant dE -> ESS = N", float(np.abs(corr[:, 2] - N_PER_WINDOW).max()), 0.0, 1e-6)
+    w = reweight.frame_weights(np.full(len(rc), c), KT)
+    _, F_c, _ = pmf.wham(rc, win, CENTERS, KAPPA, KT, edges, weights=w)
+    fin = np.isfinite(F)
+    ok &= check("constant dE -> PMF unchanged", float(np.abs(F_c[fin] - F[fin]).max()), 0.0, 1e-6)
+
+    # 3. x-dependent dE: reweighted barrier matches the analytic V + dE barrier
+    r = reweight.reweighted_pmf(rc, win, CENTERS, KAPPA, dE_of(rc), KT, edges, 30, 0, TS_WINDOW)
+    ok &= check("ML/MM barrier", r["barrier_ml"], analytic_barrier(V), 0.4)
+    ok &= check("DFT/MM barrier (reweighted)", r["barrier_dft"],
+                analytic_barrier(lambda t: V(t) + dE_of(t)), 0.5)
+
+    print("ALL PASSED" if ok else "SOME CHECKS FAILED")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
