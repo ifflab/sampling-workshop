@@ -36,6 +36,15 @@
       "force_component_rmse_eV_per_A": 0.17804756244012482
     }
   },
+  "input_provenance": {
+    "path": "data/gasext.extxyz",
+    "source_commit": "ed23d6da837e0a84da318019cfbb717eb47a2ca5",
+    "git_blob_sha1": "4e170f1332eb34b3f7d04e292509721cef3ff578",
+    "git_blob_sha256": "d7c365199139571850440389418f3c485c2b66c46c7c050c9a3f14fdea72d8c2",
+    "scored_working_tree_sha256": "2b90f0a8505b030bef27590b99ba7574295122a8f5f86e14914494614c798389",
+    "working_tree_line_endings": "CRLF",
+    "normalized_working_tree_matches_git_blob": true
+  },
   "execution": {
     "platform": "WSL2 Ubuntu",
     "environment": "pre-existing emle-gpu; no packages installed",

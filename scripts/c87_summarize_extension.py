@@ -7,9 +7,11 @@ import hashlib
 import json
 import math
 import statistics
+import subprocess
 from collections import defaultdict
 from pathlib import Path
 
+REPO = Path(__file__).resolve().parents[1]
 EV_TO_KCAL_MOL = 23.06054783061903
 
 
@@ -24,6 +26,15 @@ def sha256(path):
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def tracked_blob(repo, commit, path):
+    revision = f"{commit}:{path}"
+    blob = subprocess.check_output(
+        ["git", "-C", str(repo), "rev-parse", "--verify", revision], text=True
+    ).strip()
+    content = subprocess.check_output(["git", "-C", str(repo), "cat-file", "blob", blob])
+    return blob, content
 
 
 def group_rows(rows):
@@ -202,7 +213,26 @@ def main():
     full_summary = stats(all_rows, baseline)
     fps_summary = stats(fps_rows, baseline)
     metrics = json.loads(args.metrics.read_text(encoding="utf-8"))
+    input_path = REPO / "data/gasext.extxyz"
+    working_bytes = input_path.read_bytes()
+    source_commit = metrics["model"]["git_commit"]
+    input_blob, tracked_bytes = tracked_blob(REPO, source_commit, "data/gasext.extxyz")
+    if hashlib.sha256(working_bytes).hexdigest() != metrics["test_sha256"]:
+        raise ValueError("Current working-tree input hash differs from the scored input hash")
+    normalized_bytes = working_bytes.replace(b"\r\n", b"\n")
+    if normalized_bytes != tracked_bytes:
+        raise ValueError("Working-tree input differs from the source Git blob beyond CRLF/LF normalization")
+    line_ending = "CRLF" if b"\r\n" in working_bytes else "LF"
     metrics.update({
+        "input_provenance": {
+            "path": "data/gasext.extxyz",
+            "source_commit": source_commit,
+            "git_blob_sha1": input_blob,
+            "git_blob_sha256": hashlib.sha256(tracked_bytes).hexdigest(),
+            "scored_working_tree_sha256": metrics["test_sha256"],
+            "working_tree_line_endings": line_ending,
+            "normalized_working_tree_matches_git_blob": True,
+        },
         "execution": {
             "platform": "WSL2 Ubuntu",
             "environment": "pre-existing emle-gpu; no packages installed",
@@ -252,6 +282,8 @@ def main():
         "The evaluator scored every frame in the 1,000-frame pool. The #90 farthest-point subset of 100 frames is reported separately for training-set planning; it is a deterministic diversity sample and must not be interpreted as an ensemble sample or D-ensemble weight.",
         "",
         "Inference ran in the pre-existing WSL2 `emle-gpu` environment with MACE 0.3.17, Torch 2.14.1 and two CPU threads. CUDA was available but unused; `emle-engine` was installed but not called by this vacuum MACE scorer. No packages were installed.",
+        "",
+        "The scored input's raw working-tree SHA256 and canonical Git-blob SHA256 are both recorded in `metrics.json`. The WSL run read a CRLF Windows working-tree checkout; its bytes match the recorded source commit after CRLF→LF normalization. This line-ending difference does not change parsed frame data.",
         "",
         "## Overall results",
         "",

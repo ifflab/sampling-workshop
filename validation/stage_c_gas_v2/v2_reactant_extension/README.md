@@ -8,6 +8,8 @@ The evaluator scored every frame in the 1,000-frame pool. The #90 farthest-point
 
 Inference ran in the pre-existing WSL2 `emle-gpu` environment with MACE 0.3.17, Torch 2.14.1 and two CPU threads. CUDA was available but unused; `emle-engine` was installed but not called by this vacuum MACE scorer. No packages were installed.
 
+The scored input's raw working-tree SHA256 and canonical Git-blob SHA256 are both recorded in `metrics.json`. The WSL run read a CRLF Windows working-tree checkout; its bytes match the recorded source commit after CRLF→LF normalization. This line-ending difference does not change parsed frame data.
+
 ## Overall results
 
 - Full set: 1000 frames, 42000 force components; mean signed MACE−ORCA energy residual 4.221 kcal/mol (frame SD 2.924; descriptive iid SE 0.092); energy RMSE 5.134 kcal/mol.
