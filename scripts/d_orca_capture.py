@@ -63,6 +63,19 @@ def mace_vacuum_backend(atoms):
     ``.detach()`` on empty ``xyz_mm`` in ``emle/calculator.py``. Returns
     ``(E_vac_Eh, grad_vac_Eh_per_bohr)`` using Stage C's ``MACECalculator``.
     """
+    return _vacuum_prediction(atoms, water=False)
+
+
+def mace_water_vacuum_backend(atoms):
+    """Return the vacuum interaction energy and QM gradient for EMLE's water callback.
+
+    EMLE itself adds its static and induced energies and both QM and MM gradients.
+    This matches the energy origin of its native MACEEMLE backend.
+    """
+    return _vacuum_prediction(atoms, water=True)
+
+
+def _vacuum_prediction(atoms, water):
     model_path = os.environ.get("EMLE_GAS_MACE_MODEL", "").strip()
     device = os.environ.get("EMLE_GAS_DEVICE", "").strip()
     dtype = os.environ.get("EMLE_GAS_DTYPE", "float32").strip() or "float32"
@@ -80,6 +93,8 @@ def mace_vacuum_backend(atoms):
         model_path = str(meta.get("mace_model") or "")
     if not model_path:
         raise RuntimeError("mace_vacuum_backend: could not determine mace_model path")
+    if water and Path(model_path).suffix.lower() != ".json":
+        raise ValueError("numeric water callback requires a verified JSON weights descriptor")
     if not device:
         device = "cpu"
 
@@ -104,7 +119,17 @@ def mace_vacuum_backend(atoms):
     import numpy as np
 
     atoms.calc = calc
-    e_ev = float(atoms.get_potential_energy())
+    if water:
+        interaction = []
+        def capture_interaction(_module, _inputs, result):
+            interaction.append(float(result["interaction_energy"].detach().cpu().item()))
+        # The ASE total includes E0. Capture the native water energy directly,
+        # including on consecutive evaluations of the same cached geometry.
+        with calc.models[0].register_forward_hook(capture_interaction):
+            calc.calculate(atoms, properties=["energy", "forces"])
+        e_ev, = interaction
+    else:
+        e_ev = float(atoms.get_potential_energy())
     f_ev_a = np.asarray(atoms.get_forces(), dtype=float)
     e_eh = e_ev / _HARTREE_TO_EV
     grad_eh_bohr = -f_ev_a * (_BOHR_TO_ANG / _HARTREE_TO_EV)

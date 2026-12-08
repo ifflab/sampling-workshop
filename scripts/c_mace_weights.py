@@ -1,4 +1,4 @@
-"""Read the workshop's gas-v1 plain-data MACE package; usable from an ASE or Stage D job."""
+"""Read the workshop's version-pinned plain-data gas MACE packages for ASE and Stage D."""
 import hashlib
 import io
 import json
@@ -10,6 +10,10 @@ from pathlib import Path
 
 
 FORMAT = "stage-c-gas-v1-mace-npz-v1"
+V2_FORMAT = "stage-c-gas-v2-mace-npz-v1"
+# The validation-selected v2 export passed the 350-frame CPU parity check in the fit process.
+V2_NATIVE_SHA256 = "2e6c3ebce5511f5e3eb01264d97c8c4734142c013c36d9056dcdb0cf13ee2f88"
+V2_DESCRIPTOR_SHA256 = "91a7d5417a78946fc3f10494a58a7ed1c18f2d08741b6cc12d19a03e960c0aa8"
 VERSIONS = {"mace-torch": "0.3.17", "e3nn": "0.4.4"}
 NATIVE_SHA256 = "67df93eb8482866f33b1dd16baa4ebf29c138e79555235e215d68fbd4f6e9869"
 # Only this architecture is supported. Names in submitted JSON never select imports.
@@ -44,19 +48,24 @@ def _vector(value, length):
     return isinstance(value, list) and len(value) == length and all(_number(x) for x in value)
 
 
-def _read_package(path):
+def _read_package(path, in_process_v2_sha256=None):
     path = Path(path)
     if path.stat().st_size > 32768:
         raise ValueError("oversized model descriptor")
-    d = json.loads(path.read_bytes(), object_pairs_hook=_unique)
+    descriptor_bytes = path.read_bytes()
+    d = json.loads(descriptor_bytes, object_pairs_hook=_unique)
     if not isinstance(d, dict) or set(d) != {
         "format", "model_class", "dtype", "versions", "source_model_sha256", "weights", "architecture"
     }:
         raise ValueError("unexpected model descriptor fields")
-    if (d["format"] != FORMAT or d["model_class"] != "ScaleShiftMACE" or
-            d["dtype"] != "float32" or d["versions"] != VERSIONS or
-            d["source_model_sha256"] != NATIVE_SHA256):
+    expected_source = {FORMAT: NATIVE_SHA256, V2_FORMAT: in_process_v2_sha256 or V2_NATIVE_SHA256}.get(d["format"])
+    if (not isinstance(expected_source, str) or not re.fullmatch("[a-f0-9]{64}", expected_source)
+            or d["source_model_sha256"] != expected_source or d["model_class"] != "ScaleShiftMACE"
+            or d["dtype"] != "float32" or d["versions"] != VERSIONS):
         raise ValueError("unsupported model descriptor")
+    if (d["format"] == V2_FORMAT and in_process_v2_sha256 is None
+            and hashlib.sha256(descriptor_bytes).hexdigest() != V2_DESCRIPTOR_SHA256):
+        raise ValueError("unexpected frozen v2 descriptor SHA-256")
     a = d["architecture"]
     if not isinstance(a, dict) or set(a) != set(FIXED) | FITTED:
         raise ValueError("unexpected architecture fields")
@@ -86,7 +95,11 @@ def verify_descriptor(path):
 
 
 def load_model(path):
-    """Construct the fixed gas-v1 architecture and restore its numeric tensors on CPU."""
+    """Read an approved release and restore its numeric tensors on CPU."""
+    return _load_model(path)
+
+
+def _load_model(path, in_process_v2_sha256=None):
     import numpy as np
     import torch
     from mace.modules import ScaleShiftMACE
@@ -95,7 +108,7 @@ def load_model(path):
         NonLinearReadoutBlock, RealAgnosticInteractionBlock, RealAgnosticResidualInteractionBlock,
     )
 
-    descriptor, raw = _read_package(path)
+    descriptor, raw = _read_package(path, in_process_v2_sha256)
     for name, expected in VERSIONS.items():
         if version(name) != expected:
             raise ValueError(f"requires {name}=={expected}, found {version(name)}")

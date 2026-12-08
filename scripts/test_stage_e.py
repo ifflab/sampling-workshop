@@ -307,6 +307,35 @@ def main():
         ok &= check("--bootstrap 0 gives UNRESOLVED coverage (no resamples), not a pass",
                     float("UNRESOLVED" in buf.getvalue()), 1.0, 0)
 
+        # provenance banner: a PMF from a bypassed stage D extraction must not read as production
+        for flags, want, tag in (({"integrity_gate_bypassed": np.array(True), "integrity_gate_passed": np.array(False),
+                                   "ensemble": np.array("diagnostic")}, "integrity gate bypassed", "bypassed"),
+                                 ({"integrity_gate_passed": np.array(False)}, "did not pass", "failed gate"),
+                                 ({"ensemble": np.array("diagnostic")}, "not a production input", "diagnostic ensemble")):
+            pb = os.path.join(tmp, "banner.npz")
+            np.savez(pb, rc=rc46, window=win46, centers=centers46, kappas=np.full(46, 100.0),
+                     dE=np.zeros(len(rc46)), **flags)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                pmf.main([pb, "--bootstrap", "0"])
+            ok &= check(f"pmf.py prints a banner for {tag}", float(want in buf.getvalue().split("\n")[0]), 1.0, 0)
+        pb = os.path.join(tmp, "clean.npz")
+        np.savez(pb, rc=rc46, window=win46, centers=centers46, kappas=np.full(46, 100.0),
+                 integrity_gate_bypassed=np.array(False), integrity_gate_passed=np.array(True),
+                 ensemble=np.array("production"))
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            pmf.main([pb, "--bootstrap", "0"])
+        ok &= check("no banner for a production input that passed the gate",
+                    float("DIAGNOSTIC" not in buf.getvalue() and "not a production input" not in buf.getvalue()), 1.0, 0)
+        pb = os.path.join(tmp, "bypassed_rw.npz")
+        np.savez(pb, rc=rc46, window=win46, centers=centers46, kappas=np.full(46, 100.0), dE=np.zeros(len(rc46)),
+                 integrity_gate_bypassed=np.array(True), ensemble=np.array("diagnostic"), run_id=np.array("x"))
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            reweight.main([pb, "--bootstrap", "0"])
+        ok &= check("reweight.py prints the bypass banner too", float("integrity gate bypassed" in buf.getvalue()), 1.0, 0)
+
     print("ALL PASSED" if ok else "SOME CHECKS FAILED")
     return 0 if ok else 1
 

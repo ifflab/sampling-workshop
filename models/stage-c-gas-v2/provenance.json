@@ -1,0 +1,149 @@
+{
+  "proposal": "#67",
+  "release": "stage-c-gas-v2",
+  "reference_hamiltonian": "neutral singlet restricted r2SCAN-3c / ORCA 6.1.0",
+  "preparation": {
+    "revision": "3b45386ec3ee2907fd0087108573d19db63af81d",
+    "inputs_sha256": {
+      "data/gas.extxyz": "c3722507b52b17f3b56de241c5eba621ff7ac505d4d71452d793628fb28be1cf",
+      "data/b1/gas.extxyz": "ac3a7a2288efc95e9ef591bdaf6b1370234cee842ab67c765dab98f2c46686da",
+      "data/stage_c_ts_gas.extxyz": "59e4633e602b4ffc00d15a78c5cfafdd65ed97e86320fba99a1310c57795c806",
+      "models/stage-c-gas-v1/split_manifest.csv": "19675ed8790bbb65d029c511dee77b28729129e157df97f7c92f0b76555109fe",
+      "system/reactant.xyz": "57f6b62726407f2a974a85a6849f656fcbda13d2cea0aec53726930bbe5cdb14",
+      "validation/stage_d_w21_onset/onset_frames.extxyz": "6ffb09e9bff86eca7ffe96505582c1e1f3b7c779170ef547b4a0d9ce07497e0c",
+      "models/stage-c-gas-v1/provenance.json": "db5bcbf8d6baa20b0cd42017061aaf18f8d576cd22dc7095ddac0f771d992d75",
+      "data/gas_stretch_al1.extxyz": "4b8859c8749ee613a05613a10d9b5a506ca60c02f0c2573c40e5891bab478aaa",
+      "data/gas_stretch_al1_summary.json": "9fff4109cae4273266f42fdac579e9a9c512391a87fffc7a97711db52f298dcc"
+    },
+    "presentation_counts": {
+      "train": 1738,
+      "valid": 356,
+      "test": 362
+    },
+    "unique_eligible_counts": {
+      "train": 1636,
+      "valid": 356,
+      "test": 362
+    },
+    "outputs_sha256": {
+      "original_valid.extxyz": "df818efbf938fd774cd9f776ce8498d9d261383e53eb14ab435be60f11afc7a2",
+      "split_manifest.csv": "8b93fc6c90301bb45c42f723e273099c08d7c63cb1b059a18518b9af7d8ddab5",
+      "test.extxyz": "5287a2876e2e9db62cc93371ab5e1aff7e11da42f834305c57e18fa87780a1fe",
+      "train.extxyz": "b73ed5ee904e1e2d327be043be5c5da0829aaa4affaa9bd675995cc9a4834cc8",
+      "valid.extxyz": "cad258154db577d8a38a20220b4cd37f3b77fde5588e4263347f23287fbfdea2"
+    }
+  },
+  "fit": {
+    "purpose": "stage C fit",
+    "code_commit": "b51019bb7efb10adf217f1a4672bd62cb7205751",
+    "runner_sha256": "f00e7e77114cce2520fac252893f9773c4fdbe9b0979db5ae4761265eff147f1",
+    "data_commit": "3b45386ec3ee2907fd0087108573d19db63af81d",
+    "split_sha256": {
+      "train.extxyz": "b73ed5ee904e1e2d327be043be5c5da0829aaa4affaa9bd675995cc9a4834cc8",
+      "valid.extxyz": "cad258154db577d8a38a20220b4cd37f3b77fde5588e4263347f23287fbfdea2"
+    },
+    "versions": {
+      "mace-torch": "0.3.17",
+      "torch": "2.14.1",
+      "ase": "3.30.0"
+    },
+    "settings": {
+      "name": "stage_c",
+      "model": "MACE",
+      "num_interactions": 2,
+      "hidden_irreps": "32x0e + 32x1o",
+      "correlation": 2,
+      "r_max": 5.0,
+      "E0s": "average",
+      "energy_key": "REF_energy",
+      "forces_key": "REF_forces",
+      "energy_weight": 100.0,
+      "forces_weight": 100.0,
+      "default_dtype": "float32",
+      "batch_size": 16,
+      "valid_batch_size": 16,
+      "max_num_epochs": 32,
+      "seed": 2026,
+      "num_workers": 0,
+      "device": "cuda",
+      "plot": false
+    },
+    "time_limit_minutes": 10.0,
+    "numeric_export": {
+      "exporter_sha256": "a8a4d451bf2392ed3cae0c0c64b59806350101278468f1d1180647974646c2d4",
+      "validation_sha256": "df818efbf938fd774cd9f776ce8498d9d261383e53eb14ab435be60f11afc7a2"
+    },
+    "status": "completed",
+    "exit_code": 0,
+    "wall_seconds": 432.49
+  },
+  "selection": {
+    "synthetic_smoke": false,
+    "runner_wall_s": 432.49,
+    "validation_epochs_logged": 32,
+    "selected_epoch_zero_based": 31,
+    "validation_at_selected_epoch": {
+      "loss": 0.026374751701951027,
+      "energy_mae_eV_per_frame": 0.03457058593630791,
+      "energy_rmse_eV_per_frame": 0.045782677829265594,
+      "force_component_mae_eV_per_A": 0.04696791619062424,
+      "force_component_rmse_eV_per_A": 0.06331953406333923
+    },
+    "native_model_bytes": 639292,
+    "native_model_sha256": "2e6c3ebce5511f5e3eb01264d97c8c4734142c013c36d9056dcdb0cf13ee2f88",
+    "training_input_hashes_verified": true
+  },
+  "selection_criterion": "minimum MACE combined validation loss on 356 unique tuning frames",
+  "validation_curve_sha256": "5dbb187c40b20592cc3a80b09a59c3d894c9340f3d51dd89b24b87b57bd6caa0",
+  "budget": {
+    "fit_opportunities": 1,
+    "prior_GPU_seconds": 808.35,
+    "state": "finished",
+    "code_commit": "b51019bb7efb10adf217f1a4672bd62cb7205751",
+    "data_commit": "3b45386ec3ee2907fd0087108573d19db63af81d",
+    "duration_limit_s": 600,
+    "max_cpu_threads": 2,
+    "start_utc": "2026-12-08T15:05:02.048333+00:00",
+    "device": "RTX 4070 Laptop GPU",
+    "exit_code": 0,
+    "total_s": 433.171,
+    "cumulative_bound_s": 1241.521,
+    "end_utc": "2026-12-08T15:12:15.219088+00:00"
+  },
+  "runtime_versions": {
+    "ase": "3.30.0",
+    "e3nn": "0.4.4",
+    "mace-torch": "0.3.17",
+    "numpy": "2.5.5",
+    "torch": "2.14.1"
+  },
+  "numeric_export": {
+    "descriptor_sha256": "91a7d5417a78946fc3f10494a58a7ed1c18f2d08741b6cc12d19a03e960c0aa8",
+    "native_sha256": "2e6c3ebce5511f5e3eb01264d97c8c4734142c013c36d9056dcdb0cf13ee2f88",
+    "reference": "in-memory validation-selected MACE model",
+    "state_dict_sha256": "7e4bc4b9450b4f65dc45d56e42663119cd744021b79160fd3e3d41ef1465fa14",
+    "status": "CPU parity passed",
+    "validation_sha256": "df818efbf938fd774cd9f776ce8498d9d261383e53eb14ab435be60f11afc7a2"
+  },
+  "parity_report_sha256": "1ba02653418c93de776e03477a6494db58718de8f7f40801b6a392679cb80ae8",
+  "future_stability_inputs": [
+    {
+      "frame_id": "b1-gas-w21-00006",
+      "geometry_sha256": "38d4e2b147ccb36e6ed502ce244662f1ba445b79697715ae2648747e59788e77",
+      "restart": "replica1/gas/w21/init.rst7",
+      "restart_sha256": "1a4d83e65b192896144fa2358e0a11c447d7814b63201c52d475da4f8650e475",
+      "max_ascii_roundoff_A": 5.000000014021566e-08,
+      "effective_eq_ig": 71011,
+      "d_prepare_base_seed": 70990
+    },
+    {
+      "frame_id": "b1-gas-w21-00972",
+      "geometry_sha256": "c2f8fe1891d726f3840b50fc542a7cbee52e442ee72b13455d8b29bd6f99252a",
+      "restart": "replica2/gas/w21/init.rst7",
+      "restart_sha256": "4eca16b2cf55d8fb626714b93b799d19737050288ccca6a6ad27c0e2e7836b82",
+      "max_ascii_roundoff_A": 4.9999999918171056e-08,
+      "effective_eq_ig": 71029,
+      "d_prepare_base_seed": 71008
+    }
+  ]
+}

@@ -13,16 +13,21 @@ End-to-end Stage D workflow (Proposal #33) for running restartable Amber `sander
 
 ## 1. Prepare Umbrella Sampling Inputs
 
-Gas windows can run the published Stage C tensor weights on CPU or CUDA. Use
-`--phase gas --mace-model models/stage-c-gas-v1/weights.json --mace-commit <model-commit>`
+Gas and water windows can load the published Stage C numeric weights. Use
+`--phase gas`, `--phase water` or `--phase both` with
+`--mace-model models/stage-c-gas-v1/weights.json --mace-commit <model-commit>`
 with `d_prepare.py`. Keep `weights.json` and `state_dict.npz` together in the source directory.
 Preparation validates the archive digest and stages both files under the run directory
-with the gas callback and its loader. The gas server reconstructs MACE from those files
+with the callbacks and their loader. The gas server reconstructs MACE from those files
 and returns total vacuum energy and its gradient. The run manifest records the descriptor
 SHA-256 as `mace_model_sha256` and the archive SHA-256 as `mace_weights_sha256`.
 Each restart marker carries the descriptor digest, which also binds the expected archive
 digest. The runner verifies the adjacent archive before accepting a restart.
-Water windows use the existing EMLE `backend: mace` model interface.
+For water, the numeric callback returns MACE's direct vacuum interaction energy (elemental
+offsets excluded) and its QM gradient. EMLE evaluates the static and induced energy and
+all QM and MM gradients using the ordered point charges passed by sander. The default field
+convention is `sander_atomwise_12A`. A native water model uses EMLE's `backend: mace`
+with the same energy origin. See the [fixed-input water comparisons](../validation/stage_d_water_weights/README.md).
 
 In a CPU check with AmberTools 24, EMLE engine 2.2.0.dev7, MACE 0.3.17 and float32,
 the gas callback completed two four-step parts at 1 fs in window w04. On all eight
@@ -56,6 +61,10 @@ Key defaults and options:
 - **Gas MD**: `ntb=0, igb=0, cut=999.0, ntc=1, ntf=1`, `&qmmm qmcut=999.0, qm_ewald=0 /`.
 - **Stage B1 seeding**: pass `--init-dir <dir>` to seed each window from Stage B1 restarts (searches `<phase>/wXX/{prod,eq,seed}.rst7`, `win_<phase>/wXX/{prod,eq,seed}.rst7`, `wXX/{prod,eq,seed}.rst7`, and legacy `init.rst7` / `wXX.rst7`, supporting both Amber NetCDF `CDF\x01`/`CDF\x02` and ASCII `.rst7` files). Fails fast listing all missing window IDs if any requested window has no seed (never silently falls back to the shared reactant).
 - **Periodic-box pre-flight check (strict by default)**: `d_prepare.py` computes the general triclinic minimum perpendicular height `min_height` (equal to `a * sqrt(2/3)` for a truncated octahedron) and fails fast if `max_solute_span + 2 * qmcut >= min_height` (matching `sander`'s `QM_CHECK_PERIODIC`). Use `--allow-small-box` only for explicit testing against the legacy 12 Å box.
+- **Flat-bottom upper wall on `s = d(O3-C4) + d(C1-C6)` (Proposal #65, enabled by default)**: `d_prepare.py` appends a second Amber `&rst` block to each window's `disang.rst` using the 1-based reactive-bond indices `(O3, C4, C1, C6)` from `rc.json` with `rstwt=1.0,1.0`, `r1=0.0, r2=0.0`, `r3 = |RC0| + sum_wall_margin`, `r4 = r3 + sum_wall_width`, `rk2=0.0`, and `rk3 = sum_wall_k` (`U_wall(s) = k * (s - r3)^2` for `r3 < s < r4`, linear beyond `r4`, and identically `0` for `s <= r3`).
+  - Defaults: `--sum-wall-margin 5.6` Å, `--sum-wall-k 50.0` kcal/(mol·Å²), `--sum-wall-width 1.0` Å. Across all Stage B1 gas windows, the measured maximum excess is `s - |RC0| = 4.238 Å` (at `b1-gas-w23-00680`), so the `5.6 Å` margin provides `1.36 Å` of slack above B1 (`r3 = 5.6 Å` at `RC0 = 0.0`, `6.0 Å` at `w21` `RC0 = -0.4`, `8.1 Å` at `w00` `RC0 = -2.5`).
+  - Pass `--no-sum-wall` to omit the second `&rst` block (e.g., for unrestrained intrinsic stability tests). Because the wall potential is identically zero for `s <= r3`, it modifies the Hamiltonian **only where active (`s > r3`)**; all own-window and cross-window contacts are tracked by `d_extract.py` so Stage E can verify zero-contact equivalence or apply exact wall reweighting if ever needed.
+  - `run_manifest.json` records `sum_wall_enabled`, `sum_wall_margin_A`, `sum_wall_k_amber`, `sum_wall_width_A`, and `sum_wall_r3_per_window`; each window's `window_meta.json` records `sum_wall_enabled`, `sum_wall_r3_A`, `sum_wall_r4_A`, and `sum_wall_k_amber`; per-part `disang_sha256` digests automatically guard against restart mismatches.
 - **Collision-free RNG seeds**: `ig = base_seed + 10000 * part + window_id` (`part=0` for equilibration, `part >= 1` for production), avoiding seed collisions across all windows and hundreds of restart parts.
 
 ---
@@ -82,7 +91,7 @@ Each production part `NN` writes isolated outputs (`prod_partNN.in`, `prod_partN
 1. **Short-path `orca` shim**: `sander`'s Fortran `qm2_extern_util_module` truncates `which orca` at ~80 characters. `run_window.sh` creates a temporary `/tmp/emle_orca_XXXXXX/orca` wrapper (cleaned up via `trap EXIT`) so deeply nested run directories never trigger truncation.
 2. **Server TCP port via `EMLE_PORT`**: `emle-server`'s `--port` CLI flag is string-typed in `argparse`, which causes `sock.bind()` to fail inside a bare `except:`. `run_window.sh` picks a free localhost port via `connect_ex` and passes it strictly through the `EMLE_PORT` environment variable (which `emle-server` casts to `int`).
 3. **Offline HPC nodes**: `run_window.sh` exports `EMLE_NO_RESOURCE_CHECK=1` so `emle` does not attempt a `git pull` on compute nodes without internet access, and `PYTHONUNBUFFERED=1` for reliable server readiness detection.
-4. **Gas phase (`len(xyz_mm) == 0`)**: `emle-engine 1.0.0+660` has an upstream bug at `emle/calculator.py:1378` (`xyz_mm.cpu().numpy()` missing `.detach()` when `dE_dxyz_mm is None` in the built-in `MACEEMLE` branch). Gas windows use `emle-server`'s official `external_backend: d_orca_capture.mace_vacuum_backend` callback (evaluated via Stage C's `MACECalculator`), which cleanly takes the `len(xyz_mm) == 0` vacuum path with zero embedding and works on both CPU and CUDA. Water windows use `backend: mace` (TorchScript `MACEEMLE`).
+4. **Gas phase (`len(xyz_mm) == 0`)**: `emle-engine 1.0.0+660` has an upstream bug at `emle/calculator.py:1378` (`xyz_mm.cpu().numpy()` missing `.detach()` when `dE_dxyz_mm is None` in the built-in `MACEEMLE` branch). Gas windows use `emle-server`'s official `external_backend: d_orca_capture.mace_vacuum_backend` callback (evaluated via Stage C's `MACECalculator`), which cleanly takes the `len(xyz_mm) == 0` vacuum path with zero embedding and works on both CPU and CUDA. Water windows use the corresponding numeric water callback or native MACEEMLE, as described above.
 
 ---
 
@@ -110,14 +119,14 @@ python3 scripts/d_extract.py runs/d1_prod \
 ```
 
 Outputs in `--outdir`:
-- `<phase>_ml_full.npz` — all post-equilibration `DUMPAVE` frames (`pmf.py` central WHAM).
-- `<phase>_ml_decorr.npz` — decorrelated (`>= ceil(2 * tau)`) `DUMPAVE` subset (`pmf.py` bootstrap).
-- `frames.extxyz` (+ `frames_pc.npz` for water) — Stage B2-compatible frames with non-numeric `frame_id` (`<run_id>_<phase>_w<WW>_s<STEP>`), non-`b1*` `source_id`, reactive-bond diagnostics (`d_break_A`, `d_form_A`, `min_reactive_bond_A`) in per-frame `info`, and exact captured geometries/charges.
-- `extraction_manifest.json` — full provenance (`run_id`, `ensemble`, `ensemble_status`, `selection`, `rc_json`, verified per-part `hamiltonian_provenance`, reactive-bond integrity gate summary `max_min_bond_A`, `warn_min_bond_A`, `integrity_gate_passed`, `integrity_gate_bypassed`, `dissociated_windows`, `missing_windows`, `empty_windows`, `incomplete_parts`, `incomplete_captures`, model commit/hashes, software versions, per-window `tau_ps`, `n_total`, `n_discarded`, `n_available`, `n_kept`, `unmatched_snapshot_steps`, per-window reactive-bond bounds/warning/dissociation counts and `first_dissociation`, `wham_check`, `reactant_edge_warning`, and per-frame `snapshot_sha256` computed strictly on the serialized disk files). In `--ensemble production`, missing/empty windows are refused unless `--allow-missing-windows` is explicitly passed.
+- `<phase>_ml_full.npz` — all post-equilibration `DUMPAVE` frames (`pmf.py` central WHAM). Always writes `rc`, `window`, `centers`, `kappas`, `temperature`, `integrity_gate_passed`, `integrity_gate_bypassed`, plus Stage E sum-wall metadata: `wall_enabled` (bool), `wall_r3_per_window` (`(n_windows,)` float64; `NaN` when disabled), `wall_k_amber` (float64; `0.0` when disabled), `wall_width_A` (float64; `0.0` when disabled), `wall_contacts_per_window` (`(n_windows,)` int64, all post-equilibration `DUMPAVE` rows with `s > r3` in own window), `wall_retained_contacts_per_window` (`(n_windows,)` int64), `wall_contact_fraction_per_window` (`(n_windows,)` float64), and — whenever 3-column `DUMPAVE` (`step rc s`) is present — the aligned per-frame float64 sum-coordinate arrays `s` and `d_sum_A` (identical arrays, 1-to-1 with `rc` and `window`).
+- `<phase>_ml_decorr.npz` — decorrelated (`>= ceil(2 * tau)`) `DUMPAVE` subset (`pmf.py` bootstrap), carrying the exact same Stage E sum-wall metadata plus aligned `s` and `d_sum_A` arrays.
+- `frames.extxyz` (+ `frames_pc.npz` for water) — Stage B2-compatible frames with non-numeric `frame_id` (`<run_id>_<phase>_w<WW>_s<STEP>`), non-`b1*` `source_id`, reactive-bond diagnostics (`d_break_A`, `d_form_A`, `d_sum_A`, `min_reactive_bond_A`) in per-frame `info`, and exact captured geometries/charges.
+- `extraction_manifest.json` — full provenance (`run_id`, `ensemble`, `ensemble_status`, `selection`, `rc_json`, verified per-part `hamiltonian_provenance`, reactive-bond integrity gate summary `max_min_bond_A`, `warn_min_bond_A`, `integrity_gate_passed`, `integrity_gate_bypassed`, `dissociated_windows`, sum-wall summary `wall_enabled`, `wall_margin_A`, `wall_k_amber`, `wall_width_A`, `wall_r3_per_window`, `wall_contacts_per_window`, `wall_retained_contacts_per_window`, `wall_contact_fraction_per_window`, `wall_contacts_total_dumpave`, `wall_contacts_total_retained`, `wall_contacts_total_geometries`, and `wall_cross_window_contacts` checking every `(frame i, window j)` pair with `s_i > r3_j` and harmonic bias `< 50 kcal/mol`, `missing_windows`, `empty_windows`, `incomplete_parts`, `incomplete_captures`, model commit/hashes, software versions, per-window `tau_ps`, `n_total`, `n_discarded`, `n_available`, `n_kept`, `unmatched_snapshot_steps`, per-window reactive-bond bounds/warning/dissociation/wall-contact counts and `first_dissociation`, `wham_check`, `reactant_edge_warning`, and per-frame `snapshot_sha256` computed strictly on the serialized disk files). In `--ensemble production`, missing/empty windows are refused unless `--allow-missing-windows` is explicitly passed.
 
 ### Reactive-Bond & Fragment-Integrity Gate
 
-Because the 1D reaction coordinate `RC = d(O3-C4) - d(C1-C6)` is a bond-length difference, a dissociated two-fragment geometry (for example `d(O3-C4) = 13.15 Å`, `d(C1-C6) = 13.58 Å`, `RC = -0.43 Å`) can satisfy a transition-state umbrella restraint while no covalent bond connects the two fragments. Note that Amber `DUMPAVE` logs record only the scalar `RC` value and therefore cannot detect fragment dissociation on their own.
+Because the 1D reaction coordinate `RC = d(O3-C4) - d(C1-C6)` is a bond-length difference, a dissociated two-fragment geometry (for example `d(O3-C4) = 13.15 Å`, `d(C1-C6) = 13.58 Å`, `RC = -0.43 Å`) can satisfy a transition-state umbrella restraint while no covalent bond connects the two fragments. Note that legacy 2-column Amber `DUMPAVE` logs record only the scalar `RC` value and therefore cannot detect fragment dissociation on their own; with the Proposal #65 sum wall enabled, Amber 24 `sander` writes 3-column `DUMPAVE` (`step rc s`), which `d_extract.py` parses alongside legacy 2-column logs and cross-checks against captured 3D geometries (`|s_capture - s_DUMPAVE| <= rc_tol`).
 
 Before writing any WHAM `.npz` or Stage B2 `frames.extxyz` files, `d_extract.py` evaluates `d_break_A = d(O3-C4)`, `d_form_A = d(C1-C6)`, `d_sum_A = d_break_A + d_form_A`, and `min_reactive_bond_A = min(d(O3-C4), d(C1-C6))` (using 1-based atom indices from `rc.json`) across all available 3D coordinate sources for every window:
 - **Every production captured snapshot** (`snapshots/partNN/step_*/`),

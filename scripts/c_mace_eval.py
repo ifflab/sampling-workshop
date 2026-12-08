@@ -78,12 +78,14 @@ def copy_main_model(name, destination):
         ["git", "-C", str(REPO), "rev-parse", "--verify", "refs/remotes/origin/main"], text=True
     ).strip()
     blob = copy_model_blob(commit, path, destination)
-    provenance = {"path": path.as_posix(), "git_commit": commit, "git_blob": blob}
+    model_sha256 = hashlib.sha256(destination.read_bytes()).hexdigest()
+    provenance = {"path": path.as_posix(), "git_commit": commit, "git_blob": blob,
+                  "mace_model_sha256": model_sha256}
     if path.name == "weights.json":
         archive = path.with_name("state_dict.npz")
         staged = destination.with_name(archive.name)
         archive_blob = copy_model_blob(commit, archive, staged)
-        provenance.update(descriptor_sha256=hashlib.sha256(destination.read_bytes()).hexdigest(),
+        provenance.update(descriptor_sha256=model_sha256,
                           state_dict_path=archive.as_posix(), state_dict_git_blob=archive_blob,
                           state_dict_sha256=hashlib.sha256(staged.read_bytes()).hexdigest())
     return provenance
@@ -179,6 +181,8 @@ def main():
     with tempfile.TemporaryDirectory() as scratch:
         calculator, provenance = load_main_calculator(args.model, Path(scratch), args.device)
         rows = evaluate(args.test, calculator, sites)
+        for row in rows:
+            row["mace_model_sha256"] = provenance["mace_model_sha256"]
 
     metrics = {
         "model": provenance,
