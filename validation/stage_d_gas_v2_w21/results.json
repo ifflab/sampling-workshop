@@ -1,0 +1,208 @@
+{
+  "model_descriptor_sha256": "91a7d5417a78946fc3f10494a58a7ed1c18f2d08741b6cc12d19a03e960c0aa8",
+  "model_archive_sha256": "7e4bc4b9450b4f65dc45d56e42663119cd744021b79160fd3e3d41ef1465fa14",
+  "release_commit": "d96898b69151d65a2db3edf0263ed3f61fc90637",
+  "n_required_per_replica": 201,
+  "steps": 1000,
+  "dt_ps": 0.001,
+  "save_stride_steps": 5,
+  "ensemble": "diagnostic",
+  "no_sum_wall": true,
+  "trials": [
+    {
+      "run_id": "d_gas_v2_w21_gate_r01",
+      "frame_id": "b1-gas-w21-00006",
+      "effective_eq_ig": 71011,
+      "exit_code": 0,
+      "elapsed_s": 142.978,
+      "timed_out": false,
+      "status": "completed",
+      "n_saved": 201,
+      "connected_5A_pass": 201,
+      "first_graph_failure_step": null,
+      "at_least_one_bond_le3A_pass": 201,
+      "first_bond_failure_step": null,
+      "passed_primary": true,
+      "ranges_A": {
+        "d_O3_C4_A": [
+          1.7746525537458124,
+          2.25792557848774
+        ],
+        "d_C1_C6_A": [
+          2.1595767988192165,
+          2.6418238434285226
+        ],
+        "rc_A": [
+          -0.5673611654737987,
+          -0.15008704742909895
+        ],
+        "min_reactive_A": [
+          1.7746525537458124,
+          2.25792557848774
+        ],
+        "H9_C2_A": [
+          1.0322806588168079,
+          1.1901347571311223
+        ],
+        "H9_C6_A": [
+          2.907998090801724,
+          3.7511347309078245
+        ]
+      },
+      "H9_nearest_heavy_initial": "C2",
+      "H9_nearest_heavy_final": "C2",
+      "H9_nearest_heavy_counts": {
+        "C1": 0,
+        "C2": 201,
+        "O3": 0,
+        "C4": 0,
+        "C5": 0,
+        "C6": 0
+      },
+      "H9_nearest_heavy_changes": [],
+      "temperatures": {
+        "mean_K": 367.74,
+        "final_K": 235.5,
+        "logged_range_K": [
+          199.32,
+          584.78
+        ]
+      },
+      "trace_file": "d_gas_v2_w21_gate_r01_trace.csv",
+      "trace_sha256": "91eaf993e62a9a497ba7f4b2c821c487e81d34fdd6142fc9f8a006dc672cf609",
+      "max_coordinate_crosscheck_A": 2.381616903690542e-07,
+      "native_files_sha256": {
+        "min.in": "8f252f1443df1633cc4f4e533b3a3c62d8ab9eb452b52a0aea3a41f83d933df3",
+        "eq.in": "39a6fccf7ab2d8c8b2007a2d8343774fcf8f77b2f765ae320723aafa0ccf2728",
+        "min.rst7": "37b9be94ff1736df3ade640c8148321d1636c879ec4bfe2080126c3f92d29bbc",
+        "eq.rst7": "77d6c4d98922814cbec3aa9669eb150f50ef1e98750159671b8c179ddb70257e",
+        "disang.rst": "d55577e6ad16130165f0e13b1183543ee04df150b03e8197d3d1ac1e45490baa",
+        "eq.nc": "438444fc0a786074568a957a078f8465a190174c7f79587b3a5944254829948a",
+        "eq.out": "1e02dfa35bfa0c034f67add9ab582c651a79e1927479401bb6aa341385bc7c3d",
+        "rc_eq.dat": "50dfdbaf4ab5b5f97bd9b0d70c7c626032b30a0640265e88f09960eb62770265"
+      }
+    },
+    {
+      "run_id": "d_gas_v2_w21_gate_r02",
+      "frame_id": "b1-gas-w21-00972",
+      "effective_eq_ig": 71029,
+      "exit_code": 0,
+      "elapsed_s": 142.472,
+      "timed_out": false,
+      "status": "completed",
+      "n_saved": 201,
+      "connected_5A_pass": 201,
+      "first_graph_failure_step": null,
+      "at_least_one_bond_le3A_pass": 201,
+      "first_bond_failure_step": null,
+      "passed_primary": true,
+      "ranges_A": {
+        "d_O3_C4_A": [
+          1.7382203586975968,
+          2.174590384615054
+        ],
+        "d_C1_C6_A": [
+          2.2112576802225945,
+          2.6026049531416637
+        ],
+        "rc_A": [
+          -0.6461924288442169,
+          -0.20908930215492605
+        ],
+        "min_reactive_A": [
+          1.7382203586975968,
+          2.174590384615054
+        ],
+        "H9_C2_A": [
+          1.0195091625550934,
+          1.2147883191774613
+        ],
+        "H9_C6_A": [
+          2.859420239445725,
+          3.572834087512119
+        ]
+      },
+      "H9_nearest_heavy_initial": "C2",
+      "H9_nearest_heavy_final": "C2",
+      "H9_nearest_heavy_counts": {
+        "C1": 0,
+        "C2": 201,
+        "O3": 0,
+        "C4": 0,
+        "C5": 0,
+        "C6": 0
+      },
+      "H9_nearest_heavy_changes": [],
+      "temperatures": {
+        "mean_K": 300.62,
+        "final_K": 408.76,
+        "logged_range_K": [
+          138.13,
+          443.33
+        ]
+      },
+      "trace_file": "d_gas_v2_w21_gate_r02_trace.csv",
+      "trace_sha256": "3c4ba625499cf1e8eea6845af37b03754024481809c459d94497c071bfa6ae50",
+      "max_coordinate_crosscheck_A": 2.3838816609611513e-07,
+      "native_files_sha256": {
+        "min.in": "8f252f1443df1633cc4f4e533b3a3c62d8ab9eb452b52a0aea3a41f83d933df3",
+        "eq.in": "ab234811570ee9faa2ea60ccbee1f7fd2538edaf2daab89d76a72a5587ca54fd",
+        "min.rst7": "5103fd756137cd0a10f3f1a863077b458248c838a59212f0f7f3576ab7d3f9b8",
+        "eq.rst7": "a1e5ad2452119566f6f46abd92dbfca3c66f8f5f8c0c744b3edca3907fc90f06",
+        "disang.rst": "d55577e6ad16130165f0e13b1183543ee04df150b03e8197d3d1ac1e45490baa",
+        "eq.nc": "4992b5652d302a697cf004a09696496f4fedab6dade75b4c3dd0a273e841c26a",
+        "eq.out": "8e3e404c9c43b52c26d3a4933391a65fe8bd558a21586826809f1c6f2af04ae2",
+        "rc_eq.dat": "f03e4c88ae94363cda6a8bd57fa27f777032db5d71101b63bd7fda5b1946d857"
+      }
+    }
+  ],
+  "start_utc": "2026-12-08T15:26:15.879131+00:00",
+  "end_utc": "2026-12-08T15:28:39.125470+00:00",
+  "max_wall_s_each": 900,
+  "cpus_each": 2,
+  "gpu": false,
+  "source_files_sha256": {
+    "models/stage-c-gas-v2/weights.json": "91a7d5417a78946fc3f10494a58a7ed1c18f2d08741b6cc12d19a03e960c0aa8",
+    "models/stage-c-gas-v2/state_dict.npz": "7e4bc4b9450b4f65dc45d56e42663119cd744021b79160fd3e3d41ef1465fa14",
+    "system/gas.prmtop": "fde46b1e366de4e330078148863675678962a0f6b4b80f876d9ac187a8166d21",
+    "system/gas.rst7": "d0486057f5c147c0f9b96a1f69f7e3ae9df58397ddb758eb64cd409d2cb151a4",
+    "system/rc.json": "12b449d19f061fbd750068450d615bd46fc5002b5bd8f166e8af7528ae97de41",
+    "scripts/b2_io.py": "eb87a62e2bc4ac079d3735924d563bd61de81a704cbf95e3fcef0d23e9690a67",
+    "scripts/make_stage_e_input.py": "a63e027c6bb94a679a3e5988bdd4c809149d2dc331c6ff71670a4a17b50391c5",
+    "scripts/pmf.py": "d322683d7cfd679c37fece9d893a2a0602795eea47a381d3a666a05cc2730191",
+    "scripts/d_prepare.py": "24b02121a7f48316ad0dc4f47190449895be68b9d78a91d3acddf135bdc61c45",
+    "scripts/d_orca_capture.py": "a311399fae783e81ad8adf74b755d5933d2cff433ce0d26811a0ac52f335ed2f",
+    "scripts/c_mace_weights.py": "47e48065b9d3213cd3ff9ac88918de9aaa4522a229b98f39ae7e8599737de41b"
+  },
+  "inputs": [
+    {
+      "run_id": "d_gas_v2_w21_gate_r01",
+      "base_seed": 70990,
+      "ig": 71011,
+      "frame_id": "b1-gas-w21-00006",
+      "restart_sha256": "1a4d83e65b192896144fa2358e0a11c447d7814b63201c52d475da4f8650e475",
+      "original_geometry_sha256": "38d4e2b147ccb36e6ed502ce244662f1ba445b79697715ae2648747e59788e77",
+      "min_mdin_sha256": "8f252f1443df1633cc4f4e533b3a3c62d8ab9eb452b52a0aea3a41f83d933df3",
+      "eq_mdin_sha256": "39a6fccf7ab2d8c8b2007a2d8343774fcf8f77b2f765ae320723aafa0ccf2728",
+      "runner_sha256": "770b7566a4373fbbdcb59470651a489f2c0e09af5fd21664f2ef3bb009a624ac",
+      "native_runner_sha256": "be1ea174777e767c08241fe5ad3bcb564f69499d644b05221a527b1c42f20976",
+      "native_eq_sha256": "54cdd37613489a056ce2117a4d8ad5c6aed5a9142086f186da56083c88c58b45",
+      "disang_sha256": "d55577e6ad16130165f0e13b1183543ee04df150b03e8197d3d1ac1e45490baa"
+    },
+    {
+      "run_id": "d_gas_v2_w21_gate_r02",
+      "base_seed": 71008,
+      "ig": 71029,
+      "frame_id": "b1-gas-w21-00972",
+      "restart_sha256": "4eca16b2cf55d8fb626714b93b799d19737050288ccca6a6ad27c0e2e7836b82",
+      "original_geometry_sha256": "c2f8fe1891d726f3840b50fc542a7cbee52e442ee72b13455d8b29bd6f99252a",
+      "min_mdin_sha256": "8f252f1443df1633cc4f4e533b3a3c62d8ab9eb452b52a0aea3a41f83d933df3",
+      "eq_mdin_sha256": "ab234811570ee9faa2ea60ccbee1f7fd2538edaf2daab89d76a72a5587ca54fd",
+      "runner_sha256": "770b7566a4373fbbdcb59470651a489f2c0e09af5fd21664f2ef3bb009a624ac",
+      "native_runner_sha256": "be1ea174777e767c08241fe5ad3bcb564f69499d644b05221a527b1c42f20976",
+      "native_eq_sha256": "43667bc6d846818395d430264db9ab455dde4a98df2c39084257696e8b625bb1",
+      "disang_sha256": "d55577e6ad16130165f0e13b1183543ee04df150b03e8197d3d1ac1e45490baa"
+    }
+  ],
+  "analysis_sha256": "a4b84f27427bdf70b23b8a24a9667a820e82eaf517f63e04d940189a14909cb7"
+}

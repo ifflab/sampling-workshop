@@ -1,6 +1,6 @@
 # Stage C gas vacuum MACE, version 2
 
-This candidate predicts total vacuum energies in eV and Cartesian forces in eV/Å for the 14-atom allyl vinyl ether solute. It adds restricted-singlet ORCA references along the stretched geometries that preceded gas-phase fragmentation with v1. The training and conversion checks are complete. The two fresh chair-region trajectories and water-field validation are required before any corresponding production claim. [Approved fit and gates](https://github.com/ifflab/sampling-workshop/issues/67) · [v1 dynamics limitation](../stage-c-gas-v1/README.md#known-gas-dynamics-limitation)
+This candidate predicts total vacuum energies in eV and Cartesian forces in eV/Å for the 14-atom allyl vinyl ether solute. It adds restricted-singlet ORCA references along the stretched geometries that preceded gas-phase fragmentation with v1. The model passed its training, conversion and two short gas-phase chair-region stability checks. Water-field validation and long-run sampling remain open. [Approved fit and gates](https://github.com/ifflab/sampling-workshop/issues/67) · [v1 dynamics limitation](../stage-c-gas-v1/README.md#known-gas-dynamics-limitation)
 
 ## Use the numeric model
 
@@ -50,7 +50,7 @@ The export captured MACE's selected model in memory. On all 350 original validat
 
 On the 350 original test frames, v2 energy and force-component RMSE were 0.04912 eV and 0.06581 eV/Å (0.700× and 1.037× v1). On the 12 independent near-TS configurations they were 0.02620 eV and 0.08108 eV/Å (0.379× and 1.056× v1). All four passed the 1.20× bounds.
 
-For the two held-out RKS early-stretch families, pooled relative-energy RMSE fell from 0.8997 to 0.02145 eV and projected-force RMSE from 2.1933 to 0.06099 eV/Å. Both families had the correct sign for the resolvable energy rise. On fixed Stage A geometries, v2 gave 22.734 kcal/mol for chair TS minus folded reactant, against 24.002 from r2SCAN-3c and 24.299 from v1. It still reversed the extended/folded reactant ordering (+4.155 kcal/mol for v2 versus −0.686 for ORCA). These stationary-point differences are electronic energies. The two short dynamical integrity gates remain pending. [Held-out metrics and scoring details](../../validation/stage_c_gas_v2/scoring.md)
+For the two held-out RKS early-stretch families, pooled relative-energy RMSE fell from 0.8997 to 0.02145 eV and projected-force RMSE from 2.1933 to 0.06099 eV/Å. Both families had the correct sign for the resolvable energy rise. On fixed Stage A geometries, v2 gave 22.734 kcal/mol for chair TS minus folded reactant, against 24.002 from r2SCAN-3c and 24.299 from v1. It still reversed the extended/folded reactant ordering (+4.155 kcal/mol for v2 versus −0.686 for ORCA). These stationary-point differences are electronic energies. The extended reactant at RC −3.65 Å lies outside the −2.686 to +2.094 Å range of the 1,636 unique training geometries. [Held-out metrics and scoring details](../../validation/stage_c_gas_v2/scoring.md)
 
 ## Reproduce the fit
 
@@ -81,4 +81,4 @@ The two fresh w21 starts are 96.6 ps apart on the same B1 trajectory. Both start
 | b1-gas-w21-00006 | 56.7 | 1.76352, 2.17657 | 70,990 | 71,011 |
 | b1-gas-w21-00972 | 153.3 | 1.80253, 2.16226 | 71,008 | 71,029 |
 
-Use one new model-specific run ID per start, the ordinary difference umbrella at −0.4 Å, no sum wall, and 1 ps of 300 K gas equilibration. Record both distances and graph connectivity every 5 fs or more frequently. Each run separately must maintain a connected 5 Å graph and at least one reactive distance ≤3.0 Å at every saved geometry. The original trajectory, coordinate-only Amber restart hashes and effective thermostat seeds are in [provenance.json](provenance.json). These are fresh dynamical trials sharing one B1 parent trajectory.
+Both model-specific runs used the ordinary difference umbrella at −0.4 Å with the sum wall disabled and a 300 K thermostat. Each completed 1 ps. All 201 saved geometries per start retained a connected 5 Å graph and at least one reactive distance ≤3.0 Å. The maximum shorter distances were 2.258 and 2.175 Å. H9 stayed nearest C2 throughout both runs. The mean temperatures were 367.74 and 300.62 K. [Native run checks, traces and replay](../../validation/stage_d_gas_v2_w21/README.md) The original trajectory, coordinate-only Amber restart hashes and effective thermostat seeds are in [provenance.json](provenance.json). These are fresh dynamical trials sharing one B1 parent trajectory.
