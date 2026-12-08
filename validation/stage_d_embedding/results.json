@@ -1,0 +1,920 @@
+{
+  "stage": "Stage D Embedding-Field Validation",
+  "proposal": "#48",
+  "embedding_field_convention": "sander_atomwise_12A",
+  "embedding_field_conventions_tested": {
+    "sander_atomwise_12A": "Exact Amber sander EXTERN qmcut=12.0 A, qm_ewald=0 atom-wise point-charge list (min_j |r_mm - r_qm_j| <= 12.0 A in QM bounding-box-midpoint centered frame; splits boundary waters)",
+    "whole_water_12A": "Stage B1 intact-molecule Wigner-Seitz shell (scripts/b1/select_frames.py: all 3 sites of every OPC3 water with min_{a in wat, j in qm} |r_a - r_qm_j| <= 12.0 A; net_q == 0.0 e)"
+  },
+  "provenance_contract": {
+    "stage_b1_sidecar_convention": "whole_water_12A",
+    "stage_d_runtime_convention": "sander_atomwise_12A",
+    "stage_b2_c_e_for_stage_d_reweighting_convention": "sander_atomwise_12A",
+    "snapshot_sha256_scope": "make_stage_e_input.snapshot_digest(numbers, pos, q, site_pos) hashes the exact ordered solute atomic numbers/coordinates and exact ordered MM point-charge set as passed to sander/ORCA/EMLE (sander_atomwise_12A in Stage D). Hashing the as-used point-charge set guarantees Stage E rejects any convention mismatch between Stage B2 and Stage D via both n_pc and snapshot_sha256.",
+    "sampling_scope_note": "All 3 geometries (reactant, ts, product) come from the same 18 A OPC3 boxed snapshot family (N = 1 configuration per state; 3 configurations total). Reported dE(TS - R), dE(P - R), and ddE_int(sander_atomwise_12A - whole_water_12A) are first single-snapshot estimates along the Claisen RC, not thermal ensemble averages or statistical error bars."
+  },
+  "constants": {
+    "hartree_to_eV": 27.211386245988,
+    "bohr_to_ang": 0.529177210903,
+    "eV_to_kcal_mol": 23.06054783061903,
+    "hartree_to_kcal_mol": 627.5094740631,
+    "cutoff_A": 12.0
+  },
+  "software": {
+    "orca_version_line": "Program Version 6.1.0  -  RELEASE   -",
+    "orca_vac_keyword_echo": [
+      "|  1> ! r2SCAN-3c TightSCF EnGrad"
+    ],
+    "orca_emb_keyword_echo": [
+      "|  1> ! r2SCAN-3c TightSCF EnGrad"
+    ],
+    "b2_make_inputs_keywords": "r2SCAN-3c TightSCF EnGrad",
+    "emle_runtime": {
+      "python": "3.12.13",
+      "packages": {
+        "emle-engine": "1.0.0+660.g2d51459",
+        "torchani": "2.2.4",
+        "torch": "2.6.0",
+        "ase": "3.28.0",
+        "numpy": "2.4.6",
+        "scipy": "1.17.1"
+      },
+      "device": "cpu",
+      "dtype": "float64"
+    }
+  },
+  "b2_pipeline": {
+    "b2_make_inputs_stdout": "6 frames, 0 pending; keywords: r2SCAN-3c TightSCF EnGrad",
+    "b2_parse_water_stdout": "water: 6 frames written, 0 failed",
+    "water_failures": 0,
+    "geom_wall_seconds": 0.015,
+    "orca_wall_seconds": null,
+    "orca_unique_jobs_run": 9
+  },
+  "geometries": {
+    "reactant": {
+      "rc_A": -2.1458987757472556,
+      "d_O3_C4_A": 1.4273805447332284,
+      "d_C1_C6_A": 3.5732793204804842,
+      "d_C1_C2_A": 1.334513407885126,
+      "d_C2_O3_A": 1.378197632987451,
+      "d_C4_C5_A": 1.481047148347439,
+      "d_C5_C6_A": 1.3376124238119436,
+      "min_CH_A": 1.0574444176482967,
+      "max_CH_A": 1.139993295912556,
+      "n_atoms": 6143,
+      "n_waters": 2043,
+      "min_water_OH_A": 0.9788818841518881,
+      "max_water_OH_A": 0.9788821228331684,
+      "box_params_A_deg": [
+        43.1483818,
+        43.1483818,
+        43.1483818,
+        109.471219,
+        109.471219,
+        109.471219
+      ],
+      "finite": true
+    },
+    "ts": {
+      "rc_A": -0.09140854636848283,
+      "d_O3_C4_A": 2.132360699656118,
+      "d_C1_C6_A": 2.223769246024601,
+      "d_C1_C2_A": 1.4150272284917373,
+      "d_C2_O3_A": 1.211474136486203,
+      "d_C4_C5_A": 1.3677485890606855,
+      "d_C5_C6_A": 1.423015668060144,
+      "min_CH_A": 1.0211207917665472,
+      "max_CH_A": 1.142869711457076,
+      "n_atoms": 6143,
+      "n_waters": 2043,
+      "min_water_OH_A": 0.9788818688328751,
+      "max_water_OH_A": 0.978882119125143,
+      "box_params_A_deg": [
+        43.1483818,
+        43.1483818,
+        43.1483818,
+        109.471219,
+        109.471219,
+        109.471219
+      ],
+      "finite": true
+    },
+    "product": {
+      "rc_A": 1.385449091663654,
+      "d_O3_C4_A": 2.928191071230389,
+      "d_C1_C6_A": 1.5427419795667352,
+      "d_C1_C2_A": 1.5558961356478602,
+      "d_C2_O3_A": 1.2182722944160915,
+      "d_C4_C5_A": 1.3557253757559695,
+      "d_C5_C6_A": 1.4686291842550454,
+      "min_CH_A": 1.029329908799963,
+      "max_CH_A": 1.1538019492517682,
+      "n_atoms": 6143,
+      "n_waters": 2043,
+      "min_water_OH_A": 0.9788818828679329,
+      "max_water_OH_A": 0.9788821175728822,
+      "box_params_A_deg": [
+        43.1483818,
+        43.1483818,
+        43.1483818,
+        109.471219,
+        109.471219,
+        109.471219
+      ],
+      "finite": true
+    }
+  },
+  "reconstruction": {
+    "reactant": {
+      "sander_extern_calls": 1,
+      "qm_bbox_midpoint_A": [
+        21.186754200000003,
+        12.928539050000001,
+        7.3936972
+      ],
+      "qm_bbox_centering_max_err_A": 9.769962616701378e-15,
+      "sander_atomwise_12A": {
+        "n_sites": 1125,
+        "n_intact_waters": 345,
+        "n_split_1atom_waters": 32,
+        "n_split_2atom_waters": 29,
+        "n_total_split_waters": 61,
+        "n_touched_waters": 406,
+        "net_q_e": 1.3427550007408529,
+        "max_included_min_dist_A": 11.981190920366734,
+        "snapshot_sha256": "8841a0ff108383f6abfb28071dabbd4de324989b0e49ae922afef0d305a18585"
+      },
+      "b1_whole_water_12A": {
+        "n_sites": 1218,
+        "n_intact_waters": 406,
+        "net_q_e": 0.0,
+        "n_boundary_atoms_beyond_cutoff": 93,
+        "min_excluded_dist_A": 12.009265645057827,
+        "snapshot_sha256": "5cfc4b1e24fdc5be19e7c755c2fc4612694a65629ec7883ed414fde3d2381156"
+      },
+      "reconstructed_atomwise_12A": {
+        "n_sites": 1125,
+        "net_q_e": 1.3427550007408529,
+        "snapshot_sha256": "8841a0ff108383f6abfb28071dabbd4de324989b0e49ae922afef0d305a18585"
+      },
+      "verification": {
+        "exact_count_match": true,
+        "sander_atoms_missing_in_b1_whole_water": 0,
+        "exact_order_match": true,
+        "max_abs_dpos_A": 1.4210854715202004e-14,
+        "max_abs_dq_e": 0.0,
+        "snapshot_digest_match": true
+      }
+    },
+    "ts": {
+      "sander_extern_calls": 1,
+      "qm_bbox_midpoint_A": [
+        20.947380850000002,
+        12.76464875,
+        6.67110785
+      ],
+      "qm_bbox_centering_max_err_A": 7.327471962526033e-15,
+      "sander_atomwise_12A": {
+        "n_sites": 1081,
+        "n_intact_waters": 327,
+        "n_split_1atom_waters": 50,
+        "n_split_2atom_waters": 25,
+        "n_total_split_waters": 75,
+        "n_touched_waters": 402,
+        "net_q_e": 9.846870005432907,
+        "max_included_min_dist_A": 11.998119211271193,
+        "snapshot_sha256": "3a737e2ca5b964790b026a79eef7eaa0393561b0cd6f9705de2f1d3e167d8dae"
+      },
+      "b1_whole_water_12A": {
+        "n_sites": 1206,
+        "n_intact_waters": 402,
+        "net_q_e": 0.0,
+        "n_boundary_atoms_beyond_cutoff": 125,
+        "min_excluded_dist_A": 12.00693620447887,
+        "snapshot_sha256": "39b787be52c15a6ab321488892d148a5a68864ad8d740896776df8080ffe5a67"
+      },
+      "reconstructed_atomwise_12A": {
+        "n_sites": 1081,
+        "net_q_e": 9.846870005432907,
+        "snapshot_sha256": "3a737e2ca5b964790b026a79eef7eaa0393561b0cd6f9705de2f1d3e167d8dae"
+      },
+      "verification": {
+        "exact_count_match": true,
+        "sander_atoms_missing_in_b1_whole_water": 0,
+        "exact_order_match": true,
+        "max_abs_dpos_A": 1.4210854715202004e-14,
+        "max_abs_dq_e": 0.0,
+        "snapshot_digest_match": true
+      }
+    },
+    "product": {
+      "sander_extern_calls": 1,
+      "qm_bbox_midpoint_A": [
+        21.2929967,
+        12.145805549999999,
+        7.30406015
+      ],
+      "qm_bbox_centering_max_err_A": 1.3655743202889425e-14,
+      "sander_atomwise_12A": {
+        "n_sites": 1102,
+        "n_intact_waters": 333,
+        "n_split_1atom_waters": 37,
+        "n_split_2atom_waters": 33,
+        "n_total_split_waters": 70,
+        "n_touched_waters": 403,
+        "net_q_e": -0.895170000493898,
+        "max_included_min_dist_A": 11.996244637833167,
+        "snapshot_sha256": "a981a2cc0ef09c1e3c2265faca069fe89c6c71adab9e9a27064db585f7fc438d"
+      },
+      "b1_whole_water_12A": {
+        "n_sites": 1209,
+        "n_intact_waters": 403,
+        "net_q_e": 0.0,
+        "n_boundary_atoms_beyond_cutoff": 107,
+        "min_excluded_dist_A": 12.009248688215559,
+        "snapshot_sha256": "651a0f59e115d472b6406a2308242bc9d2c32058d29a1ae1804abc511f1486ca"
+      },
+      "reconstructed_atomwise_12A": {
+        "n_sites": 1102,
+        "net_q_e": -0.895170000493898,
+        "snapshot_sha256": "a981a2cc0ef09c1e3c2265faca069fe89c6c71adab9e9a27064db585f7fc438d"
+      },
+      "verification": {
+        "exact_count_match": true,
+        "sander_atoms_missing_in_b1_whole_water": 0,
+        "exact_order_match": true,
+        "max_abs_dpos_A": 1.2434497875801753e-14,
+        "max_abs_dq_e": 0.0,
+        "snapshot_digest_match": true
+      }
+    }
+  },
+  "orca_frames": {
+    "reactant_atomwise_12A": {
+      "geometry": "reactant",
+      "convention": "atomwise_12A",
+      "embedding_field_convention": "sander_atomwise_12A",
+      "rc_A": -2.1458987757472556,
+      "n_mm_sites": 1125,
+      "net_q_e": 1.3427550007408529,
+      "snapshot_sha256": "8841a0ff108383f6abfb28071dabbd4de324989b0e49ae922afef0d305a18585",
+      "E_vac_Eh": -270.424943075388,
+      "E_vac_eV": -7358.6375765737,
+      "E_vac_kcal_mol": -169694.21380276832,
+      "E_emb_Eh": -270.441024442751,
+      "E_emb_eV": -7359.075172872378,
+      "E_emb_kcal_mol": -169704.30501314448,
+      "E_int_Eh": -0.016081367362971832,
+      "E_int_eV": -0.4375962986778177,
+      "E_int_kcal_mol": -10.091210376161666,
+      "max_abs_F_vac_eV_A": 1.4994948472863063,
+      "max_abs_F_emb_eV_A": 1.483329474430691,
+      "max_abs_F_int_eV_A": 0.6004041753475445,
+      "rms_F_int_eV_A": 0.14688466971698633
+    },
+    "reactant_whole_water_12A": {
+      "geometry": "reactant",
+      "convention": "whole_water_12A",
+      "embedding_field_convention": "whole_water_12A",
+      "rc_A": -2.1458987757472556,
+      "n_mm_sites": 1218,
+      "net_q_e": 0.0,
+      "snapshot_sha256": "5cfc4b1e24fdc5be19e7c755c2fc4612694a65629ec7883ed414fde3d2381156",
+      "E_vac_Eh": -270.424943075388,
+      "E_vac_eV": -7358.6375765737,
+      "E_vac_kcal_mol": -169694.21380276832,
+      "E_emb_Eh": -270.43890123298,
+      "E_emb_eV": -7359.01739739122,
+      "E_emb_kcal_mol": -169702.9726788978,
+      "E_int_Eh": -0.013958157592014686,
+      "E_int_eV": -0.3798208175194304,
+      "E_int_kcal_mol": -8.758876129471647,
+      "max_abs_F_vac_eV_A": 1.4994948472863063,
+      "max_abs_F_emb_eV_A": 1.5005001300906802,
+      "max_abs_F_int_eV_A": 0.5912370355432802,
+      "rms_F_int_eV_A": 0.1502803789615506
+    },
+    "ts_atomwise_12A": {
+      "geometry": "ts",
+      "convention": "atomwise_12A",
+      "embedding_field_convention": "sander_atomwise_12A",
+      "rc_A": -0.09140854636848372,
+      "n_mm_sites": 1081,
+      "net_q_e": 9.846870005432907,
+      "snapshot_sha256": "3a737e2ca5b964790b026a79eef7eaa0393561b0cd6f9705de2f1d3e167d8dae",
+      "E_vac_Eh": -270.37799473787,
+      "E_vac_eV": -7357.36004722789,
+      "E_vac_kcal_mol": -169664.75327618426,
+      "E_emb_Eh": -270.399350637376,
+      "E_emb_eV": -7357.94117085798,
+      "E_emb_kcal_mol": -169678.15430545143,
+      "E_int_Eh": -0.021355899506033893,
+      "E_int_eV": -0.581123630089678,
+      "E_int_kcal_mol": -13.40102926718598,
+      "max_abs_F_vac_eV_A": 3.591985404212887,
+      "max_abs_F_emb_eV_A": 3.506940803538566,
+      "max_abs_F_int_eV_A": 0.6852011545471735,
+      "rms_F_int_eV_A": 0.1708504415199332
+    },
+    "ts_whole_water_12A": {
+      "geometry": "ts",
+      "convention": "whole_water_12A",
+      "embedding_field_convention": "whole_water_12A",
+      "rc_A": -0.09140854636848372,
+      "n_mm_sites": 1206,
+      "net_q_e": 0.0,
+      "snapshot_sha256": "39b787be52c15a6ab321488892d148a5a68864ad8d740896776df8080ffe5a67",
+      "E_vac_Eh": -270.37799473787,
+      "E_vac_eV": -7357.36004722789,
+      "E_vac_kcal_mol": -169664.75327618426,
+      "E_emb_Eh": -270.389699648153,
+      "E_emb_eV": -7357.678554062577,
+      "E_emb_kcal_mol": -169672.09821827992,
+      "E_int_Eh": -0.011704910283015124,
+      "E_int_eV": -0.31850683468655916,
+      "E_int_kcal_mol": -7.344942095668466,
+      "max_abs_F_vac_eV_A": 3.591985404212887,
+      "max_abs_F_emb_eV_A": 3.52611136938359,
+      "max_abs_F_int_eV_A": 0.4178437223615745,
+      "rms_F_int_eV_A": 0.10158330377654987
+    },
+    "product_atomwise_12A": {
+      "geometry": "product",
+      "convention": "atomwise_12A",
+      "embedding_field_convention": "sander_atomwise_12A",
+      "rc_A": 1.385449091663654,
+      "n_mm_sites": 1102,
+      "net_q_e": -0.895170000493898,
+      "snapshot_sha256": "a981a2cc0ef09c1e3c2265faca069fe89c6c71adab9e9a27064db585f7fc438d",
+      "E_vac_Eh": -270.435880699215,
+      "E_vac_eV": -7358.93520448027,
+      "E_vac_kcal_mol": -169701.07726534348,
+      "E_emb_Eh": -270.442849206461,
+      "E_emb_eV": -7359.124827222499,
+      "E_emb_kcal_mol": -169705.45006966044,
+      "E_int_Eh": -0.006968507246028821,
+      "E_int_eV": -0.18962274222940323,
+      "E_int_kcal_mol": -4.372804316954296,
+      "max_abs_F_vac_eV_A": 3.2257574565643545,
+      "max_abs_F_emb_eV_A": 3.2581620013242096,
+      "max_abs_F_int_eV_A": 0.3177638719202823,
+      "rms_F_int_eV_A": 0.07878919044391804
+    },
+    "product_whole_water_12A": {
+      "geometry": "product",
+      "convention": "whole_water_12A",
+      "embedding_field_convention": "whole_water_12A",
+      "rc_A": 1.385449091663654,
+      "n_mm_sites": 1209,
+      "net_q_e": 0.0,
+      "snapshot_sha256": "651a0f59e115d472b6406a2308242bc9d2c32058d29a1ae1804abc511f1486ca",
+      "E_vac_Eh": -270.435880699215,
+      "E_vac_eV": -7358.93520448027,
+      "E_vac_kcal_mol": -169701.07726534348,
+      "E_emb_Eh": -270.446142707042,
+      "E_emb_eV": -7359.21444793891,
+      "E_emb_kcal_mol": -169707.51677247786,
+      "E_int_Eh": -0.010262007827009256,
+      "E_int_eV": -0.2792434586399395,
+      "E_int_kcal_mol": -6.4395071343538115,
+      "max_abs_F_vac_eV_A": 3.2257574565643545,
+      "max_abs_F_emb_eV_A": 3.2528689017646193,
+      "max_abs_F_int_eV_A": 0.3578795104590566,
+      "rms_F_int_eV_A": 0.08501690963329207
+    }
+  },
+  "emle_frames": {
+    "reactant_atomwise_12A": {
+      "geometry": "reactant",
+      "convention": "atomwise_12A",
+      "embedding_field_convention": "sander_atomwise_12A",
+      "rc_A": -2.1458987757472556,
+      "n_mm_sites": 1125,
+      "snapshot_sha256": "8841a0ff108383f6abfb28071dabbd4de324989b0e49ae922afef0d305a18585",
+      "E_static_Eh": -0.009204579640159347,
+      "E_static_eV": -0.2504693718203332,
+      "E_static_kcal_mol": -5.77596092896831,
+      "E_induced_Eh": -0.003554772286626715,
+      "E_induced_eV": -0.09673028170793349,
+      "E_induced_kcal_mol": -2.2306532879952132,
+      "E_int_Eh": -0.012759351926786061,
+      "E_int_eV": -0.3471996535282667,
+      "E_int_kcal_mol": -8.00661421696295,
+      "emle_minus_orca_E_int_Eh": 0.003322015436185771,
+      "emle_minus_orca_E_int_eV": 0.09039664514955098,
+      "emle_minus_orca_E_int_kcal_mol": 2.084596159198716,
+      "max_abs_F_int_eV_A": 0.48639043215724304,
+      "rms_F_int_eV_A": 0.1161572030087034,
+      "forces_emle_vs_orca": {
+        "component_mae_eV_A": 0.05487642954431162,
+        "component_rmse_eV_A": 0.0727870643068608,
+        "component_max_abs_eV_A": 0.21284042949668525,
+        "atom_norm_mae_eV_A": 0.10749296381151051,
+        "atom_norm_rmse_eV_A": 0.12607089351326603,
+        "atom_norm_max_eV_A": 0.24969363087911095
+      }
+    },
+    "reactant_whole_water_12A": {
+      "geometry": "reactant",
+      "convention": "whole_water_12A",
+      "embedding_field_convention": "whole_water_12A",
+      "rc_A": -2.1458987757472556,
+      "n_mm_sites": 1218,
+      "snapshot_sha256": "5cfc4b1e24fdc5be19e7c755c2fc4612694a65629ec7883ed414fde3d2381156",
+      "E_static_Eh": -0.00862188391795031,
+      "E_static_eV": -0.2346134134594182,
+      "E_static_kcal_mol": -5.410313842786099,
+      "E_induced_Eh": -0.0026663703484665967,
+      "E_induced_eV": -0.07255563342697417,
+      "E_induced_kcal_mol": -1.6731726550237187,
+      "E_int_Eh": -0.011288254266416907,
+      "E_int_eV": -0.30716904688639235,
+      "E_int_kcal_mol": -7.08348649780931,
+      "emle_minus_orca_E_int_Eh": 0.002669903325597779,
+      "emle_minus_orca_E_int_eV": 0.07265177063303807,
+      "emle_minus_orca_E_int_kcal_mol": 1.6753896316623373,
+      "max_abs_F_int_eV_A": 0.44305342023959443,
+      "rms_F_int_eV_A": 0.10281936772334747,
+      "forces_emle_vs_orca": {
+        "component_mae_eV_A": 0.06161110769986514,
+        "component_rmse_eV_A": 0.0939131237839712,
+        "component_max_abs_eV_A": 0.30534778288405484,
+        "atom_norm_mae_eV_A": 0.1187169398100633,
+        "atom_norm_rmse_eV_A": 0.16266230189134326,
+        "atom_norm_max_eV_A": 0.3749354496710754
+      }
+    },
+    "ts_atomwise_12A": {
+      "geometry": "ts",
+      "convention": "atomwise_12A",
+      "embedding_field_convention": "sander_atomwise_12A",
+      "rc_A": -0.09140854636848372,
+      "n_mm_sites": 1081,
+      "snapshot_sha256": "3a737e2ca5b964790b026a79eef7eaa0393561b0cd6f9705de2f1d3e167d8dae",
+      "E_static_Eh": -0.008410920261092254,
+      "E_static_eV": -0.22887279990878756,
+      "E_static_kcal_mol": -5.2779321494246725,
+      "E_induced_Eh": -0.00623442528836462,
+      "E_induced_eV": -0.1696473545434448,
+      "E_induced_kcal_mol": -3.9121609337873737,
+      "E_int_Eh": -0.014645345549456875,
+      "E_int_eV": -0.3985201544522324,
+      "E_int_kcal_mol": -9.190093083211387,
+      "emle_minus_orca_E_int_Eh": 0.006710553956577018,
+      "emle_minus_orca_E_int_eV": 0.18260347563744567,
+      "emle_minus_orca_E_int_kcal_mol": 4.210936183974592,
+      "max_abs_F_int_eV_A": 0.47786785468843074,
+      "rms_F_int_eV_A": 0.11163640883391346,
+      "forces_emle_vs_orca": {
+        "component_mae_eV_A": 0.08025165697341137,
+        "component_rmse_eV_A": 0.10984604957531102,
+        "component_max_abs_eV_A": 0.33184486051419704,
+        "atom_norm_mae_eV_A": 0.16337178490639095,
+        "atom_norm_rmse_eV_A": 0.19025893887516837,
+        "atom_norm_max_eV_A": 0.42830628826021916
+      }
+    },
+    "ts_whole_water_12A": {
+      "geometry": "ts",
+      "convention": "whole_water_12A",
+      "embedding_field_convention": "whole_water_12A",
+      "rc_A": -0.09140854636848372,
+      "n_mm_sites": 1206,
+      "snapshot_sha256": "39b787be52c15a6ab321488892d148a5a68864ad8d740896776df8080ffe5a67",
+      "E_static_Eh": -0.006921494892552851,
+      "E_static_eV": -0.18834347092088885,
+      "E_static_kcal_mol": -4.343303619756273,
+      "E_induced_Eh": -0.0015324763286673872,
+      "E_induced_eV": -0.04170080529220192,
+      "E_induced_kcal_mol": -0.9616434150162225,
+      "E_int_Eh": -0.008453971221220238,
+      "E_int_eV": -0.23004427621309073,
+      "E_int_kcal_mol": -5.304947034772114,
+      "emle_minus_orca_E_int_Eh": 0.0032509390617948865,
+      "emle_minus_orca_E_int_eV": 0.08846255847346843,
+      "emle_minus_orca_E_int_kcal_mol": 2.0399950608963513,
+      "max_abs_F_int_eV_A": 0.3057691289136022,
+      "rms_F_int_eV_A": 0.065687772461034,
+      "forces_emle_vs_orca": {
+        "component_mae_eV_A": 0.04438823639595146,
+        "component_rmse_eV_A": 0.07273660959034337,
+        "component_max_abs_eV_A": 0.2697293990359952,
+        "atom_norm_mae_eV_A": 0.08577002798168558,
+        "atom_norm_rmse_eV_A": 0.12598350338077638,
+        "atom_norm_max_eV_A": 0.38093768534733863
+      }
+    },
+    "product_atomwise_12A": {
+      "geometry": "product",
+      "convention": "atomwise_12A",
+      "embedding_field_convention": "sander_atomwise_12A",
+      "rc_A": 1.385449091663654,
+      "n_mm_sites": 1102,
+      "snapshot_sha256": "a981a2cc0ef09c1e3c2265faca069fe89c6c71adab9e9a27064db585f7fc438d",
+      "E_static_Eh": -0.005283252528002838,
+      "E_static_eV": -0.14376462517457775,
+      "E_static_kcal_mol": -3.3152910151896045,
+      "E_induced_Eh": -0.0019063555811049083,
+      "E_induced_eV": -0.05187457803964056,
+      "E_induced_kcal_mol": -1.1962561880763964,
+      "E_int_Eh": -0.007189608109107746,
+      "E_int_eV": -0.19563920321421832,
+      "E_int_kcal_mol": -4.511547203265677,
+      "emle_minus_orca_E_int_Eh": -0.00022110086307892528,
+      "emle_minus_orca_E_int_eV": -0.006016460984815092,
+      "emle_minus_orca_E_int_kcal_mol": -0.1387428863113817,
+      "max_abs_F_int_eV_A": 0.26360943060443753,
+      "rms_F_int_eV_A": 0.0635722069923312,
+      "forces_emle_vs_orca": {
+        "component_mae_eV_A": 0.03685833199678874,
+        "component_rmse_eV_A": 0.061917968574603285,
+        "component_max_abs_eV_A": 0.2898805791281149,
+        "atom_norm_mae_eV_A": 0.08181828569673065,
+        "atom_norm_rmse_eV_A": 0.10724506747266599,
+        "atom_norm_max_eV_A": 0.2968443336188284
+      }
+    },
+    "product_whole_water_12A": {
+      "geometry": "product",
+      "convention": "whole_water_12A",
+      "embedding_field_convention": "whole_water_12A",
+      "rc_A": 1.385449091663654,
+      "n_mm_sites": 1209,
+      "snapshot_sha256": "651a0f59e115d472b6406a2308242bc9d2c32058d29a1ae1804abc511f1486ca",
+      "E_static_Eh": -0.010337540699573985,
+      "E_static_eV": -0.2812988128097287,
+      "E_static_kcal_mol": -6.4869047274955625,
+      "E_induced_Eh": -0.0016193654805408387,
+      "E_induced_eV": -0.044065179564416725,
+      "E_induced_kcal_mol": -1.016167181010121,
+      "E_int_Eh": -0.011956906180114824,
+      "E_int_eV": -0.3253639923741454,
+      "E_int_kcal_mol": -7.503071908505146,
+      "emle_minus_orca_E_int_Eh": -0.0016948983531055676,
+      "emle_minus_orca_E_int_eV": -0.04612053373420594,
+      "emle_minus_orca_E_int_kcal_mol": -1.0635647741513345,
+      "max_abs_F_int_eV_A": 0.23333965538361473,
+      "rms_F_int_eV_A": 0.05343108421129819,
+      "forces_emle_vs_orca": {
+        "component_mae_eV_A": 0.04789674527981981,
+        "component_rmse_eV_A": 0.08106601076846964,
+        "component_max_abs_eV_A": 0.2502558665132822,
+        "atom_norm_mae_eV_A": 0.09304979528488568,
+        "atom_norm_rmse_eV_A": 0.1404104494179151,
+        "atom_norm_max_eV_A": 0.3782001248253686
+      }
+    }
+  },
+  "emle_autograd_fd_check": {
+    "frame_id": "reactant_atomwise_12A",
+    "atom_index": 0,
+    "axis": "x",
+    "step_h_A": 0.0001,
+    "F_int_autograd_eV_A": 0.07341234138093387,
+    "F_int_fd_eV_A": 0.07341233996479808,
+    "abs_diff_eV_A": 1.4161357919650897e-09
+  },
+  "emle_vs_orca_summary_by_convention": {
+    "atomwise_12A": {
+      "embedding_field_convention": "sander_atomwise_12A",
+      "energy_mae_eV": 0.09300552725727058,
+      "energy_mae_kcal_mol": 2.14475840982823,
+      "force_component_mae_eV_A": 0.05732880617150391,
+      "force_component_rmse_eV_A": 0.08405939600488521,
+      "force_component_max_abs_eV_A": 0.33184486051419704
+    },
+    "whole_water_12A": {
+      "embedding_field_convention": "whole_water_12A",
+      "energy_mae_eV": 0.06907828761357081,
+      "energy_mae_kcal_mol": 1.5929831555700076,
+      "force_component_mae_eV_A": 0.05129869645854548,
+      "force_component_rmse_eV_A": 0.08303008951674319,
+      "force_component_max_abs_eV_A": 0.30534778288405484
+    }
+  },
+  "convention_differences_per_geometry": {
+    "reactant": {
+      "orca_atomwise_minus_whole_water": {
+        "dE_int_Eh": -0.0021232097709571462,
+        "dE_int_eV": -0.05777548115877062,
+        "dE_int_kcal_mol": -1.3323342466989538,
+        "forces_F_int": {
+          "component_mae_eV_A": 0.018378074890858145,
+          "component_rmse_eV_A": 0.03194150077186582,
+          "component_max_abs_eV_A": 0.11593066124326101,
+          "atom_norm_mae_eV_A": 0.036866173554105035,
+          "atom_norm_rmse_eV_A": 0.0553243022068721,
+          "atom_norm_max_eV_A": 0.14160439824285045
+        }
+      },
+      "emle_atomwise_minus_whole_water": {
+        "dE_int_Eh": -0.0014710976603691545,
+        "dE_int_eV": -0.040030606641874335,
+        "dE_int_kcal_mol": -0.9231277191537051,
+        "dE_static_kcal_mol": -0.36564708618221087,
+        "dE_induced_kcal_mol": -0.5574806329714945,
+        "forces_F_int": {
+          "component_mae_eV_A": 0.0176540728055512,
+          "component_rmse_eV_A": 0.024227328157930085,
+          "component_max_abs_eV_A": 0.05951738138133553,
+          "atom_norm_mae_eV_A": 0.034873725158443065,
+          "atom_norm_rmse_eV_A": 0.041962963301179004,
+          "atom_norm_max_eV_A": 0.07517345985560396
+        }
+      },
+      "cancellation_emle_minus_orca_of_field_shift": {
+        "ddE_Eh": 0.0006521121105879917,
+        "ddE_eV": 0.017744874516896283,
+        "ddE_kcal_mol": 0.4092065275452488
+      }
+    },
+    "ts": {
+      "orca_atomwise_minus_whole_water": {
+        "dE_int_Eh": -0.009650989223018769,
+        "dE_int_eV": -0.26261679540343136,
+        "dE_int_kcal_mol": -6.056087171525154,
+        "forces_F_int": {
+          "component_mae_eV_A": 0.0572546858901062,
+          "component_rmse_eV_A": 0.09413369265337265,
+          "component_max_abs_eV_A": 0.307608259288346,
+          "atom_norm_mae_eV_A": 0.1176835838957181,
+          "atom_norm_rmse_eV_A": 0.16304433837971458,
+          "atom_norm_max_eV_A": 0.4200846534430048
+        }
+      },
+      "emle_atomwise_minus_whole_water": {
+        "dE_int_Eh": -0.006191374328236637,
+        "dE_int_eV": -0.16847587823914162,
+        "dE_int_kcal_mol": -3.8851460484395512,
+        "dE_static_kcal_mol": -0.9346285296683996,
+        "dE_induced_kcal_mol": -2.950517518771151,
+        "forces_F_int": {
+          "component_mae_eV_A": 0.05002277972869723,
+          "component_rmse_eV_A": 0.06705804166893022,
+          "component_max_abs_eV_A": 0.2222516250054029,
+          "atom_norm_mae_eV_A": 0.10353052979401732,
+          "atom_norm_rmse_eV_A": 0.11614793522665799,
+          "atom_norm_max_eV_A": 0.2358286739710533
+        }
+      },
+      "cancellation_emle_minus_orca_of_field_shift": {
+        "ddE_Eh": 0.003459614894782132,
+        "ddE_eV": 0.09414091716428973,
+        "ddE_kcal_mol": 2.1709411230856026
+      }
+    },
+    "product": {
+      "orca_atomwise_minus_whole_water": {
+        "dE_int_Eh": 0.003293500580980435,
+        "dE_int_eV": 0.0896207164104445,
+        "dE_int_kcal_mol": 2.0667028173975472,
+        "forces_F_int": {
+          "component_mae_eV_A": 0.0322359561807825,
+          "component_rmse_eV_A": 0.05936629128676551,
+          "component_max_abs_eV_A": 0.2758679940521218,
+          "atom_norm_mae_eV_A": 0.07218693203994304,
+          "atom_norm_rmse_eV_A": 0.1028254327656114,
+          "atom_norm_max_eV_A": 0.2823824522356094
+        }
+      },
+      "emle_atomwise_minus_whole_water": {
+        "dE_int_Eh": 0.0047672980710070775,
+        "dE_int_eV": 0.1297247891599271,
+        "dE_int_kcal_mol": 2.9915247052396823,
+        "dE_static_kcal_mol": 3.1716137123059576,
+        "dE_induced_kcal_mol": -0.18008900706627554,
+        "forces_F_int": {
+          "component_mae_eV_A": 0.027075551414483742,
+          "component_rmse_eV_A": 0.03642160754525947,
+          "component_max_abs_eV_A": 0.09020349031242551,
+          "atom_norm_mae_eV_A": 0.052108542846280345,
+          "atom_norm_rmse_eV_A": 0.06308407476172338,
+          "atom_norm_max_eV_A": 0.12030339585344063
+        }
+      },
+      "cancellation_emle_minus_orca_of_field_shift": {
+        "ddE_Eh": 0.0014737974900266423,
+        "ddE_eV": 0.04010407274948261,
+        "ddE_kcal_mol": 0.9248218878421353
+      }
+    }
+  },
+  "relative_energetics": {
+    "n_configurations_per_state": 1,
+    "n_configurations_total": 3,
+    "sampling_scope": "single-snapshot family from system/water.rst7 (18 A OPC3 box); not a thermal ensemble average or error bar",
+    "dE_vac_TS_minus_R": {
+      "Eh": 0.046948337518017524,
+      "eV": 1.2775293458097845,
+      "kcal_mol": 29.460526584068084
+    },
+    "dE_vac_P_minus_R": {
+      "Eh": -0.01093762382697605,
+      "eV": -0.2976279065691667,
+      "kcal_mol": -6.863462575165773
+    },
+    "by_convention": {
+      "atomwise_12A": {
+        "embedding_field_convention": "sander_atomwise_12A",
+        "orca_dE_int_TS_minus_R": {
+          "Eh": -0.005274532143062061,
+          "eV": -0.14352733141174057,
+          "kcal_mol": -3.3098188910217896
+        },
+        "orca_dE_tot_TS_minus_R": {
+          "Eh": 0.041673805374955464,
+          "eV": 1.1340020143980438,
+          "kcal_mol": 26.150707693046293
+        },
+        "orca_dE_int_P_minus_R": {
+          "Eh": 0.009112860116943011,
+          "eV": 0.24797355644779565,
+          "kcal_mol": 5.718406059193509
+        },
+        "orca_dE_tot_P_minus_R": {
+          "Eh": -0.0018247637100330394,
+          "eV": -0.04965435012137108,
+          "kcal_mol": -1.1450565159722637
+        },
+        "emle_dE_int_TS_minus_R": {
+          "Eh": -0.0018859936226708132,
+          "eV": -0.051320500923965645,
+          "kcal_mol": -1.1834788662485227
+        },
+        "emle_dE_int_P_minus_R": {
+          "Eh": 0.005569743817678315,
+          "eV": 0.15156045031404838,
+          "kcal_mol": 3.4950670136975224
+        },
+        "emle_minus_orca_dE_int_TS_minus_R": {
+          "Eh": 0.0033885385203912474,
+          "eV": 0.09220683048777492,
+          "kcal_mol": 2.126340024773267
+        },
+        "emle_minus_orca_dE_int_P_minus_R": {
+          "Eh": -0.003543116299264696,
+          "eV": -0.09641310613374725,
+          "kcal_mol": -2.2233390454959867
+        }
+      },
+      "whole_water_12A": {
+        "embedding_field_convention": "whole_water_12A",
+        "orca_dE_int_TS_minus_R": {
+          "Eh": 0.002253247308999562,
+          "eV": 0.06131398283292015,
+          "kcal_mol": 1.4139340338044104
+        },
+        "orca_dE_tot_TS_minus_R": {
+          "Eh": 0.049201584827017086,
+          "eV": 1.3388433286427046,
+          "kcal_mol": 30.874460617872494
+        },
+        "orca_dE_int_P_minus_R": {
+          "Eh": 0.00369614976500543,
+          "eV": 0.10057735887858053,
+          "kcal_mol": 2.319368995097008
+        },
+        "orca_dE_tot_P_minus_R": {
+          "Eh": -0.007241474061970621,
+          "eV": -0.1970505476905862,
+          "kcal_mol": -4.544093580068765
+        },
+        "emle_dE_int_TS_minus_R": {
+          "Eh": 0.0028342830451966693,
+          "eV": 0.07712477067330163,
+          "kcal_mol": 1.7785394630373235
+        },
+        "emle_dE_int_P_minus_R": {
+          "Eh": -0.000668651913697917,
+          "eV": -0.01819494548775305,
+          "kcal_mol": -0.4195854106958652
+        },
+        "emle_minus_orca_dE_int_TS_minus_R": {
+          "Eh": 0.0005810357361971073,
+          "eV": 0.015810787840381476,
+          "kcal_mol": 0.36460542923291295
+        },
+        "emle_minus_orca_dE_int_P_minus_R": {
+          "Eh": -0.004364801678703347,
+          "eV": -0.11877230436633358,
+          "kcal_mol": -2.738954405792873
+        }
+      }
+    },
+    "sensitivity_atomwise_minus_whole_water": {
+      "orca_ddE_int_barrier_TS_minus_R": {
+        "Eh": -0.007527779452061623,
+        "eV": -0.2048413142446607,
+        "kcal_mol": -4.7237529248262
+      },
+      "orca_ddE_int_reaction_P_minus_R": {
+        "Eh": 0.0054167103519375814,
+        "eV": 0.14739619756921513,
+        "kcal_mol": 3.3990370640965013
+      },
+      "emle_ddE_int_barrier_TS_minus_R": {
+        "Eh": -0.0047202766678674825,
+        "eV": -0.12844527159726726,
+        "kcal_mol": -2.962018329285846
+      },
+      "emle_ddE_int_reaction_P_minus_R": {
+        "Eh": 0.006238395731376232,
+        "eV": 0.16975539580180143,
+        "kcal_mol": 3.9146524243933873
+      }
+    },
+    "stage_e_reweighting_mismatch_check": {
+      "per_geometry": {
+        "reactant": {
+          "matched_orca_atomwise_minus_emle_atomwise": {
+            "Eh": -0.003322015436185771,
+            "eV": -0.09039664514918531,
+            "kcal_mol": -2.0845961591904327
+          },
+          "mismatched_orca_whole_minus_emle_atomwise": {
+            "Eh": -0.0011988056652286246,
+            "eV": -0.03262116399041469,
+            "kcal_mol": -0.752261912491479
+          },
+          "mismatch_bias_whole_minus_atomwise": {
+            "Eh": 0.0021232097709571462,
+            "eV": 0.05777548115877062,
+            "kcal_mol": 1.3323342466989538
+          }
+        },
+        "ts": {
+          "matched_orca_atomwise_minus_emle_atomwise": {
+            "Eh": -0.006710553956577018,
+            "eV": -0.18260347563696022,
+            "kcal_mol": -4.2109361839637
+          },
+          "mismatched_orca_whole_minus_emle_atomwise": {
+            "Eh": 0.0029404352664417505,
+            "eV": 0.08001331976647111,
+            "kcal_mol": 1.8451509875614542
+          },
+          "mismatch_bias_whole_minus_atomwise": {
+            "Eh": 0.009650989223018769,
+            "eV": 0.26261679540343136,
+            "kcal_mol": 6.056087171525154
+          }
+        },
+        "product": {
+          "matched_orca_atomwise_minus_emle_atomwise": {
+            "Eh": 0.00022110086307892528,
+            "eV": 0.006016460984561944,
+            "kcal_mol": 0.1387428863055539
+          },
+          "mismatched_orca_whole_minus_emle_atomwise": {
+            "Eh": -0.00307239971790151,
+            "eV": -0.08360425542588255,
+            "kcal_mol": -1.9279599310919933
+          },
+          "mismatch_bias_whole_minus_atomwise": {
+            "Eh": -0.003293500580980435,
+            "eV": -0.0896207164104445,
+            "kcal_mol": -2.0667028173975472
+          }
+        }
+      },
+      "matched_barrier_correction_TS_minus_R": {
+        "Eh": -0.0033885385203912474,
+        "eV": -0.09220683048777492,
+        "kcal_mol": -2.126340024773267
+      },
+      "mismatched_barrier_correction_TS_minus_R": {
+        "Eh": 0.004139240931670375,
+        "eV": 0.1126344837568858,
+        "kcal_mol": 2.5974129000529333
+      },
+      "barrier_mismatch_bias_TS_minus_R": {
+        "Eh": 0.007527779452061623,
+        "eV": 0.2048413142446607,
+        "kcal_mol": 4.7237529248262
+      },
+      "reaction_mismatch_bias_P_minus_R": {
+        "Eh": -0.0054167103519375814,
+        "eV": -0.14739619756921513,
+        "kcal_mol": -3.3990370640965013
+      }
+    }
+  },
+  "exported_input_sha256": {
+    "reactant_vac.inp": "22390479d88b33fb38694257792556d3b1ba091d41b0dd5a1865e4e49c9885c9",
+    "reactant_emb_atomwise_12A.inp": "26e170dcdb0ebb2a9f49a1bdc0635ded0ab4ab687db1aac71df12f8b0de40510",
+    "reactant_emb_atomwise_12A.pc": "02c4f898320e8a19b6594149aca6ca6bbd75f5698646ae331459367ed73b4dfd",
+    "reactant_emb_whole_water_12A.inp": "3301c7e19313b311bc4bed3c62a3f836666ecb74dfa32f1edbad350d916b6ac7",
+    "reactant_emb_whole_water_12A.pc": "c32655cbbc61a720f5237b9a5360a73d97d1a68c3d1fba3afc9b89da624f5da2",
+    "ts_vac.inp": "6ba0b235a7881e2b65ccc5d9e4d938f48e0868e8d70cf38a31d4b061d0e7370d",
+    "ts_emb_atomwise_12A.inp": "6fed091de81bedf1407eb088b36d5cffa18b018abddbb8b9cd28bdf08862e76b",
+    "ts_emb_atomwise_12A.pc": "07ac065405ebd16467c6afedb7341c044794d0cf4d2618da3110a01abdc4ef49",
+    "ts_emb_whole_water_12A.inp": "90ab4bf7d6011634e120446f626b8028d03950f7fdfc558f3622752b0e369d65",
+    "ts_emb_whole_water_12A.pc": "5998fc1f817d50b522b5ed3de4f5dc96ca22e353f3b51411dfd396ba9c67fc78",
+    "product_vac.inp": "9ec87d4077981f1062dfee3f1d383de4d42a48c082a121f9ebd872cd26568650",
+    "product_emb_atomwise_12A.inp": "f15eb26a10b4fe94431e5e3853c6dd7d11372b29e6f807446e0d40f56ea2926c",
+    "product_emb_atomwise_12A.pc": "c00f057ae4f7d38e064c7cce6d6255cbb9b517a7d43df9bad1219f0d0d11e1ab",
+    "product_emb_whole_water_12A.inp": "2f26a08636eaf0ebd313371efcc15c7e919a9da0fff005c72abdc91fe3932616",
+    "product_emb_whole_water_12A.pc": "94ba453abc87066e55e402bc41d85764c980dafb5151cbc2d68d51cfd3f8fa50"
+  }
+}
