@@ -221,6 +221,30 @@ def parse_args():
     return parser.parse_args()
 
 
+def watch_until_change(fetch_fn, state_file, interval, sleep_fn=time.sleep):
+    """Poll fetch_fn until the serialized state differs from baseline.
+
+    If state_file does not exist yet, the first snapshot is saved as the
+    in-memory and on-disk baseline and polling continues until a later
+    snapshot differs.
+    """
+    baseline = state_file.read_text() if state_file.exists() else None
+    while True:
+        state = fetch_fn()
+        serialized = json.dumps(state, sort_keys=True, indent=2)
+        if baseline is None:
+            baseline = serialized
+            state_file.parent.mkdir(parents=True, exist_ok=True)
+            state_file.write_text(serialized)
+            sleep_fn(interval)
+            continue
+        if serialized != baseline:
+            state_file.parent.mkdir(parents=True, exist_ok=True)
+            state_file.write_text(serialized)
+            return state
+        sleep_fn(interval)
+
+
 def main():
     args = parse_args()
     if "/" not in args.repo:
@@ -230,25 +254,18 @@ def main():
 
     if not args.watch:
         state = fetch_state(owner, name)
+        args.state_file.parent.mkdir(parents=True, exist_ok=True)
         args.state_file.write_text(json.dumps(state, sort_keys=True, indent=2))
         print(summarize(state))
         return
 
-    baseline = args.state_file.read_text() if args.state_file.exists() else None
-    while True:
-        state = fetch_state(owner, name)
-        serialized = json.dumps(state, sort_keys=True, indent=2)
-        if baseline is None:
-            args.state_file.write_text(serialized)
-            print("Initial snapshot captured:")
-            print(summarize(state))
-            return
-        if serialized != baseline:
-            args.state_file.write_text(serialized)
-            print("Change detected!")
-            print(summarize(state))
-            return
-        time.sleep(args.interval)
+    state = watch_until_change(
+        lambda: fetch_state(owner, name),
+        args.state_file,
+        args.interval,
+    )
+    print("Change detected!")
+    print(summarize(state))
 
 
 if __name__ == "__main__":
