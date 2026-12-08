@@ -1,0 +1,129 @@
+{
+  "model": {
+    "path": "models/stage-c-gas-v2/weights.json",
+    "git_commit": "ed23d6da837e0a84da318019cfbb717eb47a2ca5",
+    "git_blob": "b97a3fa9908a133e783ce55593dc4cc30528bac9",
+    "mace_model_sha256": "91a7d5417a78946fc3f10494a58a7ed1c18f2d08741b6cc12d19a03e960c0aa8",
+    "descriptor_sha256": "91a7d5417a78946fc3f10494a58a7ed1c18f2d08741b6cc12d19a03e960c0aa8",
+    "state_dict_path": "models/stage-c-gas-v2/state_dict.npz",
+    "state_dict_git_blob": "4eb8f3b98afe32979ef18f4506a14359b3260578",
+    "state_dict_sha256": "7e4bc4b9450b4f65dc45d56e42663119cd744021b79160fd3e3d41ef1465fa14"
+  },
+  "test_sha256": "2b90f0a8505b030bef27590b99ba7574295122a8f5f86e14914494614c798389",
+  "overall": {
+    "n_frames": 1000,
+    "n_sources": 20,
+    "n_windows": 20,
+    "n_force_components": 42000,
+    "rc_min_A": -4.608695777745571,
+    "rc_max_A": -2.38816923965385,
+    "energy_mae_eV": 0.18328944485371448,
+    "energy_rmse_eV": 0.2226321820595224,
+    "force_component_mae_eV_per_A": 0.10032860852804786,
+    "force_component_rmse_eV_per_A": 0.17804756244012482
+  },
+  "by_phase": {
+    "gas": {
+      "n_frames": 1000,
+      "n_sources": 20,
+      "n_windows": 20,
+      "n_force_components": 42000,
+      "rc_min_A": -4.608695777745571,
+      "rc_max_A": -2.38816923965385,
+      "energy_mae_eV": 0.18328944485371448,
+      "energy_rmse_eV": 0.2226321820595224,
+      "force_component_mae_eV_per_A": 0.10032860852804786,
+      "force_component_rmse_eV_per_A": 0.17804756244012482
+    }
+  },
+  "execution": {
+    "platform": "WSL2 Ubuntu",
+    "environment": "pre-existing emle-gpu; no packages installed",
+    "device": "cpu",
+    "torch_threads": 2,
+    "torch_interop_threads": 2,
+    "cuda_available_but_unused": true,
+    "python": "3.12.16",
+    "packages": {
+      "numpy": "2.5.5",
+      "scipy": "1.18.1",
+      "ase": "3.30.0",
+      "torch": "2.14.1",
+      "e3nn": "0.4.4",
+      "mace-torch": "0.3.17",
+      "emle-engine": "2.2.0.dev7+g1fd14ce18"
+    },
+    "emle_used_for_this_mace_inference": false
+  },
+  "baseline_original_test": {
+    "path": "validation/stage_c_gas_v2/v2/original_heldout.csv",
+    "n_frames": 350,
+    "mean_mace_minus_orca_kcal_mol": 0.7113894909788769
+  },
+  "extension_full_1000": {
+    "n_frames": 1000,
+    "rc_mean_A": -3.5382564937724603,
+    "rc_min_A": -4.608695777745571,
+    "rc_max_A": -2.38816923965385,
+    "energy_mean_mace_minus_orca_kcal_mol": 4.2207280202690765,
+    "energy_sd_kcal_mol": 2.924409232839333,
+    "energy_se_iid_kcal_mol": 0.09247793986197972,
+    "energy_rmse_kcal_mol": 5.1340200830187,
+    "energy_mae_kcal_mol": 4.226755009896692,
+    "first_half_mean_kcal_mol": 4.076216094832635,
+    "second_half_mean_kcal_mol": 4.365239945705519,
+    "second_minus_first_kcal_mol": 0.2890238508728844,
+    "relative_to_original_test_mean_kcal_mol": 3.5093385292901997,
+    "force_component_mae_eV_per_A": 0.10032860852804786,
+    "force_component_rmse_eV_per_A": 0.17804756244012482,
+    "n_force_components": 42000
+  },
+  "extension_fps100": {
+    "n_frames": 100,
+    "rc_mean_A": -3.63503870788104,
+    "rc_min_A": -4.57873415434023,
+    "rc_max_A": -2.5181563451918296,
+    "energy_mean_mace_minus_orca_kcal_mol": 4.805170015635784,
+    "energy_sd_kcal_mol": 3.4678531883847805,
+    "energy_se_iid_kcal_mol": 0.3467853188384781,
+    "energy_rmse_kcal_mol": 5.915691384613787,
+    "energy_mae_kcal_mol": 4.812251313017481,
+    "first_half_mean_kcal_mol": 4.396312691416288,
+    "second_half_mean_kcal_mol": 5.21402733985528,
+    "second_minus_first_kcal_mol": 0.8177146484389919,
+    "relative_to_original_test_mean_kcal_mol": 4.093780524656907,
+    "force_component_mae_eV_per_A": 0.11382160268582686,
+    "force_component_rmse_eV_per_A": 0.20241121275356536,
+    "n_force_components": 4200
+  },
+  "selector": {
+    "path": "data/b1/gasext_diverse100.json",
+    "method": "farthest-point sampling on standardized [sorted 1/r of 6 heavy atoms, sin/cos of dihedrals C1-C2-O3-C4, C2-O3-C4-C5, O3-C4-C5-C6]; per-window minimum first, then global FPS",
+    "n_frames": 100,
+    "per_window": {
+      "46": 4,
+      "47": 6,
+      "48": 3,
+      "49": 5,
+      "50": 4,
+      "51": 6,
+      "52": 5,
+      "53": 4,
+      "54": 4,
+      "55": 5,
+      "56": 5,
+      "57": 3,
+      "58": 4,
+      "59": 3,
+      "60": 3,
+      "61": 4,
+      "62": 5,
+      "63": 11,
+      "64": 10,
+      "65": 6
+    }
+  },
+  "score_table_sha256": "10931bca9c345ae3c113f16966f7cddd0f4d3a2c480e017fe2108bf3647981c7",
+  "fps_frame_ids_sha256": "87f140d86fbca84396be8685f0ec02e6ae726aba93b6c60d0c0071d9c445e365",
+  "uncertainty_note": "Per-window SE is sample SD/sqrt(n) across selected configurations. It is descriptive and does not correct for temporal correlation or the serially seeded 20-window chain. FPS100 is a deterministic diversity subset, so its SE is not a sampling uncertainty."
+}
