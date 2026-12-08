@@ -10,7 +10,7 @@ The numeric callback reproduces EMLE’s native MACEEMLE water energy origin. It
 
 The preset maximum was 10⁻⁵ eV for energy and 10⁻⁵ eV/Å for every QM and MM gradient component. On each TS field the two backends agreed exactly on the static and induced energies. The atomwise and whole-water fields are distinct inputs with different total charge and embedding energy.
 
-The local CPU check used AmberTools 24 sander, the server, client and Python modules from EMLE commit `2d51459ec948a178ad8e99596b288bc8d509f952` (1.0.0+660), NNPOps, MACE 0.3.17, e3nn 0.4.4, torch 2.6.0 and float32. CUDA was hidden. The native reference used the previously published CPU remapping adapter solely for its SHA-pinned checkpoint. In the recorded run each backend used three 1 fs NVT steps under the w21 restraint, initialized from the same intact 18 Å Stage A water restart, without minimization or equilibration. The seed was 7101. Native and numeric launches took 12.86 s and 7.18 s respectively, including server startup. This exercises the interface on the Stage A start structure and does not measure w21 sampling stability.
+The local CPU check used AmberTools 24 sander, the server, client and Python modules from EMLE commit `2d51459ec948a178ad8e99596b288bc8d509f952` (1.0.0+660), NNPOps, MACE 0.3.17, e3nn 0.4.4, torch 2.6.0 and float32. CUDA was hidden. The native reference used the previously published CPU remapping adapter solely for its SHA-pinned checkpoint. In the recorded run each backend used three 1 fs NVT steps under the w21 restraint, initialized from the same intact 18 Å Stage A water restart, without minimization or equilibration. The Stage D base seed was 7101. The sum-wall restraint was disabled. Native and numeric launches took 12.86 s and 7.18 s respectively, including server startup. This exercises the interface on the Stage A start structure and does not measure w21 sampling stability.
 
 ## Reproduce the checks
 
@@ -29,7 +29,7 @@ for mode in native numeric; do
     model=models/stage-c-gas-v1/weights.json
     if [ "$mode" = native ]; then model=models/stage-c-gas-v1.model; fi
     run="$PWD/water-parity-$mode"
-    python -B scripts/d_prepare.py --phase water --windows 21 --device cpu \
+    python -B scripts/d_prepare.py --phase water --windows 21 --device cpu --no-sum-wall \
         --run-id "w71$mode" --mace-model "$PWD/$model" --outdir "$run" \
         --min-steps 0 --eq-steps 0 --prod-steps 3 --seed 7101 \
         --capture-stride 1 --dumpave-stride 1 --ntwx 1 --ntwr 1 --ntpr 1
