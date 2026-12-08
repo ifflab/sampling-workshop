@@ -186,7 +186,11 @@ def main(argv=None):
         "level": f"{bc.THEORY}/{bc.SLKO_SET} (sander)", "temperature_K": temp,
         "dt_ps": a.dt, "save_ps": a.save_ps, "seed_ps": a.seed_ps, "eq_ps": a.eq_ps,
         "prod_ps": a.prod_ps, "start_rc": [rc0] + ([rc1] if rc1 is not None else []),
-        "n_windows_grid": len(all_centers), "chains": seeding, "windows": windows,
+        "n_windows_grid": len(all_centers),
+        # full grid in RC order (ids of rc.json), so coverage pairs true grid neighbours only
+        "grid": [{"window_id": i, "center": all_centers[i]}
+                 for i in sorted(range(len(all_centers)), key=lambda i: all_centers[i])],
+        "chains": seeding, "windows": windows,
     }
     with open(os.path.join(a.out, "windows.json"), "w") as fh:
         json.dump(meta, fh, indent=1)

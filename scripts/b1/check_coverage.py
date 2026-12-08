@@ -61,9 +61,14 @@ def main(argv=None):
     hists = {i: np.histogram(s, edges)[0] / len(s) for i, (_, s) in series.items()}
 
     rows, flags = [], []
-    # neighbours are taken in RC order over the whole grid, so window ids need not follow the RC
-    grid = sorted(meta["windows"], key=lambda w: w["center"])
-    next_of = {w["window_id"]: grid[k + 1]["window_id"] for k, w in enumerate(grid[:-1])}
+    # neighbours are consecutive windows of the full rc.json grid in RC order (windows.json
+    # "grid"), so ids need not follow the RC and a window left out of a run is never bridged.
+    # Older windows.json without "grid": neighbours are ids i and i + 1.
+    if "grid" in meta:
+        grid = sorted(meta["grid"], key=lambda w: w["center"])
+        next_of = {w["window_id"]: grid[k + 1]["window_id"] for k, w in enumerate(grid[:-1])}
+    else:
+        next_of = {w["window_id"]: w["window_id"] + 1 for w in meta["windows"]}
     for i in sorted(series, key=lambda i: series[i][0]):
         c, s = series[i]
         row = {"window_id": i, "center": c, "n": int(len(s)), "mean": float(s.mean()),

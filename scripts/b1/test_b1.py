@@ -183,8 +183,9 @@ with tempfile.TemporaryDirectory() as d:
     rng9 = np.random.default_rng(9)
     for i, c in zip(ids9, cen9):
         fake_window(os.path.join(d, f"w{i:02d}"), xyz0=gas0, rcs=list(c + 0.05 * rng9.normal(size=20)))
-    json.dump({"phase": "gas", "windows": [{"window_id": i, "dir": f"w{i:02d}", "center": c}
-                                           for i, c in zip(ids9, cen9)]},
+    grid9 = [{"window_id": i, "center": c} for i, c in zip(ids9, cen9)]
+    json.dump({"phase": "gas", "grid": grid9,
+               "windows": [{"window_id": i, "dir": f"w{i:02d}", "center": c} for i, c in zip(ids9, cen9)]},
               open(os.path.join(d, "windows.json"), "w"))
     cc.main([d, "--out", os.path.join(d, "cov")])
     cov = json.load(open(os.path.join(d, "cov.json")))
@@ -193,6 +194,23 @@ with tempfile.TemporaryDirectory() as d:
           nxt == {5: 4, 4: 0, 0: 1, 1: 2, 2: 3, 3: None})
     check("no fictitious low-overlap flag between the last base and first appended id",
           not any("3 and 4" in f for f in cov["flags"]))
+
+    # subset run (e.g. --windows 0,2 or an extension id left out): never pair across a gap
+    json.dump({"phase": "gas", "grid": grid9,
+               "windows": [{"window_id": i, "dir": f"w{i:02d}", "center": c}
+                           for i, c in zip(ids9, cen9) if i in (0, 2, 5)]},
+              open(os.path.join(d, "windows.json"), "w"))
+    cc.main([d, "--out", os.path.join(d, "cov2")])
+    nxt2 = {r["window_id"]: r.get("next_window_id") for r in json.load(open(os.path.join(d, "cov2.json")))["windows"]}
+    check("subset 0,2,5 of the grid: no pair across omitted windows 1 and 4", nxt2 == {0: None, 2: None, 5: None})
+
+# 10. make_windows records the full grid in RC order for check_coverage
+with tempfile.TemporaryDirectory() as d:
+    mw.main(["--phase", "gas", "--rc-json", os.path.join(ROOT, "system", "rc.json"), "--windows", "4,5",
+             "--start", os.path.join(ROOT, "system", "gas.rst7"), "--out", d, "--slko", "/x/"])
+    g = json.load(open(os.path.join(d, "windows.json")))["grid"]
+    check("windows.json grid = all 46 rc.json windows in RC order",
+          [w["window_id"] for w in g] == list(range(46)) and [w["center"] for w in g] == rc["centers"])
 
 print("ALL PASSED" if ok else "SOME CHECKS FAILED")
 sys.exit(0 if ok else 1)
