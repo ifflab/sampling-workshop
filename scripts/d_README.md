@@ -246,3 +246,39 @@ Evaluated across 4 captured geometries each (`step_000000`, `step_000020`, `step
 - `DUMPAVE` and `d_orca_capture.py` align on local steps `0, stride, ..., nstlim - stride` (`0..49` in part 1, `50..99` in part 2 with `irest=1` restart): `max |RC(captured QM) - RC(DUMPAVE)| = 0.000415 Å` (gas) and `0.000432 Å` (water), within `DUMPAVE`'s 3-decimal rounding (`<= 0.002 Å`).
 - NetCDF (`prod_part01.nc`, `ntwx=10, nstlim=50`) writes frames at steps `10, 20, 30, 40, 50` (frame 4 = step 50 = first step of `part02`), matching the corresponding captured `inpfile.xyz` geometries to `9.1e-8 – 1.7e-6 Å` centered RMSD when joined by explicit MD step number.
 - `d_extract.py` (tagged `--run-id smoke_diag --ensemble diagnostic --selection random`) produced `frames.extxyz` and `frames_pc.npz` that passed both `b2_make_inputs.py` and `make_stage_e_input.py` (`rc=0`, `pc_check=passed`, `snapshot_check=passed (5/5)`).
+
+---
+
+## 5. OpenMM + `sire.qm.emle` Water Runner (`scripts/d_openmm.py`, Proposal #96)
+
+`scripts/d_openmm.py` implements an in-process GPU-accelerated NVT water ML/MM umbrella-sampling runner using OpenMM + `sire.qm.emle` + direct GPU Stage C MACE (`ScaleShiftMACE` loaded strictly via `scripts/c_mace_weights.py`) to eliminate Amber `sander`'s per-step fork/exec + TCP socket overhead while preserving the exact Stage D Hamiltonian and `d_extract.py` output contract.
+
+### Verified Hamiltonian & Field-Convention Parity (`system/water.prmtop` + `data/b1/water_seeds/w21.rst7`)
+- **Embedding field convention (`sire_atomwise_12A` ≡ `sander_atomwise_12A`)**: with `cutoff='12A'` and `neighbour_list_frequency=0` (default), `sire.qm.emle` selects MM point charges atom-by-atom via Wigner-Seitz minimum image (`min_{j in QM} |r_i - r_j| <= 12.0 Å`) with unmodified OPC3 charges (`-0.89517`, `+0.447585` e) — **1,088 / 1,088 exact match** against Amber `sander`'s `ptchrg.xyz` shell (`0` Sire-only, `0` WS-only, max coordinate diff `<= 4.2e-6 Å`).
+- **QM-MM LJ & exclusions**: QM charges are zeroed in `NonbondedForce`, QM-QM pairs excluded, and GAFF2 QM-MM LJ forces match a direct Amber-prmtop OpenMM reference to `max |dF_QM| = 1.5e-5 kJ/(mol·nm)` (`~1e-7` relative).
+- **Rigid water / flexible solute**: `constraint='h_bonds', perturbable_constraint='none'` yields `0` QM constraints and `6,129` rigid OPC3 water constraints (`3 × 2,043`), matching Amber `ntc=2, ntf=2, noshakemask=':AVE'`.
+- **Vacuum MACE parity**: direct GPU `ScaleShiftMACE` (`interaction_energy`, elemental offsets excluded) matches ASE `MACECalculator` to `|dE| = 0.0`, `max |dF| = 2.2e-8 eV/Å`.
+- **Restraints & wall**: exact `openmm.CustomCompoundBondForce` for the 1D RC umbrella and Proposal `#65` flat-bottom upper wall (`s = d(O3-C4) + d(C1-C6)`, C1 quadratic + linear tail), with canonical `disang.rst` + `disang_sha256` provenance guards matching `d_prepare.py`.
+- **Upstream library caveats handled automatically**:
+  1. Passes `atomic_numbers=None` to `EMLECalculator` (avoiding the upstream `SpeciesConverter` duplicate-species bug when explicit atomic numbers are supplied).
+  2. Calls `torch.serialization.add_safe_globals([slice])` on PyTorch `>= 2.6` before importing `e3nn==0.4.4`.
+- **Throughput (local RTX 3050 Ti laptop GPU, 6,143 atoms, `v2`-sized MACE + real `EMLE`, `dt = 1 fs`)**:
+  - `cuda/cuda`, `neighbour_list_frequency=0` (exact per-step shell): **`30.6 ms/step`** (`2,824 ps/day`, `2.81 min` per 5.5 ps window — **4.5× faster** than `sander + emle-server` at `138 ms/step` on the same GPU).
+  - `cuda/cuda`, `neighbour_list_frequency=10`: `28.7 ms/step` (`2.63 min` per 5.5 ps window).
+
+### Example Usage (`0.5 ps eq + 5 ps prod`, B1 water seeds, Proposal #96)
+
+```bash
+python3 scripts/d_openmm.py \
+  --outdir runs/d1_water_omm \
+  --run-id d1_water_omm \
+  --windows base \
+  --mace-model models/stage-c-gas-v2/weights.json \
+  --mace-commit <commit_sha> \
+  --init-dir data/b1/water_seeds \
+  --eq-steps 500 --prod-steps 5000 \
+  --device cuda --openmm-platform CUDA --dtype float32
+```
+
+Downstream extraction uses the exact same `scripts/d_extract.py --phase water` and `scripts/make_stage_e_input.py` commands as Section 3 above.
+
