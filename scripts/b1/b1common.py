@@ -58,8 +58,55 @@ def load_rc(path):
     if abs(k_harmonic - 2.0 * k_amber) > 1e-9 * max(1.0, k_harmonic):
         raise ValueError(f"{path}: k_harmonic ({k_harmonic}) != 2 * k_amber ({k_amber})")
     temperature = float(get("umbrella", "temperature_K"))
+    extension = _load_extension(path, rc["umbrella"].get("extension"), centers, k_amber, k_harmonic)
     return {"atoms": atoms, "centers": centers, "k_amber": k_amber, "k_harmonic": k_harmonic,
-            "temperature_K": temperature}
+            "temperature_K": temperature, "extension": extension}
+
+
+def _load_extension(path, ext, base_centers, k_amber, k_harmonic):
+    """Validate the optional umbrella.extension block (#76): extra windows with stable ids
+    following the base grid, listed per phase. None when absent. The extension must use the
+    base force constants, so one WHAM pools base and extension windows of a phase."""
+    if ext is None:
+        return None
+    where = f"{path}: umbrella.extension"
+    try:
+        ids = [int(x) for x in ext["window_ids"]]
+        centers = [float(x) for x in ext["centers"]]
+        phases = {str(ph): [int(x) for x in v] for ph, v in ext["phases"].items()}
+        ka, kh = float(ext["k_amber"]), float(ext["k_harmonic"])
+    except (KeyError, TypeError, ValueError, AttributeError) as err:
+        raise ValueError(f"{where} needs window_ids, centers, phases, k_amber, k_harmonic ({err})") from err
+    if len(ids) != len(centers) or not ids:
+        raise ValueError(f"{where}: window_ids and centers must be non-empty and of equal length")
+    nb = len(base_centers)
+    if ids != list(range(nb, nb + len(ids))):
+        overlap = sorted(set(ids) & set(range(nb)))
+        if overlap:
+            raise ValueError(f"{where}: ids {overlap} are already base-grid ids 0..{nb - 1}")
+        raise ValueError(f"{where}: window_ids must be unique and contiguous from {nb}, got {ids}")
+    if ka != k_amber or kh != k_harmonic:
+        raise ValueError(f"{where}: k_amber/k_harmonic ({ka}, {kh}) differ from the base grid ({k_amber}, {k_harmonic})")
+    allc = [round(c, 9) for c in base_centers + centers]
+    if len(set(allc)) != len(allc):
+        raise ValueError(f"{where}: a centre repeats a base or extension centre")
+    for ph, pids in phases.items():
+        if len(set(pids)) != len(pids) or not set(pids) <= set(ids):
+            raise ValueError(f"{where}: phases.{ph} must be unique ids from window_ids")
+    return {"window_ids": ids, "centers": centers, "phases": phases}
+
+
+def phase_windows(rc, phase=None):
+    """{window_id: centre} for a phase: all base-grid windows plus the extension windows listed
+    for that phase (none for phase None or a phase not listed). Ids are rc.json ids, stable
+    across phases; iterate sorted by centre for RC order."""
+    out = {i: c for i, c in enumerate(rc["centers"])}
+    ext = rc.get("extension")
+    if ext and phase is not None:
+        cmap = dict(zip(ext["window_ids"], ext["centers"]))
+        for i in ext["phases"].get(phase, []):
+            out[i] = cmap[i]
+    return out
 
 
 # ----------------------------------------------------------------------------- geometry

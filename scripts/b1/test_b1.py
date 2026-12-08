@@ -209,8 +209,73 @@ with tempfile.TemporaryDirectory() as d:
     mw.main(["--phase", "gas", "--rc-json", os.path.join(ROOT, "system", "rc.json"), "--windows", "4,5",
              "--start", os.path.join(ROOT, "system", "gas.rst7"), "--out", d, "--slko", "/x/"])
     g = json.load(open(os.path.join(d, "windows.json")))["grid"]
-    check("windows.json grid = all 46 rc.json windows in RC order",
-          [w["window_id"] for w in g] == list(range(46)) and [w["center"] for w in g] == rc["centers"])
+    gas_grid = sorted(bc.phase_windows(rc, "gas").items(), key=lambda t: t[1])
+    check("windows.json grid = base + gas extension (66 windows) in RC order",
+          [(w["window_id"], w["center"]) for w in g] == gas_grid and len(g) == 66)
+
+# 10b. umbrella.extension (#76): stable ids 46.., per-phase lists, validation
+ext = rc["extension"]
+check("extension ids 46..68, centres -2.6..-4.8, k as base",
+      ext["window_ids"] == list(range(46, 69)) and ext["centers"][0] == -2.6 and ext["centers"][-1] == -4.8)
+check("gas = base + 46..65 (to -4.5), water = base + 46..68 (to -4.8)",
+      sorted(bc.phase_windows(rc, "gas")) == list(range(66)) and min(bc.phase_windows(rc, "gas").values()) == -4.5
+      and sorted(bc.phase_windows(rc, "water")) == list(range(69)) and min(bc.phase_windows(rc, "water").values()) == -4.8)
+check("phase None = base grid only", bc.phase_windows(rc) == dict(enumerate(rc["centers"])))
+check("base centres unchanged by the extension", rc["centers"] == [round(-2.5 + 0.1 * i, 1) for i in range(46)])
+order = [i for i, _ in sorted(bc.phase_windows(rc, "gas").items(), key=lambda t: t[1])]
+check("RC neighbour of w00 is w46, not w45 (join regression)",
+      order[order.index(0) - 1] == 46 and order.index(45) == len(order) - 1)
+
+
+def _ext_mut(f):
+    def m(r):
+        f(r["umbrella"]["extension"])
+    return m
+
+
+with tempfile.TemporaryDirectory() as d:
+    src = json.load(open(os.path.join(ROOT, "system", "rc.json")))
+    for mutate, label in (
+            (_ext_mut(lambda e: e["window_ids"].__setitem__(0, 45)), "extension id repeats a base id"),
+            (_ext_mut(lambda e: e["window_ids"].__setitem__(1, 46)), "duplicate extension id"),
+            (_ext_mut(lambda e: e["window_ids"].__setitem__(-1, 70)), "non-contiguous extension ids"),
+            (_ext_mut(lambda e: e["centers"].pop()), "ids/centres length mismatch"),
+            (_ext_mut(lambda e: e["phases"]["gas"].append(99)), "phase id outside window_ids"),
+            (_ext_mut(lambda e: e.__setitem__("k_amber", 40.0)), "extension k differs from base"),
+            (_ext_mut(lambda e: e.pop("phases")), "missing phases"),
+            (_ext_mut(lambda e: e["centers"].__setitem__(0, -2.5)), "extension centre repeats a base centre")):
+        r = json.loads(json.dumps(src))
+        mutate(r)
+        p = os.path.join(d, "rc.json")
+        json.dump(r, open(p, "w"))
+        try:
+            bc.load_rc(p)
+            check(f"{label} -> error", False)
+        except (KeyError, ValueError):
+            check(f"{label} -> error", True)
+    r = json.loads(json.dumps(src))
+    r["umbrella"].pop("extension")
+    json.dump(r, open(os.path.join(d, "rc.json"), "w"))
+    r0 = bc.load_rc(os.path.join(d, "rc.json"))
+    check("rc.json without extension still reads (extension None, gas = base)",
+          r0["extension"] is None and bc.phase_windows(r0, "gas") == dict(enumerate(r0["centers"])))
+
+# 10c. make_windows: extension ids for the phase, phase stored with each id, wrong phase refused
+with tempfile.TemporaryDirectory() as d:
+    mw.main(["--phase", "gas", "--rc-json", os.path.join(ROOT, "system", "rc.json"), "--windows", "46,65",
+             "--start", os.path.join(ROOT, "system", "gas.rst7"), "--out", d, "--slko", "/x/"])
+    meta = json.load(open(os.path.join(d, "windows.json")))
+    check("gas extension windows w46 (-2.6), w65 (-4.5), phase stored per window",
+          [(w["window_id"], w["center"], w["phase"]) for w in meta["windows"]] == [(46, -2.6, "gas"), (65, -4.5, "gas")])
+    check("w46 restraint r2 = -2.6", "r2=-2.6000" in open(os.path.join(d, "w46", "rc.rst")).read())
+    check("extension chain starts at w46 (nearest the reactant start) and seeds down to w65",
+          len(meta["chains"]) == 1 and meta["chains"][0]["up"] == [46] and meta["chains"][0]["down"] == [65])
+    try:
+        mw.main(["--phase", "gas", "--rc-json", os.path.join(ROOT, "system", "rc.json"), "--windows", "66",
+                 "--start", os.path.join(ROOT, "system", "gas.rst7"), "--out", d, "--slko", "/x/"])
+        check("gas --windows 66 (water-only id) refused", False)
+    except SystemExit as e:
+        check("gas --windows 66 (water-only id) refused", "not in the gas grid" in str(e))
 
 # 11. start structures may be NetCDF restarts (sander ntxo=2, e.g. a B1 prod.rst7)
 with tempfile.TemporaryDirectory() as d:

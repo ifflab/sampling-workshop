@@ -43,3 +43,21 @@ training. **Not an umbrella grid for a PMF**: training and labelling geometries 
 - Made with `scripts/b1/stretch_windows.py` (this PR), `run_windows.sh`, `select_frames.py`
   from `main`, on a local machine (AmberTools 24.8, 10 cores, about 3 min wall).
   `gasstretch_select.json` holds each run's `windows.json` and the per-window selection summary.
+
+## Reactant-side extension of the umbrella grid (#76)
+
+`system/rc.json` gained an additive `umbrella.extension` block: ids 46–68, centres −2.6 … −4.8 Å
+(0.1 Å spacing, same k_amber 50 / k_harmonic 100 as the base grid). `umbrella.centers` (ids 0–45) is
+unchanged. A phase uses the base grid plus the ids in `extension.phases.<phase>`: gas 46–65 (to −4.5 Å),
+water 46–68 (to −4.8 Å). Neighbours come from sorting by centre: the RC-neighbour of w00 (−2.5 Å) is
+w46 (−2.6 Å), not w45. `make_windows.py --phase P` writes the base grid plus the extension of P
+(`--windows 46,...` for the extension only), stores the phase with every window id, and its
+`windows.json` "grid" covers the whole grid of P. `b1common.load_rc` validates the block (ids unique
+and contiguous from 46, no id or centre shared with the base grid, phase lists inside `window_ids`,
+same force constants).
+
+**Digest of rc.json.** The file bytes change, so any tool that recorded a whole-file hash of
+`rc.json` (e.g. `rc_json_sha256` in stage D `partNN_done.json`) sees a different digest for runs
+prepared before this change, although their centres, k and temperature are identical. For those runs
+use the previous file, `git show 7919aae:system/rc.json` (the last `main` commit before the
+extension), or a Hamiltonian-only digest if stage D adopts one.
