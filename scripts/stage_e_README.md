@@ -1,0 +1,62 @@
+# Stage E: PMF and DFT/MM reweighting (proposals #6, #14)
+
+Goal (README section 1): the free-energy barrier of the Claisen rearrangement at the DFT/MM level
+(r2SCAN-3c / ORCA 6.1.0), in the gas phase and in OPC3 water, obtained by reweighting the ML/MM
+umbrella windows (stage D) to DFT/MM. RC = d(O3-C4) - d(C1-C6) in A.
+
+## Scripts
+| script | what it does |
+|---|---|
+| `pmf.py` | weighted WHAM along RC (harmonic windows, E = 0.5 k (x - x0)^2, kcal/mol/A^2), bootstrap errors, barrier |
+| `reweight.py` | per-window exponential averaging (dF, ESS, n90), DFT/MM PMF by weighted WHAM, ML/MM vs DFT/MM barriers |
+| `make_stage_e_input.py` | B2 labels + stage C predictions -> the `.npz` that the two scripts read |
+| `test_stage_e.py`, `test_make_stage_e_input.py` | synthetic checks, no real data needed |
+
+## What is reweighted
+For a frame sampled by ML/MM, everything identical on both sides cancels (MM-MM, GAFF2 Lennard-Jones,
+same solute geometry and MM charges), so
+
+    dE = [E_vac(r2SCAN-3c) - E_vac(MACE)] + [e_int(r2SCAN-3c) - e_int(EMLE)]       (water; gas: first bracket)
+
+with `e_int = energy_emb - energy_vac` (B2) and `e_int(EMLE)` = static + induced EMLE energy (stage C).
+Frame weights are `exp(-(dE - min dE)/kT)`; one global shift only, so the window normalisations stay
+consistent. Window `i` is reweighted with `n_i = sum of its weights`.
+
+## Pipeline
+1. Stage D: ML/MM umbrella windows; frames drawn at random (decorrelated) from each window.
+2. Stage B2 labels these frames (`b2_make_inputs.py`, ORCA, `b2_parse.py`) -> `data/<name>.extxyz` + `_pc.npz`.
+3. Stage C evaluators run on the same labelled frames: `c_mace_eval.py` -> `mace_frames.csv`,
+   `c_emle.py` -> EMLE report JSON. Both carry the reference energies they were evaluated against.
+4. `make_stage_e_input.py data/water.extxyz --mace-csv mace_frames.csv --emle-json emle.json --out water.npz
+   --centers -2.0 1.6 37 --kappa K --selection random --ensemble production --run-id <stage D run>`
+5. `reweight.py water.npz` (ML/MM and DFT/MM PMFs, barriers, per-window table), `pmf.py water.npz` for the ML/MM PMF only.
+   Do the same for the gas phase (first bracket only, no `--emle-json`).
+
+## `.npz` read by `pmf.py` / `reweight.py`
+`rc` (N, A), `window` (N, int, index into `centers`), `centers` (W, A), `kappas` (W, kcal/mol/A^2),
+`dE` (N, kcal/mol; `reweight.py` only). `make_stage_e_input.py` adds `frame_id, source_id, phase, level,
+selection, ensemble, run_id, pc_check, snapshot_check, n_per_window`. Pickles are never loaded.
+
+## What the glue script refuses (so a wrong dE cannot be built silently)
+mixed phase or reference level; a frame without ML prediction; `selected = 0`; `window_id` outside the
+centres; `rc` or the reference energies in the ML table differing from the labels (not the same frame);
+EMLE and B2 using a different number of MM charges; a `snapshot_sha256` that does not match the ordered
+atoms/coordinates (and MM charges/positions) of the label; non-finite energies; duplicate IDs.
+`--ensemble production` additionally needs `--run-id`, refuses `b1*` source IDs and requires
+`snapshot_sha256` for every frame (use `make_stage_e_input.snapshot_digest`, serialisation in its
+docstring). Everything else is `--ensemble diagnostic`: marked in the output and by a banner in `reweight.py`.
+
+## Reading the output
+* `barrier` is NaN ("UNAVAILABLE") unless every bin in the TS window and from the reactant minimum up to
+  the top has samples. The line `valid bootstrap barriers: n/N` shows how many resamples were resolved;
+  with few frames per window this can be well below N (a resample leaves a TS-top bin empty).
+* `ESS`, `n90`, `LOW-OVERLAP` per window: a window whose DFT/MM estimate rests on a few frames is flagged;
+  its dF and the PMF there are unreliable. Increase labelled frames there rather than trusting the error bar.
+* Bootstrap errors assume decorrelated frames; correlated frames make them too small.
+* WHAM evaluates the bias at the bin centre: use bins narrow compared with the window width
+  (default 0.05 A bins, k = 20-100 kcal/mol/A^2 is fine; check if k is raised).
+* The estimate is unbiased only for a random subset of each window; uncertainty-selected frames bias it.
+
+## Not covered
+No real data yet. `--rc-json` (centres and force constant from `system/rc.json`) is not implemented until
+stage A puts that file on `main`. The tests are synthetic: a double well with known barrier, mock B2/stage C files.
