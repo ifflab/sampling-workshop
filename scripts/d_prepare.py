@@ -7,8 +7,9 @@ into ``<outdir>/rc.json``, generates per-window Amber ``sander`` + ``emle-server
 inputs under ``<outdir>/<phase>/w<WW>/``, and writes a restartable
 ``run_window.sh`` harness plus ``<outdir>/run_manifest.json``.
 
-Requires numpy and Python stdlib only (optionally inspects installed emle/torch
-versions if available in the active Python environment).
+Requires numpy and Python stdlib (plus scipy when reading NetCDF Amber ``.rst7``
+restarts; optionally inspects installed emle/torch versions if available in the
+active Python environment).
 """
 
 import argparse
@@ -35,6 +36,7 @@ DEFAULT_GAS_RST7 = Path("system/gas.rst7")
 DEFAULT_WATER_PRMTOP = Path("system/water.prmtop")
 DEFAULT_WATER_RST7 = Path("system/water.rst7")
 DEFAULT_MIN_SOLUTE_SPAN_A = 6.5  # Conservative span across folded/extended AVE conformers
+NETCDF_MAGIC = (b"CDF\x01", b"CDF\x02")
 
 
 def sha256_file(path: Path) -> str:
@@ -115,32 +117,98 @@ def triclinic_min_height(box_lengths_angles) -> float:
     return min(heights)
 
 
+def is_netcdf_rst7(rst7_path: Path) -> bool:
+    """Return True if rst7_path starts with Amber NetCDF classic/64-bit magic bytes."""
+    if not rst7_path or not rst7_path.is_file():
+        return False
+    with rst7_path.open("rb") as fh:
+        return fh.read(4) in NETCDF_MAGIC
+
+
+def _parse_ascii_rst7_floats(line: str):
+    """Parse floats from an Amber ASCII .rst7 line (fixed 12-char columns or whitespace-separated)."""
+    vals = []
+    for i in range(0, len(line), 12):
+        tok = line[i : i + 12].strip()
+        if tok:
+            for sub in tok.split():
+                vals.append(float(sub))
+    return vals
+
+
+def rst7_has_velocities(rst7_path: Path) -> bool:
+    """Detect whether an Amber .rst7 restart (NetCDF or ASCII) contains velocities."""
+    if not rst7_path or not rst7_path.is_file():
+        return False
+    if is_netcdf_rst7(rst7_path):
+        from scipy.io import netcdf_file
+
+        with netcdf_file(str(rst7_path), "r", mmap=False) as nc:
+            return "velocities" in nc.variables
+    lines = rst7_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    while len(lines) > 2 and not lines[-1].strip():
+        lines.pop()
+    if len(lines) < 3:
+        return False
+    natoms = int(lines[1].split()[0])
+    coord_lines = (natoms + 1) // 2
+    return len(lines) >= 2 + 2 * coord_lines
+
+
 def inspect_rst7_box_and_solute(rst7_path: Path, n_solute_atoms: int):
-    """Read solute coordinate span and optional periodic box line from an ASCII Amber .rst7."""
+    """Read solute coordinate span and optional periodic box from a NetCDF or ASCII Amber .rst7."""
     if not rst7_path or not rst7_path.is_file():
         return None, None
+    if is_netcdf_rst7(rst7_path):
+        from scipy.io import netcdf_file
+
+        with netcdf_file(str(rst7_path), "r", mmap=False) as nc:
+            if "coordinates" not in nc.variables:
+                return None, None
+            coords = np.asarray(nc.variables["coordinates"][:], dtype=float)
+            if coords.ndim != 2 or coords.shape[0] == 0 or coords.shape[1] != 3:
+                return None, None
+            solute = coords[: min(n_solute_atoms, coords.shape[0])]
+            span = float(np.max(solute.max(axis=0) - solute.min(axis=0)))
+            box = None
+            if "cell_lengths" in nc.variables and "cell_angles" in nc.variables:
+                lengths = [float(x) for x in nc.variables["cell_lengths"][:]]
+                angles = [float(x) for x in nc.variables["cell_angles"][:]]
+                if (
+                    len(lengths) == 3
+                    and len(angles) == 3
+                    and all(math.isfinite(x) and x > 0 for x in lengths)
+                    and all(math.isfinite(x) and 0.0 < x < 180.0 for x in angles)
+                ):
+                    box = lengths + angles
+            return span, box
+
     lines = rst7_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    while len(lines) > 2 and not lines[-1].strip():
+        lines.pop()
     if len(lines) < 3:
         return None, None
     natoms = int(lines[1].split()[0])
     coord_lines = (natoms + 1) // 2
     vals = []
     for line in lines[2 : 2 + coord_lines]:
-        for i in range(0, len(line), 12):
-            tok = line[i : i + 12].strip()
-            if tok:
-                vals.append(float(tok))
+        vals.extend(_parse_ascii_rst7_floats(line))
+    if len(vals) < 3 * natoms:
+        return None, None
     coords = np.asarray(vals[: 3 * natoms], float).reshape(natoms, 3)
     solute = coords[: min(n_solute_atoms, natoms)]
     span = float(np.max(solute.max(axis=0) - solute.min(axis=0)))
-    # Box line is the last non-empty line if there are extra lines beyond coords (+ optional velocities)
+    # Box line is present iff there is 1 extra line after coords or after coords + velocities
     tail_idx = 2 + coord_lines
     box = None
-    if len(lines) > tail_idx:
-        # Either coords + box (1 line) or coords + vel (coord_lines) + box (1 line)
-        last = lines[-1]
-        box_vals = [float(last[i : i + 12]) for i in range(0, min(len(last), 72), 12) if last[i : i + 12].strip()]
-        if len(box_vals) == 6 and all(x > 0 for x in box_vals[:3]):
+    extra = len(lines) - tail_idx
+    if extra in (1, coord_lines + 1):
+        box_vals = _parse_ascii_rst7_floats(lines[-1])
+        if (
+            len(box_vals) == 6
+            and all(math.isfinite(x) and x > 0 for x in box_vals[:3])
+            and all(math.isfinite(x) and 0.0 < x < 180.0 for x in box_vals[3:])
+        ):
             box = box_vals
     return span, box
 
@@ -736,8 +804,8 @@ export EMLE_GAS_DEVICE="${DEVICE_OVR:-$META_DEVICE}"
 export EMLE_GAS_DTYPE="${META_DTYPE:-float32}"
 export PATH="$TMP_BIN:$PATH"
 
-# Compute exact runtime provenance (SHA-256 of effective rc.json, MACE model, and EMLE model).
-eval "$("$PYTHON_BIN" - "$RUN_ROOT" "$ORIG_PWD" "$EMLE_CFG" "$EMLE_GAS_MACE_MODEL" "$EMLE_SERVER_BIN" <<'PY'
+# Compute exact runtime provenance (SHA-256 of effective rc.json, MACE model, EMLE model, prmtop, disang.rst).
+eval "$("$PYTHON_BIN" - "$RUN_ROOT" "$ORIG_PWD" "$EMLE_CFG" "$EMLE_GAS_MACE_MODEL" "$EMLE_SERVER_BIN" "$PRMTOP" "disang.rst" <<'PY'
 import hashlib, os, pathlib, shlex, shutil, subprocess, sys
 
 run_root = pathlib.Path(sys.argv[1])
@@ -745,6 +813,8 @@ orig_pwd = pathlib.Path(sys.argv[2])
 emle_cfg = pathlib.Path(sys.argv[3])
 gas_mace = sys.argv[4]
 emle_srv_bin = sys.argv[5]
+prmtop_p = pathlib.Path(sys.argv[6])
+disang_p = pathlib.Path(sys.argv[7])
 
 def sha256_file(p: pathlib.Path):
     if not p or not p.is_file():
@@ -816,11 +886,15 @@ else:
 
 backend = cfg.get("backend") or cfg.get("external_backend") or "unknown"
 method = cfg.get("method") or "electrostatic"
+prmtop_sha = sha256_file(prmtop_p)
+disang_sha = sha256_file(disang_p)
 
 for k, v in (
     ("RUNTIME_RC_SHA256", rc_sha),
     ("RUNTIME_MACE_SHA256", mace_sha),
     ("RUNTIME_EMLE_SHA256", emle_sha),
+    ("RUNTIME_PRMTOP_SHA256", prmtop_sha),
+    ("RUNTIME_DISANG_SHA256", disang_sha),
     ("RUNTIME_BACKEND", backend),
     ("RUNTIME_METHOD", method),
 ):
@@ -854,7 +928,93 @@ fi
 
 export EMLE_CAPTURE_ACTIVE=0
 
-# Helper: check whether eq is genuinely completed (valid eq_done.json AND non-empty eq.rst7).
+# Validate an Amber .rst7 restart file (NetCDF CDF\x01/CDF\x02 or ASCII) for non-empty finite coordinates.
+validate_rst7() {
+  local rst_path="$1"
+  "$PYTHON_BIN" - "$rst_path" <<'PY'
+import math, pathlib, sys
+
+p = pathlib.Path(sys.argv[1])
+if not p.is_file() or p.stat().st_size == 0:
+    sys.stderr.write(f"ERROR: missing or empty restart file: {p}\n")
+    sys.exit(1)
+
+with p.open("rb") as fh:
+    magic = fh.read(4)
+
+if magic in (b"CDF\x01", b"CDF\x02"):
+    try:
+        import numpy as np
+        from scipy.io import netcdf_file
+    except ImportError as exc:
+        sys.stderr.write(f"ERROR: scipy/numpy required to validate NetCDF restart {p}: {exc}\n")
+        sys.exit(1)
+    try:
+        with netcdf_file(str(p), "r", mmap=False) as nc:
+            if "coordinates" not in nc.variables:
+                sys.stderr.write(f"ERROR: NetCDF restart {p} missing 'coordinates' variable\n")
+                sys.exit(1)
+            coords = np.asarray(nc.variables["coordinates"][:], dtype=float)
+            if coords.ndim != 2 or coords.shape[0] == 0 or coords.shape[1] != 3:
+                sys.stderr.write(f"ERROR: NetCDF restart {p} has invalid coordinates shape {coords.shape}\n")
+                sys.exit(1)
+            if not bool(np.all(np.isfinite(coords))):
+                sys.stderr.write(f"ERROR: NetCDF restart {p} contains non-finite coordinates\n")
+                sys.exit(1)
+            if "velocities" in nc.variables:
+                vels = np.asarray(nc.variables["velocities"][:], dtype=float)
+                if vels.shape != coords.shape or not bool(np.all(np.isfinite(vels))):
+                    sys.stderr.write(f"ERROR: NetCDF restart {p} has invalid or non-finite velocities\n")
+                    sys.exit(1)
+    except SystemExit:
+        raise
+    except Exception as exc:
+        sys.stderr.write(f"ERROR: invalid NetCDF restart {p}: {exc}\n")
+        sys.exit(1)
+else:
+    try:
+        lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError as exc:
+        sys.stderr.write(f"ERROR: cannot read ASCII restart {p}: {exc}\n")
+        sys.exit(1)
+    while len(lines) > 2 and not lines[-1].strip():
+        lines.pop()
+    if len(lines) < 3:
+        sys.stderr.write(f"ERROR: truncated ASCII restart {p}\n")
+        sys.exit(1)
+    try:
+        nat = int(lines[1].split()[0])
+    except Exception:
+        sys.stderr.write(f"ERROR: invalid atom count in ASCII restart {p}\n")
+        sys.exit(1)
+    if nat <= 0:
+        sys.stderr.write(f"ERROR: non-positive atom count ({nat}) in ASCII restart {p}\n")
+        sys.exit(1)
+    cl = (nat + 1) // 2
+    if len(lines) < 2 + cl:
+        sys.stderr.write(f"ERROR: truncated coordinates in ASCII restart {p}\n")
+        sys.exit(1)
+    vals = []
+    try:
+        for line in lines[2 : 2 + cl]:
+            for i in range(0, len(line), 12):
+                tok = line[i : i + 12].strip()
+                if tok:
+                    for sub in tok.split():
+                        v = float(sub)
+                        if not math.isfinite(v):
+                            raise ValueError("non-finite coordinate")
+                        vals.append(v)
+    except ValueError as exc:
+        sys.stderr.write(f"ERROR: corrupt coordinate in ASCII restart {p}: {exc}\n")
+        sys.exit(1)
+    if len(vals) < 3 * nat:
+        sys.stderr.write(f"ERROR: ASCII restart {p} has {len(vals)} coord values, expected {3 * nat}\n")
+        sys.exit(1)
+PY
+}
+
+# Helper: check whether eq is genuinely completed (valid eq_done.json AND valid eq.rst7).
 EQ_COMPLETED="$("$PYTHON_BIN" - <<'PY'
 import json, pathlib
 done_p = pathlib.Path("eq_done.json")
@@ -869,6 +1029,9 @@ if done_p.is_file() and rst_p.is_file() and rst_p.stat().st_size > 0:
 print(1 if ok else 0)
 PY
 )"
+if [ "$EQ_COMPLETED" -eq 1 ] && ! validate_rst7 "eq.rst7" >/dev/null 2>&1; then
+  EQ_COMPLETED=0
+fi
 
 MIN_COMPLETED="$("$PYTHON_BIN" - <<'PY'
 import json, pathlib
@@ -884,23 +1047,39 @@ if done_p.is_file() and rst_p.is_file() and rst_p.stat().st_size > 0:
 print(1 if ok else 0)
 PY
 )"
+if [ "$MIN_COMPLETED" -eq 1 ] && ! validate_rst7 "min.rst7" >/dev/null 2>&1; then
+  MIN_COMPLETED=0
+fi
 
-# Stage 1: Minimization (skip only if eq is completed or min_done.json + min.rst7 exist).
+# Stage 1: Minimization (skip only if eq is completed or min_done.json + valid min.rst7 exist).
 if [ "$SKIP_MIN" -eq 0 ] && [ "$META_MIN_STEPS" -gt 0 ] && [ "$EQ_COMPLETED" -eq 0 ] && [ "$MIN_COMPLETED" -eq 0 ]; then
   rm -f min.rst7 min_done.json
   "$SANDER_BIN" -O -i min.in -o min.out -p "$PRMTOP" -c "$INIT_RST7" -r min.rst7
-  "$PYTHON_BIN" - "$META_MIN_STEPS" "$RUNTIME_RC_SHA256" "$RUNTIME_MACE_SHA256" "$RUNTIME_EMLE_SHA256" "$RUNTIME_BACKEND" "$RUNTIME_METHOD" <<'PY'
-import json, os, pathlib, sys
+  validate_rst7 "min.rst7"
+  "$PYTHON_BIN" - "$META_MIN_STEPS" "$RUNTIME_RC_SHA256" "$RUNTIME_MACE_SHA256" "$RUNTIME_EMLE_SHA256" "$RUNTIME_PRMTOP_SHA256" "$RUNTIME_DISANG_SHA256" "$RUNTIME_BACKEND" "$RUNTIME_METHOD" <<'PY'
+import json, os, pathlib, re, sys
 nsteps = int(sys.argv[1])
-rc_sha, mace_sha, emle_sha, backend, method = sys.argv[2:7]
+rc_sha, mace_sha, emle_sha, prmtop_sha, disang_sha, backend, method = sys.argv[2:9]
 out_p = pathlib.Path("min.out")
-rst_p = pathlib.Path("min.rst7")
-if not rst_p.is_file() or rst_p.stat().st_size == 0:
-    sys.stderr.write("ERROR: minimization did not produce non-empty min.rst7\n")
-    sys.exit(1)
 out_txt = out_p.read_text(encoding="utf-8", errors="replace") if out_p.is_file() else ""
-if "Total wall time" not in out_txt:
-    sys.stderr.write("ERROR: min.out does not show normal Amber termination ('Total wall time')\n")
+for marker in ("SANDER BOMB", "QM_CHECK_PERIODIC"):
+    if marker in out_txt:
+        sys.stderr.write(f"ERROR: min.out contains fatal Amber abort marker ({marker!r})\n")
+        sys.exit(1)
+min_footers = ("5.  TIMINGS", "Run   done at", "Total wall time")
+if "FINAL RESULTS" not in out_txt or not any(m in out_txt for m in min_footers):
+    sys.stderr.write(
+        "ERROR: min.out does not show normal Amber minimization termination "
+        "('FINAL RESULTS' plus '5.  TIMINGS', 'Run   done at', or 'Total wall time')\n"
+    )
+    sys.exit(1)
+final_idx = out_txt.rfind("FINAL RESULTS")
+timings_idx = out_txt.find("5.  TIMINGS", final_idx)
+final_block = out_txt[final_idx : timings_idx if timings_idx != -1 else len(out_txt)]
+if re.search(r"(?<![A-Za-z])(?:NaN|Infinity)(?![A-Za-z])", final_block, re.IGNORECASE) or re.search(
+    r"(?:^\s*\d+\s+|=\s*)\*{4,}", final_block, re.MULTILINE
+):
+    sys.stderr.write("ERROR: min.out shows NaN/overflow in FINAL RESULTS\n")
     sys.exit(1)
 rec = {
     "status": "completed",
@@ -908,6 +1087,8 @@ rec = {
     "rc_json_sha256": rc_sha or None,
     "mace_model_sha256": mace_sha or None,
     "emle_model_sha256": emle_sha or None,
+    "prmtop_sha256": prmtop_sha or None,
+    "disang_sha256": disang_sha or None,
     "backend": backend,
     "method": method,
 }
@@ -918,7 +1099,7 @@ PY
   MIN_COMPLETED=1
 fi
 
-# Stage 2: Equilibration (skip ONLY if eq_done.json AND eq.rst7 exist; rerun cleanly if eq.rst7 lacks eq_done.json).
+# Stage 2: Equilibration (skip ONLY if eq_done.json AND valid eq.rst7 exist; rerun cleanly if eq.rst7 lacks eq_done.json).
 if [ "$SKIP_EQ" -eq 0 ] && [ "$META_EQ_STEPS" -gt 0 ] && [ "$EQ_COMPLETED" -eq 0 ]; then
   rm -f eq.rst7 eq_done.json
   EQ_INPCRD="$INIT_RST7"
@@ -928,43 +1109,66 @@ if [ "$SKIP_EQ" -eq 0 ] && [ "$META_EQ_STEPS" -gt 0 ] && [ "$EQ_COMPLETED" -eq 0
     EQ_INPCRD="min.rst7"
   fi
   "$SANDER_BIN" -O -i eq.in -o eq.out -p "$PRMTOP" -c "$EQ_INPCRD" -r eq.rst7
-  "$PYTHON_BIN" - "$META_EQ_STEPS" "$META_DT_PS" "$RUNTIME_RC_SHA256" "$RUNTIME_MACE_SHA256" "$RUNTIME_EMLE_SHA256" "$RUNTIME_BACKEND" "$RUNTIME_METHOD" <<'PY'
+  validate_rst7 "eq.rst7"
+  "$PYTHON_BIN" - "$META_EQ_STEPS" "$META_DT_PS" "$RUNTIME_RC_SHA256" "$RUNTIME_MACE_SHA256" "$RUNTIME_EMLE_SHA256" "$RUNTIME_PRMTOP_SHA256" "$RUNTIME_DISANG_SHA256" "$RUNTIME_BACKEND" "$RUNTIME_METHOD" <<'PY'
 import json, os, pathlib, re, sys
 expected_nsteps = int(sys.argv[1])
 dt_ps = float(sys.argv[2])
-rc_sha, mace_sha, emle_sha, backend, method = sys.argv[3:8]
+rc_sha, mace_sha, emle_sha, prmtop_sha, disang_sha, backend, method = sys.argv[3:10]
 out_p = pathlib.Path("eq.out")
-rst_p = pathlib.Path("eq.rst7")
-if not rst_p.is_file() or rst_p.stat().st_size == 0:
-    sys.stderr.write("ERROR: equilibration did not produce non-empty eq.rst7\n")
-    sys.exit(1)
 out_txt = out_p.read_text(encoding="utf-8", errors="replace") if out_p.is_file() else ""
-if "Total wall time" not in out_txt:
-    sys.stderr.write("ERROR: eq.out does not show normal Amber termination ('Total wall time')\n")
+for marker in ("SANDER BOMB", "QM_CHECK_PERIODIC"):
+    if marker in out_txt:
+        sys.stderr.write(f"ERROR: eq.out contains fatal Amber abort marker ({marker!r})\n")
+        sys.exit(1)
+md_footers = ("Final Performance Info:", "Run   done at", "5.  TIMINGS", "Total wall time")
+if not any(m in out_txt for m in md_footers):
+    sys.stderr.write(
+        "ERROR: eq.out does not show normal Amber MD termination "
+        "(expected one of 'Final Performance Info:', 'Run   done at', '5.  TIMINGS', 'Total wall time')\n"
+    )
     sys.exit(1)
 step_re = re.compile(r"\bNSTEP\s*=\s*(\d+)\s+TIME\(PS\)\s*=\s*([-+]?\d+(?:\.\d+)?)")
+lines = out_txt.splitlines()
 final_nstep = None
-for line in out_txt.splitlines():
+first_final_idx = None
+rms_idx = len(lines)
+for idx, line in enumerate(lines):
     if "R M S  F L U C T U A T I O N S" in line:
+        rms_idx = idx
         break
     m = step_re.search(line)
     if m:
         st = int(m.group(1))
-        if final_nstep is None or st >= final_nstep:
+        if final_nstep is None or st > final_nstep:
             final_nstep = st
-if final_nstep is not None and final_nstep != expected_nsteps:
+            first_final_idx = idx
+if final_nstep != expected_nsteps:
     sys.stderr.write(
         f"ERROR: eq.out final NSTEP={final_nstep} != expected eq_steps={expected_nsteps}\n"
     )
     sys.exit(1)
+end_idx = rms_idx
+for idx in range(first_final_idx, rms_idx):
+    if "5.  TIMINGS" in lines[idx]:
+        end_idx = idx
+        break
+energy_block = "\n".join(lines[first_final_idx:end_idx])
+if re.search(r"(?<![A-Za-z])(?:NaN|Infinity)(?![A-Za-z])", energy_block, re.IGNORECASE) or re.search(
+    r"=\s*\*{4,}", energy_block
+):
+    sys.stderr.write("ERROR: eq.out shows NaN/overflow in final energy block\n")
+    sys.exit(1)
 rec = {
     "status": "completed",
     "nsteps": expected_nsteps,
-    "final_nstep": expected_nsteps if final_nstep is None else final_nstep,
+    "final_nstep": final_nstep,
     "dt_ps": dt_ps,
     "rc_json_sha256": rc_sha or None,
     "mace_model_sha256": mace_sha or None,
     "emle_model_sha256": emle_sha or None,
+    "prmtop_sha256": prmtop_sha or None,
+    "disang_sha256": disang_sha or None,
     "backend": backend,
     "method": method,
 }
@@ -1018,19 +1222,34 @@ for ((offset = 0; offset < PARTS_TO_RUN; offset++)); do
       USE_RESTART=0
     else
       INPCRD="$INIT_RST7"
-      # Check if initial rst7 has velocities (lines > 2 + ceil(natoms/2) + 1)
+      # Check if initial rst7 (NetCDF CDF\x01/CDF\x02 or ASCII) has velocities
       USE_RESTART=$("$PYTHON_BIN" - "$INPCRD" <<'PY'
-import sys
-lines = open(sys.argv[1]).read().splitlines()
-nat = int(lines[1].split()[0])
-cl = (nat + 1) // 2
-print(1 if len(lines) >= 2 + 2 * cl else 0)
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+with p.open("rb") as fh:
+    magic = fh.read(4)
+if magic in (b"CDF\x01", b"CDF\x02"):
+    try:
+        from scipy.io import netcdf_file
+    except ImportError as exc:
+        sys.stderr.write(f"ERROR: scipy required to inspect NetCDF restart {p}: {exc}\n")
+        sys.exit(1)
+    with netcdf_file(str(p), "r", mmap=False) as nc:
+        print(1 if "velocities" in nc.variables else 0)
+else:
+    lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+    while len(lines) > 2 and not lines[-1].strip():
+        lines.pop()
+    nat = int(lines[1].split()[0])
+    cl = (nat + 1) // 2
+    print(1 if len(lines) >= 2 + 2 * cl else 0)
 PY
 )
     fi
   else
     PREV_TAG=$(printf "%02d" $((PART - 1)))
     INPCRD="prod_part${PREV_TAG}.rst7"
+    validate_rst7 "$INPCRD"
     STEP_OFFSET="$("$PYTHON_BIN" - "$PREV_TAG" <<'PY'
 import json, pathlib, sys
 prev_tag = sys.argv[1]
@@ -1051,6 +1270,23 @@ PY
 )"
     USE_RESTART=1
   fi
+
+  # Refuse to overwrite a part if any later completed partMM_done.json exists (would break the chain).
+  "$PYTHON_BIN" - "$PART" <<'PY'
+import pathlib, re, sys
+target = int(sys.argv[1])
+later = []
+for p in sorted(pathlib.Path(".").glob("part*_done.json")):
+    m = re.fullmatch(r"part(\d+)_done\.json", p.name)
+    if m and int(m.group(1)) > target:
+        later.append(p.name)
+if later:
+    sys.stderr.write(
+        f"ERROR: refusing to rerun part {target:02d} while later completed marker(s) exist "
+        f"({', '.join(later)}); remove later part outputs explicitly before rerunning an earlier part.\n"
+    )
+    sys.exit(1)
+PY
 
   # Clean any partial/interrupted artifacts for this part before running.
   rm -rf "snapshots/part${PART_TAG}" "rc_prod_part${PART_TAG}.dat" \
@@ -1100,7 +1336,8 @@ PY
     -x "prod_part${PART_TAG}.nc"
   T1=$("$PYTHON_BIN" -c "import time; print(time.monotonic())")
 
-  "$PYTHON_BIN" - "$PART" "$PART_TAG" "$STEP_OFFSET" "$META_PROD_STEPS" "$META_DT_PS" "$PART_IG" "$USE_RESTART" "$T0" "$T1" "$RUNTIME_RC_SHA256" "$RUNTIME_MACE_SHA256" "$RUNTIME_EMLE_SHA256" "$RUNTIME_BACKEND" "$RUNTIME_METHOD" <<'PY'
+  validate_rst7 "prod_part${PART_TAG}.rst7"
+  "$PYTHON_BIN" - "$PART" "$PART_TAG" "$STEP_OFFSET" "$META_PROD_STEPS" "$META_DT_PS" "$PART_IG" "$USE_RESTART" "$T0" "$T1" "$RUNTIME_RC_SHA256" "$RUNTIME_MACE_SHA256" "$RUNTIME_EMLE_SHA256" "$RUNTIME_PRMTOP_SHA256" "$RUNTIME_DISANG_SHA256" "$RUNTIME_BACKEND" "$RUNTIME_METHOD" <<'PY'
 import json, os, pathlib, re, sys
 part = int(sys.argv[1])
 tag = sys.argv[2]
@@ -1110,30 +1347,41 @@ dt_ps = float(sys.argv[5])
 ig = int(sys.argv[6])
 irest = int(sys.argv[7])
 wall_s = max(1e-9, float(sys.argv[9]) - float(sys.argv[8]))
-rc_sha, mace_sha, emle_sha, backend, method = sys.argv[10:15]
+rc_sha, mace_sha, emle_sha, prmtop_sha, disang_sha, backend, method = sys.argv[10:17]
 
 out_p = pathlib.Path(f"prod_part{tag}.out")
-rst_p = pathlib.Path(f"prod_part{tag}.rst7")
-if not rst_p.is_file() or rst_p.stat().st_size == 0:
-    sys.stderr.write(f"ERROR: part{tag} did not produce non-empty {rst_p}\n")
-    sys.exit(1)
 out_txt = out_p.read_text(encoding="utf-8", errors="replace") if out_p.is_file() else ""
-if "Total wall time" not in out_txt:
-    sys.stderr.write(f"ERROR: {out_p} does not show normal Amber termination ('Total wall time')\n")
+for marker in ("SANDER BOMB", "QM_CHECK_PERIODIC"):
+    if marker in out_txt:
+        sys.stderr.write(f"ERROR: {out_p} contains fatal Amber abort marker ({marker!r})\n")
+        sys.exit(1)
+md_footers = ("Final Performance Info:", "Run   done at", "5.  TIMINGS", "Total wall time")
+if not any(m in out_txt for m in md_footers):
+    sys.stderr.write(
+        f"ERROR: {out_p} does not show normal Amber MD termination "
+        "(expected one of 'Final Performance Info:', 'Run   done at', '5.  TIMINGS', 'Total wall time')\n"
+    )
     sys.exit(1)
 
 step_re = re.compile(r"\bNSTEP\s*=\s*(\d+)\s+TIME\(PS\)\s*=\s*([-+]?\d+(?:\.\d+)?)")
+lines = out_txt.splitlines()
 final_nstep = None
 sander_end_time_ps = None
-for line in out_txt.splitlines():
+first_final_idx = None
+rms_idx = len(lines)
+for idx, line in enumerate(lines):
     if "R M S  F L U C T U A T I O N S" in line:
+        rms_idx = idx
         break
     m = step_re.search(line)
     if m:
         st = int(m.group(1))
         tm = float(m.group(2))
-        if final_nstep is None or st >= final_nstep:
+        if final_nstep is None or st > final_nstep:
             final_nstep = st
+            sander_end_time_ps = tm
+            first_final_idx = idx
+        elif st == final_nstep:
             sander_end_time_ps = tm
 
 if final_nstep != expected_nsteps:
@@ -1141,6 +1389,18 @@ if final_nstep != expected_nsteps:
         f"ERROR: {out_p} final NSTEP={final_nstep} != expected_nsteps={expected_nsteps}; "
         f"refusing to mark part{tag} as completed.\n"
     )
+    sys.exit(1)
+
+end_idx = rms_idx
+for idx in range(first_final_idx, rms_idx):
+    if "5.  TIMINGS" in lines[idx]:
+        end_idx = idx
+        break
+energy_block = "\n".join(lines[first_final_idx:end_idx])
+if re.search(r"(?<![A-Za-z])(?:NaN|Infinity)(?![A-Za-z])", energy_block, re.IGNORECASE) or re.search(
+    r"=\s*\*{4,}", energy_block
+):
+    sys.stderr.write(f"ERROR: {out_p} shows NaN/overflow in final energy block\n")
     sys.exit(1)
 
 end_step = start_step + final_nstep
@@ -1167,6 +1427,8 @@ rec = {
     "rc_json_sha256": rc_sha or None,
     "mace_model_sha256": mace_sha or None,
     "emle_model_sha256": emle_sha or None,
+    "prmtop_sha256": prmtop_sha or None,
+    "disang_sha256": disang_sha or None,
     "backend": backend,
     "method": method,
     "wall_seconds": round(wall_s, 4),
@@ -1286,25 +1548,45 @@ def prepare(args):
                 "searched prod.rst7, eq.rst7, seed.rst7, init.rst7, wXX.rst7)."
             )
 
-    # Periodic-box vs qmcut pre-flight check for water (strict by default; opt out via --allow-small-box)
+    # Periodic-box vs qmcut pre-flight check for water (all requested init rst7 files; strict by default; opt out via --allow-small-box)
     box_check = None
     if "water" in phases:
-        water_box_rst7 = Path(args.water_rst7)
-        if init_dir is not None and ("water", win_indices[0]) in init_rst7_map:
-            cand_rst = init_rst7_map[("water", win_indices[0])]
-            _, cand_box = inspect_rst7_box_and_solute(cand_rst, rc_info["n_solute_atoms"])
-            if cand_box is not None or not water_box_rst7.is_file():
-                water_box_rst7 = cand_rst
-        box_check = check_water_box_qmcut(rc_info, water_box_rst7, args.qmcut)
-        if box_check["checked"] and not box_check["passed"]:
+        water_targets = []
+        if init_dir is not None:
+            for w in win_indices:
+                water_targets.append((f"w{w:02d}", init_rst7_map[("water", w)]))
+        else:
+            water_targets.append(("default", Path(args.water_rst7)))
+
+        worst_chk = None
+        failures = []
+        for label, rst_p in water_targets:
+            chk = check_water_box_qmcut(rc_info, rst_p, args.qmcut)
+            if chk["checked"]:
+                if worst_chk is None or chk["min_box_height_A"] < worst_chk["min_box_height_A"]:
+                    worst_chk = dict(chk)
+                    worst_chk["worst_window"] = label
+                if not chk["passed"]:
+                    failures.append((label, chk))
+            elif worst_chk is None:
+                worst_chk = dict(chk)
+                worst_chk["worst_window"] = label
+
+        box_check = worst_chk
+        if box_check is not None:
+            box_check["windows_checked"] = len(water_targets)
+            box_check["failed_windows"] = [lbl for lbl, _ in failures]
+        if failures:
+            worst_lbl, chk = min(failures, key=lambda item: item[1]["min_box_height_A"])
             msg = (
-                f"Periodic water box ({box_check['box_source']}) has min height "
-                f"{box_check['min_box_height_A']:.3f} A (inscribed radius "
-                f"{box_check['inscribed_sphere_radius_A']:.3f} A), which is too small for "
+                f"Periodic water box ({chk['box_source']}, {worst_lbl}; "
+                f"{len(failures)}/{len(water_targets)} window(s) failed) has min height "
+                f"{chk['min_box_height_A']:.3f} A (inscribed radius "
+                f"{chk['inscribed_sphere_radius_A']:.3f} A), which is too small for "
                 f"sander QM_CHECK_PERIODIC with qmcut={args.qmcut:.2f} A and solute span "
-                f"{box_check['conservative_solute_span_A']:.2f} A "
-                f"(required > {box_check['required_height_A']:.3f} A; max safe qmcut "
-                f"~ {box_check['max_safe_qmcut_A']:.2f} A). "
+                f"{chk['conservative_solute_span_A']:.2f} A "
+                f"(required > {chk['required_height_A']:.3f} A; max safe qmcut "
+                f"~ {chk['max_safe_qmcut_A']:.2f} A). "
                 "Use a larger solvated box (e.g. >= 18 A buffer), pass a smaller --qmcut, "
                 "or pass --allow-small-box for legacy 12 A box testing."
             )

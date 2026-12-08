@@ -739,21 +739,30 @@ def _verify_hamiltonian_provenance(
     rc_shas = set()
     mace_shas = set()
     emle_shas = set()
+    prmtop_shas = set()
+    disang_shas_by_win: dict[str, set] = {}
     backends = set()
     methods = set()
 
     for rec in part_records:
-        label = f"{rec['window_tag']}/part{rec['part']:02d}"
+        wtag = rec["window_tag"]
+        label = f"{wtag}/part{rec['part']:02d}"
         done = rec["done"]
         p_rc = done.get("rc_json_sha256")
         p_mace = done.get("mace_model_sha256")
         p_emle = done.get("emle_model_sha256")
+        p_prmtop = done.get("prmtop_sha256")
+        p_disang = done.get("disang_sha256")
         p_backend = done.get("backend")
         p_method = done.get("method")
 
         rc_shas.add(p_rc)
         mace_shas.add(p_mace)
         emle_shas.add(p_emle)
+        if p_prmtop is not None:
+            prmtop_shas.add(str(p_prmtop))
+        if p_disang is not None:
+            disang_shas_by_win.setdefault(wtag, set()).add(str(p_disang))
         if p_backend is not None:
             backends.add(str(p_backend))
         if p_method is not None:
@@ -786,6 +795,15 @@ def _verify_hamiltonian_provenance(
         mismatches.append(
             f"multiple emle_model_sha256 values across parts: {sorted(str(x) for x in emle_shas)}"
         )
+    if len(prmtop_shas) > 1:
+        mismatches.append(
+            f"multiple prmtop_sha256 values across parts: {sorted(prmtop_shas)}"
+        )
+    for wtag, dshas in sorted(disang_shas_by_win.items()):
+        if len(dshas) > 1:
+            mismatches.append(
+                f"{wtag}: multiple disang_sha256 values across parts: {sorted(dshas)}"
+            )
     if len(backends) > 1:
         mismatches.append(f"multiple backends across parts: {sorted(backends)}")
     if len(methods) > 1:
@@ -798,6 +816,7 @@ def _verify_hamiltonian_provenance(
         "rc_json_sha256": rc_sha256,
         "mace_model_sha256": next(iter(mace_shas)) if len(mace_shas) == 1 else None,
         "emle_model_sha256": next(iter(emle_shas)) if len(emle_shas) == 1 else None,
+        "prmtop_sha256": next(iter(prmtop_shas)) if len(prmtop_shas) == 1 else None,
         "backends": sorted(backends),
         "methods": sorted(methods),
         "mismatches": mismatches,

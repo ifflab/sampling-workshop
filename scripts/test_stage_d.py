@@ -17,6 +17,7 @@ import unittest
 from pathlib import Path
 
 import numpy as np
+from scipy.io import netcdf_file
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPTS_DIR.parent
@@ -170,15 +171,26 @@ class TestStageDPrepare(unittest.TestCase):
         h = d_prepare.triclinic_min_height([31.013149, 31.013149, 31.013149, 109.471219, 109.471219, 109.471219])
         self.assertAlmostEqual(h, 31.013149 * math.sqrt(2.0 / 3.0), places=3)
 
-        # qmcut=12.0 fails on current 31 A box
-        chk12 = d_prepare.check_water_box_qmcut(rc_info, REPO_ROOT / "system" / "water.rst7", qmcut=12.0)
-        self.assertTrue(chk12["checked"])
-        self.assertFalse(chk12["passed"])
-        self.assertLess(chk12["max_safe_qmcut_A"], 10.0)
+        # Merged 18 A water box passes qmcut=12.0 A
+        chk12_real = d_prepare.check_water_box_qmcut(rc_info, REPO_ROOT / "system" / "water.rst7", qmcut=12.0)
+        self.assertTrue(chk12_real["checked"])
+        self.assertTrue(chk12_real["passed"])
+        self.assertGreater(chk12_real["max_safe_qmcut_A"], 12.0)
 
-        # qmcut=9.0 passes on current 31 A box
-        chk9 = d_prepare.check_water_box_qmcut(rc_info, REPO_ROOT / "system" / "water.rst7", qmcut=9.0)
-        self.assertTrue(chk9["passed"])
+        # Legacy 31 A truncated-octahedron box fails qmcut=12.0 A and passes qmcut=9.0 A
+        with tempfile.TemporaryDirectory() as td:
+            small_rst = Path(td) / "small_31A.rst7"
+            lines = (REPO_ROOT / "system" / "gas.rst7").read_text(encoding="utf-8").splitlines()
+            lines.append("  31.0131490  31.0131490  31.0131490 109.4712190 109.4712190 109.4712190")
+            small_rst.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+            chk12_small = d_prepare.check_water_box_qmcut(rc_info, small_rst, qmcut=12.0)
+            self.assertTrue(chk12_small["checked"])
+            self.assertFalse(chk12_small["passed"])
+            self.assertLess(chk12_small["max_safe_qmcut_A"], 10.0)
+
+            chk9_small = d_prepare.check_water_box_qmcut(rc_info, small_rst, qmcut=9.0)
+            self.assertTrue(chk9_small["passed"])
 
         # Larger box (a = 45.0 A truncated octahedron -> height 36.74 A) passes qmcut=12.0
         h_big = d_prepare.triclinic_min_height([45.0, 45.0, 45.0, 109.471219, 109.471219, 109.471219])
@@ -187,23 +199,37 @@ class TestStageDPrepare(unittest.TestCase):
     def test_prepare_real_rc_json_and_hygiene(self):
         with tempfile.TemporaryDirectory() as td:
             outdir = Path(td) / "run_d1"
-            # Strict box check is enabled by default: qmcut=12.0 on legacy 12 A water box fails fast
+            # Strict box check is enabled by default: synthetic legacy 31 A box fails fast at qmcut=12.0
+            small_rst = Path(td) / "legacy_31A.rst7"
+            lines = (REPO_ROOT / "system" / "gas.rst7").read_text(encoding="utf-8").splitlines()
+            lines.append("  31.0131490  31.0131490  31.0131490 109.4712190 109.4712190 109.4712190")
+            small_rst.write_text("\n".join(lines) + "\n", encoding="utf-8")
             with self.assertRaises(ValueError) as ctx:
                 d_prepare.prepare(d_prepare.parse_args([
                     "--rc-json", str(REAL_RC_JSON),
-                    "--outdir", str(outdir),
-                    "--phase", "both",
-                    "--run-id", "d1_unit",
+                    "--outdir", str(Path(td) / "run_small_fail"),
+                    "--phase", "water",
+                    "--windows", "4",
+                    "--water-rst7", str(small_rst),
+                    "--run-id", "d1_small_fail",
                     "--mace-model", "models/stage-c.model",
-                    "--mace-commit", "deadbeef1234",
-                    "--device", "cuda",
-                    "--prod-steps", "1000",
-                    "--dumpave-stride", "5",
-                    "--capture-stride", "25",
                 ]))
             self.assertIn("QM_CHECK_PERIODIC", str(ctx.exception))
 
             # Explicit --allow-small-box opt-out warns and succeeds for legacy box testing
+            m_small = d_prepare.prepare(d_prepare.parse_args([
+                "--rc-json", str(REAL_RC_JSON),
+                "--outdir", str(Path(td) / "run_small_ok"),
+                "--phase", "water",
+                "--windows", "4",
+                "--water-rst7", str(small_rst),
+                "--run-id", "d1_small_ok",
+                "--mace-model", "models/stage-c.model",
+                "--allow-small-box",
+            ]))
+            self.assertFalse(m_small["box_qmcut_check"]["passed"])
+
+            # Default prepare on merged 18 A system/water.rst7 succeeds at qmcut=12.0 without --allow-small-box
             args = d_prepare.parse_args([
                 "--rc-json", str(REAL_RC_JSON),
                 "--outdir", str(outdir),
@@ -215,9 +241,9 @@ class TestStageDPrepare(unittest.TestCase):
                 "--prod-steps", "1000",
                 "--dumpave-stride", "5",
                 "--capture-stride", "25",
-                "--allow-small-box",
             ])
             manifest = d_prepare.prepare(args)
+            self.assertTrue(manifest["box_qmcut_check"]["passed"])
             self.assertEqual(manifest["n_windows_total"], 46)
             self.assertEqual(len(manifest["windows_prepared"]), 46)
             self.assertEqual(
@@ -351,6 +377,134 @@ class TestStageDPrepare(unittest.TestCase):
             self.assertIn("w07", msg)
             self.assertIn("w08", msg)
             self.assertFalse(outdir_bad.exists())
+
+    def test_netcdf_and_ascii_rst7_inspection_and_b1_init_dir(self):
+        def write_nc_rst7(path: Path, coords: np.ndarray, velocities=None, cell_lengths=None, cell_angles=None, version: int = 2):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with netcdf_file(str(path), "w", version=version) as nc:
+                nc.Conventions = "AMBERRESTART"
+                nc.ConventionVersion = "1.0"
+                nc.createDimension("atom", coords.shape[0])
+                nc.createDimension("spatial", 3)
+                v_c = nc.createVariable("coordinates", "d", ("atom", "spatial"))
+                v_c[:] = np.asarray(coords, dtype=np.float64)
+                if velocities is not None:
+                    v_v = nc.createVariable("velocities", "d", ("atom", "spatial"))
+                    v_v[:] = np.asarray(velocities, dtype=np.float64)
+                if cell_lengths is not None and cell_angles is not None:
+                    nc.createDimension("cell_spatial", 3)
+                    nc.createDimension("cell_angular", 3)
+                    v_l = nc.createVariable("cell_lengths", "d", ("cell_spatial",))
+                    v_l[:] = np.asarray(cell_lengths, dtype=np.float64)
+                    v_a = nc.createVariable("cell_angles", "d", ("cell_angular",))
+                    v_a[:] = np.asarray(cell_angles, dtype=np.float64)
+
+        _, base_pos = _load_reactant_geom()
+        expected_span = float(np.max(base_pos.max(axis=0) - base_pos.min(axis=0)))
+
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            init_root = td_path / "b1_netcdf_seeds"
+
+            # Gas NetCDF CDF\x02 restarts (with and without velocities, no periodic box)
+            gas_prod_nc = init_root / "gas" / "w04" / "prod.rst7"
+            gas_min_nc = td_path / "gas_min_nc.rst7"
+            write_nc_rst7(gas_prod_nc, base_pos, velocities=np.zeros_like(base_pos), version=2)
+            write_nc_rst7(gas_min_nc, base_pos, velocities=None, version=1)
+
+            self.assertEqual(gas_prod_nc.read_bytes()[:4], b"CDF\x02")
+            self.assertEqual(gas_min_nc.read_bytes()[:4], b"CDF\x01")
+            self.assertTrue(d_prepare.is_netcdf_rst7(gas_prod_nc))
+            self.assertTrue(d_prepare.is_netcdf_rst7(gas_min_nc))
+
+            g_span, g_box = d_prepare.inspect_rst7_box_and_solute(gas_prod_nc, 14)
+            self.assertAlmostEqual(g_span, expected_span, places=5)
+            self.assertIsNone(g_box)
+            self.assertTrue(d_prepare.rst7_has_velocities(gas_prod_nc))
+            self.assertFalse(d_prepare.rst7_has_velocities(gas_min_nc))
+
+            # Water NetCDF CDF\x02 restart with large 18 A-buffer truncated octahedron box + velocities
+            wat_coords = np.vstack([base_pos, np.array([[10.0, 10.0, 10.0], [10.9, 10.0, 10.0], [9.7, 10.9, 10.0]])])
+            big_lengths = [44.086, 44.086, 44.086]
+            oct_angles = [109.471219, 109.471219, 109.471219]
+            wat_prod_nc = init_root / "water" / "w04" / "prod.rst7"
+            write_nc_rst7(
+                wat_prod_nc, wat_coords,
+                velocities=np.zeros_like(wat_coords),
+                cell_lengths=big_lengths,
+                cell_angles=oct_angles,
+                version=2,
+            )
+            self.assertEqual(wat_prod_nc.read_bytes()[:4], b"CDF\x02")
+            w_span, w_box = d_prepare.inspect_rst7_box_and_solute(wat_prod_nc, 14)
+            self.assertAlmostEqual(w_span, expected_span, places=5)
+            self.assertEqual(len(w_box), 6)
+            for got, exp in zip(w_box, big_lengths + oct_angles):
+                self.assertAlmostEqual(got, exp, places=5)
+            self.assertTrue(d_prepare.rst7_has_velocities(wat_prod_nc))
+
+            # Alongside ASCII .rst7 (Stage A gas.rst7 has no velocities; equilibrated water.rst7 has velocities + box)
+            self.assertFalse(d_prepare.is_netcdf_rst7(REPO_ROOT / "system" / "gas.rst7"))
+            self.assertFalse(d_prepare.is_netcdf_rst7(REPO_ROOT / "system" / "water.rst7"))
+            self.assertFalse(d_prepare.rst7_has_velocities(REPO_ROOT / "system" / "gas.rst7"))
+            self.assertTrue(d_prepare.rst7_has_velocities(REPO_ROOT / "system" / "water.rst7"))
+            asc_g_span, asc_g_box = d_prepare.inspect_rst7_box_and_solute(REPO_ROOT / "system" / "gas.rst7", 14)
+            self.assertGreater(asc_g_span, 3.0)
+            self.assertIsNone(asc_g_box)
+            asc_w_span, asc_w_box = d_prepare.inspect_rst7_box_and_solute(REPO_ROOT / "system" / "water.rst7", 14)
+            self.assertGreater(asc_w_span, 3.0)
+            self.assertEqual(len(asc_w_box), 6)
+
+            # ASCII gas restart WITH velocities (even natoms=14 -> 6 floats on last velocity line must NOT look like a box)
+            asc_gas_vel = td_path / "gas_vel.rst7"
+            gas_lines = (REPO_ROOT / "system" / "gas.rst7").read_text(encoding="utf-8").splitlines()
+            vel_lines = [f"{1.0:12.7f}{2.0:12.7f}{3.0:12.7f}{4.0:12.7f}{5.0:12.7f}{6.0:12.7f}" for _ in range(7)]
+            asc_gas_vel.write_text("\n".join(gas_lines[:9] + vel_lines) + "\n", encoding="utf-8")
+            self.assertTrue(d_prepare.rst7_has_velocities(asc_gas_vel))
+            _, asc_gv_box = d_prepare.inspect_rst7_box_and_solute(asc_gas_vel, 14)
+            self.assertIsNone(asc_gv_box)
+
+            # End-to-end d_prepare.py --init-dir for BOTH gas and water using real NetCDF B1 prod.rst7!
+            outdir_ok = td_path / "run_b1_nc_ok"
+            manifest = d_prepare.prepare(d_prepare.parse_args([
+                "--rc-json", str(REAL_RC_JSON),
+                "--outdir", str(outdir_ok),
+                "--phase", "both",
+                "--windows", "4",
+                "--run-id", "d1_nc_b1",
+                "--qmcut", "12.0",
+                "--init-dir", str(init_root),
+            ]))
+            self.assertTrue(manifest["box_qmcut_check"]["checked"])
+            self.assertTrue(manifest["box_qmcut_check"]["passed"])
+            self.assertEqual(manifest["box_qmcut_check"]["box_source"], "prod.rst7")
+            self.assertAlmostEqual(
+                manifest["box_qmcut_check"]["min_box_height_A"],
+                44.086 * math.sqrt(2.0 / 3.0),
+                places=2,
+            )
+
+            # Small-box NetCDF water/w04/prod.rst7 must still trigger strict QM_CHECK_PERIODIC failure
+            small_root = td_path / "b1_netcdf_small"
+            write_nc_rst7(
+                small_root / "water" / "w04" / "prod.rst7",
+                wat_coords,
+                velocities=np.zeros_like(wat_coords),
+                cell_lengths=[31.013149, 31.013149, 31.013149],
+                cell_angles=oct_angles,
+                version=2,
+            )
+            with self.assertRaises(ValueError) as ctx:
+                d_prepare.prepare(d_prepare.parse_args([
+                    "--rc-json", str(REAL_RC_JSON),
+                    "--outdir", str(td_path / "run_b1_nc_small"),
+                    "--phase", "water",
+                    "--windows", "4",
+                    "--run-id", "d1_nc_small",
+                    "--qmcut", "12.0",
+                    "--init-dir", str(small_root),
+                ]))
+            self.assertIn("QM_CHECK_PERIODIC", str(ctx.exception))
 
 
 class TestStageDOrcaCapture(unittest.TestCase):
@@ -977,6 +1131,27 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
                 ]))
             self.assertIn("emle_model_sha256", str(ctx_emle.exception))
 
+            # 4. Per-part prmtop_sha256 mismatch -> refused in production
+            p1_path = run_dir / "water" / "w04" / "part01_done.json"
+            orig_p1 = json.loads(p1_path.read_text(encoding="utf-8"))
+            p1_path.write_text(json.dumps(dict(orig_p1, prmtop_sha256="1" * 64, disang_sha256="2" * 64)), encoding="utf-8")
+            p2_path.write_text(json.dumps(dict(orig_p2, prmtop_sha256="9" * 64, disang_sha256="2" * 64)), encoding="utf-8")
+            with self.assertRaises(ValueError) as ctx_top:
+                d_extract.extract(d_extract.parse_args([
+                    str(run_dir), "--phase", "water", "--outdir", str(td_path / "out_bad_prmtop"),
+                    "--ensemble", "production", "--allow-missing-windows",
+                ]))
+            self.assertIn("prmtop_sha256", str(ctx_top.exception))
+
+            # 5. Per-window disang_sha256 mismatch across parts -> refused in production
+            p2_path.write_text(json.dumps(dict(orig_p2, prmtop_sha256="1" * 64, disang_sha256="8" * 64)), encoding="utf-8")
+            with self.assertRaises(ValueError) as ctx_dis:
+                d_extract.extract(d_extract.parse_args([
+                    str(run_dir), "--phase", "water", "--outdir", str(td_path / "out_bad_disang"),
+                    "--ensemble", "production", "--allow-missing-windows",
+                ]))
+            self.assertIn("disang_sha256", str(ctx_dis.exception))
+
     def test_missing_and_empty_windows_guard(self):
         with tempfile.TemporaryDirectory() as td:
             td_path = Path(td)
@@ -1220,6 +1395,240 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
             )
             self.assertNotEqual(res3.returncode, 0)
             self.assertFalse((w4 / "part03_done.json").exists())
+
+    def test_run_window_sh_amber24_footers_and_netcdf_restarts(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            model_a = td_path / "model_a.pt"
+            model_a.write_bytes(b"mace-model-amber24\n")
+            emle_mat = td_path / "emle_amber24.mat"
+            emle_mat.write_bytes(b"emle-mat-amber24\n")
+
+            run_dir = td_path / "run_a24"
+            d_prepare.prepare(d_prepare.parse_args([
+                "--rc-json", str(REAL_RC_JSON),
+                "--outdir", str(run_dir),
+                "--phase", "gas",
+                "--windows", "4",
+                "--run-id", "d1_a24",
+                "--mace-model", str(model_a),
+                "--emle-model", str(emle_mat),
+                "--min-steps", "10",
+                "--eq-steps", "20",
+                "--prod-steps", "30",
+                "--dumpave-stride", "10",
+                "--capture-stride", "10",
+            ]))
+            w4 = run_dir / "gas" / "w04"
+            runner = run_dir / "run_window.sh"
+
+            bin_dir = td_path / "mock_bin"
+            bin_dir.mkdir()
+            mock_srv = bin_dir / "emle-server"
+            mock_srv.write_text(
+                "#!/usr/bin/env python3\n"
+                "import os, pathlib, signal, time\n"
+                "pathlib.Path('emle_port.txt').write_text(os.environ.get('EMLE_PORT', '12345') + '\\n')\n"
+                "print('Waiting for a connection', flush=True)\n"
+                "signal.signal(signal.SIGTERM, lambda *a: (_ for _ in ()).throw(SystemExit(0)))\n"
+                "while True:\n"
+                "    time.sleep(0.1)\n",
+                encoding="utf-8",
+            )
+            mock_srv.chmod(0o755)
+            emle_orca = bin_dir / "orca"
+            emle_orca.write_text(
+                "#!/usr/bin/env python3\n# EMLE client (from emle._socket import main)\nimport sys\nsys.exit(0)\n",
+                encoding="utf-8",
+            )
+            emle_orca.chmod(0o755)
+
+            # Mock sander emitting authentic AmberTools 24.8 footers (NO 'Total wall time') and NetCDF CDF\x02 .rst7
+            mock_sander = bin_dir / "sander"
+            mock_sander.write_text(
+                "#!/usr/bin/env python3\n"
+                "import os, pathlib, re, sys\n"
+                "import numpy as np\n"
+                "from scipy.io import netcdf_file\n"
+                "args = sys.argv[1:]\n"
+                "def arg_val(flag):\n"
+                "    return args[args.index(flag) + 1]\n"
+                "in_f, out_f, c_f, r_f = arg_val('-i'), arg_val('-o'), arg_val('-c'), arg_val('-r')\n"
+                "txt = pathlib.Path(in_f).read_text(encoding='utf-8')\n"
+                "is_min = 'imin=1' in txt\n"
+                "m = re.search(r'nstlim\\s*=\\s*(\\d+)', txt)\n"
+                "nstlim = int(m.group(1)) if m else 10\n"
+                "m_d = re.search(r'DUMPAVE\\s*=\\s*(\\S+)', txt)\n"
+                "dump_f = m_d.group(1) if m_d else None\n"
+                "mode = os.environ.get('MOCK_A24_MODE', 'ok')\n"
+                "def write_nc(path, with_vel):\n"
+                "    with netcdf_file(path, 'w', version=2) as nc:\n"
+                "        nc.createDimension('atom', 2)\n"
+                "        nc.createDimension('spatial', 3)\n"
+                "        v = nc.createVariable('coordinates', 'd', ('atom', 'spatial'))\n"
+                "        v[:] = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]])\n"
+                "        if with_vel:\n"
+                "            vv = nc.createVariable('velocities', 'd', ('atom', 'spatial'))\n"
+                "            vv[:] = np.zeros((2, 3))\n"
+                "if is_min:\n"
+                "    if mode == 'min_no_final':\n"
+                "        pathlib.Path(out_f).write_text('   5.  TIMINGS\\n| Run   done at 12:00:00\\n')\n"
+                "    elif mode == 'min_bomb':\n"
+                "        pathlib.Path(out_f).write_text('FINAL RESULTS\\nSANDER BOMB in subroutine\\n   5.  TIMINGS\\n')\n"
+                "    elif mode == 'min_nan':\n"
+                "        pathlib.Path(out_f).write_text('FINAL RESULTS\\n   NSTEP ENERGY\\n    10    NaN\\n   5.  TIMINGS\\n')\n"
+                "    else:\n"
+                "        pathlib.Path(out_f).write_text(\n"
+                "            '     ***** REPEATED LINMIN FAILURE *****\\n'\n"
+                "            '                    FINAL RESULTS\\n'\n"
+                "            '   NSTEP       ENERGY          RMS            GMAX         NAME    NUMBER\\n'\n"
+                "            '     10      -1.2345E+02     1.2000E-01     3.4000E-01     C1           1\\n'\n"
+                "            '   5.  TIMINGS\\n'\n"
+                "            '| Total time                 0.12 (100.0% of ALL  )\\n'\n"
+                "            '|           Run   done at 12:36:20.751  on 12/08/2026\\n'\n"
+                "        )\n"
+                "    write_nc(r_f, with_vel=False)\n"
+                "else:\n"
+                "    if mode == 'md_short_nstep' and in_f.startswith('prod_part'):\n"
+                "        pathlib.Path(out_f).write_text(\n"
+                "            ' NSTEP =       10   TIME(PS) =       0.010  TEMP(K) =   300.00\\n'\n"
+                "            ' Etot   =    -100.0000  EKtot   =      10.0000  EPtot      =    -110.0000\\n'\n"
+                "            '| Final Performance Info:\\n'\n"
+                "            '|           Run   done at 12:41:42.664  on 12/08/2026\\n'\n"
+                "        )\n"
+                "    elif mode == 'md_no_footer' and in_f.startswith('prod_part'):\n"
+                "        pathlib.Path(out_f).write_text(\n"
+                "            f' NSTEP = {nstlim:8d}   TIME(PS) = {nstlim * 0.001:10.3f}  TEMP(K) =   300.00\\n'\n"
+                "            ' Etot   =    -100.0000  EKtot   =      10.0000  EPtot      =    -110.0000\\n'\n"
+                "        )\n"
+                "    elif mode == 'md_nan' and in_f.startswith('prod_part'):\n"
+                "        pathlib.Path(out_f).write_text(\n"
+                "            f' NSTEP = {nstlim:8d}   TIME(PS) = {nstlim * 0.001:10.3f}  TEMP(K) =   300.00\\n'\n"
+                "            ' Etot   =          NaN  EKtot   =          NaN  EPtot      =          NaN\\n'\n"
+                "            '| Final Performance Info:\\n'\n"
+                "            '|           Run   done at 12:41:42.664  on 12/08/2026\\n'\n"
+                "        )\n"
+                "    elif mode == 'md_bomb' and in_f.startswith('prod_part'):\n"
+                "        pathlib.Path(out_f).write_text(\n"
+                "            f' NSTEP = {nstlim:8d}   TIME(PS) = {nstlim * 0.001:10.3f}\\n'\n"
+                "            'SANDER BOMB in subroutine qm_check_periodic\\n'\n"
+                "            '|           Run   done at 12:41:42.664  on 12/08/2026\\n'\n"
+                "        )\n"
+                "    else:\n"
+                "        pathlib.Path(out_f).write_text(\n"
+                "            f' NSTEP = {nstlim:8d}   TIME(PS) = {nstlim * 0.001:10.3f}  TEMP(K) =   300.12  PRESS =     0.0\\n'\n"
+                "            ' Etot   =    -100.1234  EKtot   =      10.0000  EPtot      =    -110.1234\\n'\n"
+                "            '      A V E R A G E S   O V E R      30 S T E P S\\n'\n"
+                "            f' NSTEP = {nstlim:8d}   TIME(PS) = {nstlim * 0.001:10.3f}  TEMP(K) =   300.00  PRESS =     0.0\\n'\n"
+                "            ' Etot   =    -100.1000  EKtot   =      10.0000  EPtot      =    -110.1000\\n'\n"
+                "            '      R M S  F L U C T U A T I O N S\\n'\n"
+                "            '   5.  TIMINGS\\n'\n"
+                "            '| Final Performance Info:\\n'\n"
+                "            '|           Run   done at 12:41:42.664  on 12/08/2026\\n'\n"
+                "        )\n"
+                "    if mode == 'md_bad_nc' and in_f.startswith('prod_part'):\n"
+                "        pathlib.Path(r_f).write_bytes(b'CDF\\x02corrupted_bytes')\n"
+                "    else:\n"
+                "        write_nc(r_f, with_vel=True)\n"
+                "if dump_f:\n"
+                "    pathlib.Path(dump_f).write_text('\\n'.join(f'{s:8d} -2.100' for s in range(0, nstlim, 10)) + '\\n')\n",
+                encoding="utf-8",
+            )
+            mock_sander.chmod(0o755)
+
+            base_cmd = [
+                str(runner), "gas", "w04",
+                "--parts-to-run", "1",
+                "--sander", str(mock_sander),
+                "--emle-server", str(mock_srv),
+                "--prmtop", str(REPO_ROOT / "system" / "gas.prmtop"),
+                "--init-rst7", str(REPO_ROOT / "system" / "gas.rst7"),
+            ]
+
+            # 1. Minimization failure guards (missing FINAL RESULTS, SANDER BOMB, NaN)
+            for bad_min_mode in ("min_no_final", "min_bomb", "min_nan"):
+                env = os.environ.copy()
+                env["MOCK_A24_MODE"] = bad_min_mode
+                res_bad = subprocess.run(base_cmd, env=env, capture_output=True, text=True)
+                self.assertNotEqual(res_bad.returncode, 0, msg=f"Expected failure for {bad_min_mode}")
+                self.assertFalse((w4 / "min_done.json").exists(), msg=f"min_done.json written for {bad_min_mode}")
+
+            # 2. Normal AmberTools 24.8 min + eq + prod_part01 (NO 'Total wall time', NetCDF CDF\x02 .rst7 outputs)
+            res_ok = subprocess.run(base_cmd, capture_output=True, text=True)
+            self.assertEqual(res_ok.returncode, 0, msg=res_ok.stderr + res_ok.stdout)
+            self.assertTrue((w4 / "min_done.json").is_file())
+            self.assertTrue((w4 / "eq_done.json").is_file())
+            self.assertTrue((w4 / "part01_done.json").is_file())
+            p1_done_ok = json.loads((w4 / "part01_done.json").read_text(encoding="utf-8"))
+            self.assertEqual(p1_done_ok["prmtop_sha256"], d_prepare.sha256_file(REPO_ROOT / "system" / "gas.prmtop"))
+            self.assertEqual(p1_done_ok["disang_sha256"], d_prepare.sha256_file(w4 / "disang.rst"))
+            self.assertEqual((w4 / "prod_part01.rst7").read_bytes()[:4], b"CDF\x02")
+            self.assertNotIn("Total wall time", (w4 / "min.out").read_text(encoding="utf-8"))
+            self.assertNotIn("Total wall time", (w4 / "eq.out").read_text(encoding="utf-8"))
+            self.assertNotIn("Total wall time", (w4 / "prod_part01.out").read_text(encoding="utf-8"))
+
+            # 2b. Run part02 cleanly, then verify explicit --part 1 refuses to overwrite while part02_done.json exists
+            res_p2 = subprocess.run(base_cmd, capture_output=True, text=True)
+            self.assertEqual(res_p2.returncode, 0, msg=res_p2.stderr + res_p2.stdout)
+            self.assertTrue((w4 / "part02_done.json").is_file())
+            res_overwrite = subprocess.run(base_cmd + ["--part", "1"], capture_output=True, text=True)
+            self.assertNotEqual(res_overwrite.returncode, 0)
+            self.assertIn("refusing to rerun part 01", res_overwrite.stderr)
+            # Clean part02 so step 3 below exercises failure guards on part02
+            for f in ("part02_done.json", "prod_part02.rst7", "prod_part02.out", "prod_part02.nc", "rc_prod_part02.dat"):
+                (w4 / f).unlink(missing_ok=True)
+
+            # 3. MD failure guards on part02 (short NSTEP with valid footer, missing footer, NaN, SANDER BOMB, corrupt NetCDF rst7)
+            for bad_md_mode in ("md_short_nstep", "md_no_footer", "md_nan", "md_bomb", "md_bad_nc"):
+                env = os.environ.copy()
+                env["MOCK_A24_MODE"] = bad_md_mode
+                res_bad = subprocess.run(base_cmd, env=env, capture_output=True, text=True)
+                self.assertNotEqual(res_bad.returncode, 0, msg=f"Expected failure for {bad_md_mode}")
+                self.assertFalse((w4 / "part02_done.json").exists(), msg=f"part02_done.json written for {bad_md_mode}")
+
+            # 4. Direct start from a Stage B1 NetCDF (CDF\x02) init.rst7 WITH vs WITHOUT velocities (--skip-min --skip-eq)
+            for with_vel, expected_irest in ((True, "irest=1, ntx=5"), (False, "irest=0, ntx=1")):
+                run_nc_init = td_path / f"run_nc_init_{with_vel}"
+                nc_init = td_path / f"b1_init_{with_vel}.rst7"
+                with netcdf_file(str(nc_init), "w", version=2) as nc:
+                    nc.createDimension("atom", 2)
+                    nc.createDimension("spatial", 3)
+                    v = nc.createVariable("coordinates", "d", ("atom", "spatial"))
+                    v[:] = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]])
+                    if with_vel:
+                        vv = nc.createVariable("velocities", "d", ("atom", "spatial"))
+                        vv[:] = np.zeros((2, 3))
+                d_prepare.prepare(d_prepare.parse_args([
+                    "--rc-json", str(REAL_RC_JSON),
+                    "--outdir", str(run_nc_init),
+                    "--phase", "gas",
+                    "--windows", "4",
+                    "--run-id", f"d1_nc_{int(with_vel)}",
+                    "--mace-model", str(model_a),
+                    "--emle-model", str(emle_mat),
+                    "--min-steps", "0",
+                    "--eq-steps", "0",
+                    "--prod-steps", "30",
+                    "--dumpave-stride", "10",
+                    "--capture-stride", "10",
+                ]))
+                res_nc = subprocess.run(
+                    [
+                        str(run_nc_init / "run_window.sh"), "gas", "w04",
+                        "--skip-min", "--skip-eq",
+                        "--parts-to-run", "1",
+                        "--sander", str(mock_sander),
+                        "--emle-server", str(mock_srv),
+                        "--prmtop", str(REPO_ROOT / "system" / "gas.prmtop"),
+                        "--init-rst7", str(nc_init),
+                    ],
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(res_nc.returncode, 0, msg=res_nc.stderr + res_nc.stdout)
+                p1_in = (run_nc_init / "gas" / "w04" / "prod_part01.in").read_text(encoding="utf-8")
+                self.assertIn(expected_irest, p1_in)
+                p1_done = json.loads((run_nc_init / "gas" / "w04" / "part01_done.json").read_text(encoding="utf-8"))
+                self.assertEqual(p1_done["irest"], 1 if with_vel else 0)
 
 
 if __name__ == "__main__":
