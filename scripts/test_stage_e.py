@@ -257,6 +257,56 @@ def main():
                         float("# barrier" in buf.getvalue() and "UNAVAILABLE" not in buf.getvalue()
                               and "nan" in buf.getvalue()), 1.0, 0)  # errors are NaN, not a crash
 
+        # basin-truncation screen (proposal #42): a plateau running to the first centre is UNRESOLVED,
+        # a basin with a wall inside the grid passes, and missing information is never a pass
+        xs = np.arange(-2.5, 0.0, 0.05)
+        kt = pmf.KB * 300.0
+        wall = 0.5 * 40.0 * (xs + 1.8) ** 2   # minimum at -1.8: 0.7 A inside the first centre, steep wall
+        flat = np.zeros_like(xs)               # plateau to the edge, like the B1 gas PMF
+        d_wall, d_flat = pmf.edge_diagnostic(xs, wall, -2.5, kT=kt), pmf.edge_diagnostic(xs, flat, -2.5, kT=kt)
+        ok &= check("edge rise of a walled basin is large", float(d_wall["rise"] > 3 * kt), 1.0, 0)
+        ok &= check("walled basin passes the screen with resolved bootstrap bounds",
+                    float(pmf.coverage_verdict(d_wall, np.full(50, d_wall["rise"]), kt)[0]), 1.0, 0)
+        ok &= check("plateau to the first centre is UNRESOLVED",
+                    float(not pmf.coverage_verdict(d_flat, np.full(50, d_flat["rise"]), kt)[0]), 1.0, 0)
+        ok &= check("no bootstrap replicates is UNRESOLVED, not a pass",
+                    float(not pmf.coverage_verdict(d_wall, [], kt)[0]), 1.0, 0)
+        ok &= check("unsampled reactant region is UNRESOLVED",
+                    float(not pmf.coverage_verdict(pmf.edge_diagnostic(xs, np.where(xs < -2.2, np.nan, wall), -2.5, kT=kt), [1.0] * 50, kt)[0]), 1.0, 0)
+        near = pmf.edge_diagnostic(xs, 0.5 * 40.0 * (xs + 2.4) ** 2, -2.5, kT=kt)  # minimum 0.1 A from the edge
+        ok &= check("minimum within 0.3 A of the first centre is UNRESOLVED even with a wall",
+                    float(not pmf.coverage_verdict(near, np.full(50, 99.0), kt)[0]), 1.0, 0)
+        # histogram cropped at the left (narrow --range): one surviving bin must not stand in for the band
+        xc = np.arange(-2.325, 0.0, 0.05)  # first bin edge at -2.35, first centre at -2.50
+        wallc = 20.0 * (xc + 1.825) ** 2
+        ok &= check("cropped histogram (edge band partly outside) is UNRESOLVED, not a false pass",
+                    float(pmf.edge_diagnostic(xc, wallc, -2.5, kT=kt) is None
+                          and not pmf.coverage_verdict(pmf.edge_diagnostic(xc, wallc, -2.5, kT=kt), [50.0] * 50, kt)[0]), 1.0, 0)
+        ok &= check("control: the same wall with bins that reach the first centre passes",
+                    float(pmf.coverage_verdict(pmf.edge_diagnostic(np.arange(-2.475, 0.0, 0.05), 20.0 * (np.arange(-2.475, 0.0, 0.05) + 1.825) ** 2, -2.5, kT=kt),
+                                               [50.0] * 50, kt)[0]), 1.0, 0)
+        # lowest planned window without frames: judged against the planned grid, never passes
+        keep = win46 != 0
+        r_low = reweight.reweighted_pmf(rc46[keep], win46[keep], centers46, np.full(46, 100.0),
+                                        np.zeros(int(keep.sum())), kt, pmf.edges_for(rc46[keep]), 25, 0)
+        okl, why, _ = r_low["coverage_ml"]
+        ok &= check("empty lowest planned window: coverage UNRESOLVED and names the window",
+                    float((not okl) and any("planned lowest window" in x for x in why)
+                          and (not r_low["coverage_dft"][0])), 1.0, 0)
+        # the CLI states the verdict; the full-basin synthetic grid must print one of the two lines
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            pmf.main([path3, "--bootstrap", "25"])
+        ok &= check("pmf.py CLI prints a reactant-basin coverage line",
+                    float("# reactant-basin coverage" in buf.getvalue()), 1.0, 0)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            pmf.main([path3, "--bootstrap", "0"])
+        ok &= check("CLI reports the edge resolved count out of the resamples (0/0 here)",
+                    float("# edge resolved in 0/0 resamples" in buf.getvalue()), 1.0, 0)
+        ok &= check("--bootstrap 0 gives UNRESOLVED coverage (no resamples), not a pass",
+                    float("UNRESOLVED" in buf.getvalue()), 1.0, 0)
+
     print("ALL PASSED" if ok else "SOME CHECKS FAILED")
     return 0 if ok else 1
 

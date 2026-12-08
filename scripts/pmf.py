@@ -140,15 +140,65 @@ def barrier(x, F, ts_window=DEFAULT_TS_WINDOW):
     return bar, x[i_ts], dg
 
 
+EDGE_BAND = 0.2      # A, lower edge band [first centre, first centre + band)
+EDGE_UPPER = -1.0    # A, the reactant region examined ends here (before the TS)
+EDGE_MIN_MARGIN = 0.3  # A, the reactant minimum must be at least this far inside the first centre
+EDGE_MIN_VALID = 20  # bootstrap replicates needed before a percentile bound is quoted
+
+
+def edge_diagnostic(x, F, lower, upper=EDGE_UPPER, band=EDGE_BAND, kT=KB * 300.0):
+    """Truncated-basin screen (proposal #42, validation/reactant_coverage): how much higher is the
+    density-averaged F of the lowest edge band than the reactant minimum?  Descriptive, not proof
+    of conformational coverage. Returns None when the reactant region is not fully sampled."""
+    x = np.asarray(x)
+    F = np.asarray(F, float)
+    # The histogram itself must span the edge band and the reactant interval: bins cropped out by a
+    # narrow --range are invisible to the finite-bin check below, and a lone surviving bin would
+    # stand in for the whole band.
+    half = 0.5 * float(np.median(np.diff(x))) if len(x) > 1 else 0.0
+    if len(x) < 2 or x[0] - half > lower + 1e-9 or x[-1] + half < upper - 1e-9:
+        return None
+    r = (x >= lower) & (x <= upper)
+    e = r & (x < lower + band)
+    if not r.any() or not e.any() or not np.isfinite(F[r]).all():
+        return None
+    i = np.flatnonzero(r)[np.argmin(F[r])]
+    edge_F = -kT * (logsumexp(-F[e] / kT) - math.log(e.sum()))
+    return {"minimum_rc": float(x[i]), "margin": float(x[i] - lower), "rise": float(edge_F - F[i])}
+
+
+def coverage_verdict(central, rises, kT, min_valid=EDGE_MIN_VALID):
+    """Returns (ok, reasons). The screen passes only if the reactant region is sampled, the minimum
+    is >= 0.3 A inside the first centre, and the lower end (2.5%) of the 95% bootstrap interval of the edge rise
+    exceeds 3 kT. Missing information is unresolved, never a pass."""
+    if central is None:
+        return False, ["the histogram does not span the lower edge band and the reactant region, "
+                       "or that region is not fully sampled"], 0
+    reasons = []
+    if central["margin"] < EDGE_MIN_MARGIN:
+        reasons.append(f"reactant minimum at {central['minimum_rc']:.2f} A is only {central['margin']:.2f} A "
+                       f"inside the first centre (need >= {EDGE_MIN_MARGIN})")
+    rises = np.asarray(rises, float)
+    rises = rises[np.isfinite(rises)]
+    n_res = int(len(rises))
+    if len(rises) < min_valid:
+        reasons.append(f"only {len(rises)} bootstrap replicates resolved the edge (need >= {min_valid})")
+    else:
+        lo = float(np.percentile(rises, 2.5))
+        if lo <= 3.0 * kT:
+            reasons.append(f"edge rise {central['rise']:.2f} kcal/mol, lower bound of the 2.5-97.5% interval {lo:.2f} <= 3 kT = {3.0 * kT:.2f}")
+    return not reasons, reasons, n_res
+
+
 def bootstrap(rc, window, centers, kappas, kT, edges, weights=None, n_boot=100,
-              seed=0, ts_window=DEFAULT_TS_WINDOW):
+              seed=0, ts_window=DEFAULT_TS_WINDOW, lower=None):
     """Resample frames within each window. Returns dict with F and barrier errors."""
     rng = np.random.default_rng(seed)
     rc = np.asarray(rc, float)
     window = np.asarray(window, int)
     w = None if weights is None else np.asarray(weights, float)
     per_window = [np.flatnonzero(window == i) for i in range(len(centers))]
-    Fs, bars, n_failed = [], [], 0
+    Fs, bars, n_failed, rises = [], [], 0, []
     for _ in range(n_boot):
         pick = np.concatenate([rng.choice(ix, len(ix)) for ix in per_window])
         try:
@@ -160,9 +210,12 @@ def bootstrap(rc, window, centers, kappas, kT, edges, weights=None, n_boot=100,
             n_failed += 1
             Fs.append(np.full(len(edges) - 1, np.nan))
             bars.append(np.nan)
+            rises.append(np.nan)
             continue
         Fs.append(F)
         bars.append(barrier(x, F, ts_window)[0])
+        diag = None if lower is None else edge_diagnostic(x, F, lower, kT=kT)
+        rises.append(np.nan if diag is None else diag["rise"])
     Fs = np.array(Fs).reshape(int(n_boot), len(edges) - 1)  # (0, nbins) when n_boot == 0
     Fs[~np.isfinite(Fs)] = np.nan
     bars = np.array(bars)
@@ -173,7 +226,8 @@ def bootstrap(rc, window, centers, kappas, kT, edges, weights=None, n_boot=100,
     # Resamples with an unresolved barrier are not hidden: n_valid / n_boot is reported.
     barrier_err = float(np.std(valid, ddof=1)) if len(valid) > 1 else np.nan
     return {"F_err": F_err, "barrier_err": barrier_err, "barriers": bars,
-            "n_valid": int(len(valid)), "n_boot": int(n_boot), "n_failed": int(n_failed)}
+            "n_valid": int(len(valid)), "n_boot": int(n_boot), "n_failed": int(n_failed),
+            "edge_rises": np.array(rises, float)}
 
 
 def resolve_temperature(arg, data):
@@ -204,7 +258,17 @@ def load_npz(path):
     return {k: d[k] for k in d.files}
 
 
-def report(x, F, F_err, bar, ts_rc, dg, bar_err, n_valid=None, n_boot=None, n_failed=0):
+def print_coverage(tag, verdict, n_boot=None):
+    ok, reasons, n_res = verdict
+    if ok:
+        print(f"# reactant-basin coverage{tag}: screen passed (descriptive; not proof of conformational coverage)")
+    else:
+        print(f"# reactant-basin coverage{tag}: UNRESOLVED - the barrier may be a lower bound: " + "; ".join(reasons))
+    if n_boot is not None:
+        print(f"# edge resolved in {n_res}/{n_boot} resamples{tag} (the percentile bound is conditional on these)")
+
+
+def report(x, F, F_err, bar, ts_rc, dg, bar_err, n_valid=None, n_boot=None, n_failed=0, coverage=None):
     print("# rc[A]  F[kcal/mol]  err[kcal/mol]")
     for xi, fi, ei in zip(x, F, F_err):
         print(f"{xi:8.3f} {fi:10.3f} {ei:10.3f}")
@@ -216,6 +280,8 @@ def report(x, F, F_err, bar, ts_rc, dg, bar_err, n_valid=None, n_boot=None, n_fa
         print(f"# valid bootstrap barriers: {n_valid}/{n_boot}")
         if n_failed:
             print(f"# resamples that left a window without samples in the histogram: {n_failed}/{n_boot}")
+    if coverage is not None:
+        print_coverage("", coverage, n_boot)
     print(f"# reaction free energy = {dg:.2f} kcal/mol")
 
 
@@ -245,9 +311,11 @@ def main(argv=None):
     x, F, _ = wham(d["rc"], d["window"], d["centers"], d["kappas"], kT, edges)
     bar, ts_rc, dg = barrier(x, F, tuple(args.ts_window))
     bs = bootstrap(d["rc"], d["window"], d["centers"], d["kappas"], kT, edges,
-                   n_boot=args.bootstrap, seed=args.seed, ts_window=tuple(args.ts_window))
+                   n_boot=args.bootstrap, seed=args.seed, ts_window=tuple(args.ts_window),
+                   lower=float(np.min(d["centers"])))
+    verdict = coverage_verdict(edge_diagnostic(x, F, float(np.min(d["centers"])), kT=kT), bs["edge_rises"], kT)
     report(x, F, bs["F_err"], bar, ts_rc, dg, bs["barrier_err"], bs["n_valid"], bs["n_boot"],
-           bs["n_failed"])
+           bs["n_failed"], verdict)
 
 
 if __name__ == "__main__":
