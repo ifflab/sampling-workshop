@@ -5,3 +5,5 @@
 /models/stage-c-gas-v2/*.json text eol=lf
 /models/stage-c-gas-v2/*.csv text eol=lf
 /models/stage-c-gas-v2/state_dict.npz -text
+/validation/stage_d_gas_v2_w21/*.csv text eol=lf
+/validation/stage_d_gas_v2_w21/analyze.py text eol=lf
