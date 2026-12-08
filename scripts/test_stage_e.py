@@ -127,7 +127,7 @@ def main():
     r5 = reweight.reweighted_pmf(rc[has], win[has], CENTERS, KAPPA, dE[has], KT, edges, 10, 0, TS_WINDOW)
     ok &= check("PMF still works without window 5", r5["barrier_dft"], analytic_barrier(lambda t: V(t) + dE_of(t)), 0.7)
 
-    # 8. issue #30 (KunYang0615): an empty window in ONE bootstrap resample must not abort the run
+    # 8. issue #30: an empty window in ONE bootstrap resample must not abort the run
     with tempfile.TemporaryDirectory() as tmp:
         fx = os.path.join(tmp, "fixture.npz")
         np.savez(fx, rc=[0., 2., -1., -1., 1.], window=[0, 0, 1, 1, 1], centers=[0., -0.5],
@@ -158,6 +158,22 @@ def main():
                             np.array([1., 1.]), KT, pmf.make_edges(-1.5, 1.5, 3), None, 20, 0, (-.25, .25))
         ok &= check("bootstrap bookkeeping: failed + resolved never exceeds attempted",
                     float(bsf["n_failed"] >= 1 and bsf["n_valid"] + bsf["n_failed"] <= bsf["n_boot"]), 1.0, 0)
+
+    # 9. only the empty-window condition is swallowed in a resample; other errors stay visible
+    ok &= check("EmptyWindowError is a ValueError (old callers keep working)", float(issubclass(pmf.EmptyWindowError, ValueError)), 1.0, 0)
+    real_wham = pmf.wham
+    def broken(*a, **k):
+        raise ValueError("malformed input")
+    pmf.wham = broken
+    try:
+        pmf.bootstrap(np.array([0., 2., -1., -1., 1.]), np.array([0, 0, 1, 1, 1]), np.array([0., -0.5]),
+                      np.array([1., 1.]), KT, pmf.make_edges(-1.5, 1.5, 3), None, 3, 0, (-.25, .25))
+        other_visible = False
+    except ValueError as exc:
+        other_visible = "malformed input" in str(exc)
+    finally:
+        pmf.wham = real_wham
+    ok &= check("a non-empty-window ValueError inside a resample is not swallowed", float(other_visible), 1.0, 0)
 
     print("ALL PASSED" if ok else "SOME CHECKS FAILED")
     return 0 if ok else 1

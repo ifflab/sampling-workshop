@@ -203,7 +203,7 @@ def main():
                 txt += open(os.path.join(tmp, name)).read()
         check("no absolute path in the written text files", tmp not in txt and "/Users/" not in txt)
 
-    # 7. ensemble declaration and snapshot digest (review of PR #17 by KunYang0615)
+    # 7. ensemble declaration and snapshot digest (review of PR #17)
     f, m, p = water_data(4)
     dig = {fid: mk.snapshot_digest([6], f[k]["pos"], *p[fid]) for k, fid in enumerate(p)}
     md = {fid: {**m[fid], "snapshot_sha256": dig[fid]} for fid in m}
@@ -247,7 +247,7 @@ def main():
         check("duplicate IDs in an npz ML table refused",
               raises(lambda: mk.read_ml_table(os.path.join(tmp, "dup.npz")), "duplicate"))
 
-    # 8. --rc-json (stage A schema given by ElliotWChan in #12) and the stored temperature
+    # 8. --rc-json (stage A schema, announced in #12) and the stored temperature
     import json
     def rc_doc(k_h=100.0, k_a=50.0, centers=None, temp=300.0, formula="E = 0.5 * k_harmonic * (RC - RC0)^2"):
         return {"umbrella": {"centers": list(CENTERS if centers is None else centers),

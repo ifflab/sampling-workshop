@@ -30,6 +30,10 @@ KB = 0.0019872041  # kcal / (mol K)
 DEFAULT_TS_WINDOW = (-1.0, 0.5)  # A, where the barrier top is searched
 
 
+class EmptyWindowError(ValueError):
+    """A window has no (weighted) sample inside the histogram range."""
+
+
 def make_edges(lo, hi, nbins):
     return np.linspace(lo, hi, nbins + 1)
 
@@ -52,7 +56,7 @@ def wham(rc, window, centers, kappas, kT, edges, weights=None, tol=1e-9, max_ite
     n_b = np.bincount(idx[ok], weights=a[ok], minlength=len(xb))
     n_i = np.bincount(window[ok], weights=a[ok], minlength=nwin)
     if np.any(n_i <= 0):
-        raise ValueError("a window has no (weighted) samples inside the histogram range")
+        raise EmptyWindowError("a window has no (weighted) samples inside the histogram range")
 
     bias = 0.5 * kappas[:, None] * (xb[None, :] - centers[:, None]) ** 2 / kT  # (W, B), in kT
     log_n_i = np.log(n_i)
@@ -127,7 +131,7 @@ def bootstrap(rc, window, centers, kappas, kT, edges, weights=None, n_boot=100,
         try:
             x, F, _ = wham(rc[pick], window[pick], centers, kappas, kT, edges,
                            None if w is None else w[pick])
-        except ValueError:
+        except EmptyWindowError:
             # A resample can leave a window without any (weighted) sample inside the histogram.
             # It is one invalid replicate (counted), not a failure of the central fit.
             n_failed += 1
