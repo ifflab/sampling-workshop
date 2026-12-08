@@ -9,8 +9,11 @@ grid. The "DFT/MM" potential is V + dE(x) with a Gaussian bump dE at the barrier
 The WHAM / reweighted barriers must match the analytic ones from the grid.
 """
 
+import contextlib
+import io
 import os
 import sys
+import tempfile
 
 import numpy as np
 
@@ -123,6 +126,38 @@ def main():
     ok &= check("empty window -> N = 0 and NaN dF", float(corr5[5, 4] == 0 and np.isnan(corr5[5, 0])), 1.0, 0)
     r5 = reweight.reweighted_pmf(rc[has], win[has], CENTERS, KAPPA, dE[has], KT, edges, 10, 0, TS_WINDOW)
     ok &= check("PMF still works without window 5", r5["barrier_dft"], analytic_barrier(lambda t: V(t) + dE_of(t)), 0.7)
+
+    # 8. issue #30 (KunYang0615): an empty window in ONE bootstrap resample must not abort the run
+    with tempfile.TemporaryDirectory() as tmp:
+        fx = os.path.join(tmp, "fixture.npz")
+        np.savez(fx, rc=[0., 2., -1., -1., 1.], window=[0, 0, 1, 1, 1], centers=[0., -0.5],
+                 kappas=[1., 1.], dE=np.zeros(5), temperature=300.)
+        args = ["--range", "-1.5", "1.5", "--bins", "3", "--ts-window", "-.25", ".25", "--seed"]
+        outs = {}
+        for tool, mod in (("pmf", pmf), ("reweight", reweight)):
+            for seed in ("0", "1"):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    mod.main([fx, "--bootstrap", "1"] + args + [seed])  # must not raise
+                outs[(tool, seed)] = buf.getvalue()
+        for tool in ("pmf", "reweight"):
+            o0, o1 = outs[(tool, "0")], outs[(tool, "1")]
+            ok &= check(f"{tool}.py seed 0 (draw loses a window): central barrier 0.51 kept, replicate counted invalid",
+                        float("0.51" in o0 and "0/1" in o0 and "without samples in the histogram" in o0 and "1/1" in o0), 1.0, 0)
+            ok &= check(f"{tool}.py seed 1 (all windows kept): 0.51 and 1/1 valid, no failure line",
+                        float("0.51" in o1 and "valid bootstrap barriers" in o1 and "1/1" in o1
+                              and "without samples" not in o1), 1.0, 0)
+        # the central fit stays strict: a window with no sample in the range is still an error
+        try:
+            pmf.main([fx, "--range", "0.5", "1.5", "--bins", "3", "--bootstrap", "1"])
+            central_raises = False
+        except ValueError:
+            central_raises = True
+        ok &= check("a central fit with an empty window still raises", float(central_raises), 1.0, 0)
+        bsf = pmf.bootstrap(np.array([0., 2., -1., -1., 1.]), np.array([0, 0, 1, 1, 1]), np.array([0., -0.5]),
+                            np.array([1., 1.]), KT, pmf.make_edges(-1.5, 1.5, 3), None, 20, 0, (-.25, .25))
+        ok &= check("bootstrap bookkeeping: failed + resolved never exceeds attempted",
+                    float(bsf["n_failed"] >= 1 and bsf["n_valid"] + bsf["n_failed"] <= bsf["n_boot"]), 1.0, 0)
 
     print("ALL PASSED" if ok else "SOME CHECKS FAILED")
     return 0 if ok else 1
