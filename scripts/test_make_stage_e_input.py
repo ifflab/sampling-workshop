@@ -234,6 +234,9 @@ def main():
     f2[1]["pos"][0, 0] += 0.01
     check("moved solute atom with unchanged rc refused (fixture)",
           raises(lambda: mk.build(f2, md, p, CENTERS, KAPPA, "random"), "snapshot digest differs"))
+    check("snapshot_digest pinned test vector (stage C depends on this serialisation)",
+          mk.snapshot_digest([6, 8], [[0, 0, 0], [1.5, 0, 0.25]], [0.5, -0.5], [[2, 0, 0], [0, 2, 0]])
+          == "314109d226f18d12c5948fb706b0a13dbac1b16a00a7ec9dd6a1e6f00aae98d2")
     check("digest depends on atom order/numbers",
           mk.snapshot_digest([6, 8], np.zeros((2, 3))) != mk.snapshot_digest([8, 6], np.zeros((2, 3))))
     bad = {k: dict(v) for k, v in m.items()}
