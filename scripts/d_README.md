@@ -13,16 +13,21 @@ End-to-end Stage D workflow (Proposal #33) for running restartable Amber `sander
 
 ## 1. Prepare Umbrella Sampling Inputs
 
-Gas windows can run the published Stage C tensor weights on CPU or CUDA. Use
-`--phase gas --mace-model models/stage-c-gas-v1/weights.json --mace-commit <model-commit>`
+Gas and water windows can load the published Stage C numeric weights. Use
+`--phase gas`, `--phase water` or `--phase both` with
+`--mace-model models/stage-c-gas-v1/weights.json --mace-commit <model-commit>`
 with `d_prepare.py`. Keep `weights.json` and `state_dict.npz` together in the source directory.
 Preparation validates the archive digest and stages both files under the run directory
-with the gas callback and its loader. The gas server reconstructs MACE from those files
+with the callbacks and their loader. The gas server reconstructs MACE from those files
 and returns total vacuum energy and its gradient. The run manifest records the descriptor
 SHA-256 as `mace_model_sha256` and the archive SHA-256 as `mace_weights_sha256`.
 Each restart marker carries the descriptor digest, which also binds the expected archive
 digest. The runner verifies the adjacent archive before accepting a restart.
-Water windows use the existing EMLE `backend: mace` model interface.
+For water, the numeric callback returns MACE's direct vacuum interaction energy (elemental
+offsets excluded) and its QM gradient. EMLE evaluates the static and induced energy and
+all QM and MM gradients using the ordered point charges passed by sander. The default field
+convention is `sander_atomwise_12A`. A native water model uses EMLE's `backend: mace`
+with the same energy origin. See the [fixed-input water comparisons](../validation/stage_d_water_weights/README.md).
 
 In a CPU check with AmberTools 24, EMLE engine 2.2.0.dev7, MACE 0.3.17 and float32,
 the gas callback completed two four-step parts at 1 fs in window w04. On all eight
@@ -86,7 +91,7 @@ Each production part `NN` writes isolated outputs (`prod_partNN.in`, `prod_partN
 1. **Short-path `orca` shim**: `sander`'s Fortran `qm2_extern_util_module` truncates `which orca` at ~80 characters. `run_window.sh` creates a temporary `/tmp/emle_orca_XXXXXX/orca` wrapper (cleaned up via `trap EXIT`) so deeply nested run directories never trigger truncation.
 2. **Server TCP port via `EMLE_PORT`**: `emle-server`'s `--port` CLI flag is string-typed in `argparse`, which causes `sock.bind()` to fail inside a bare `except:`. `run_window.sh` picks a free localhost port via `connect_ex` and passes it strictly through the `EMLE_PORT` environment variable (which `emle-server` casts to `int`).
 3. **Offline HPC nodes**: `run_window.sh` exports `EMLE_NO_RESOURCE_CHECK=1` so `emle` does not attempt a `git pull` on compute nodes without internet access, and `PYTHONUNBUFFERED=1` for reliable server readiness detection.
-4. **Gas phase (`len(xyz_mm) == 0`)**: `emle-engine 1.0.0+660` has an upstream bug at `emle/calculator.py:1378` (`xyz_mm.cpu().numpy()` missing `.detach()` when `dE_dxyz_mm is None` in the built-in `MACEEMLE` branch). Gas windows use `emle-server`'s official `external_backend: d_orca_capture.mace_vacuum_backend` callback (evaluated via Stage C's `MACECalculator`), which cleanly takes the `len(xyz_mm) == 0` vacuum path with zero embedding and works on both CPU and CUDA. Water windows use `backend: mace` (TorchScript `MACEEMLE`).
+4. **Gas phase (`len(xyz_mm) == 0`)**: `emle-engine 1.0.0+660` has an upstream bug at `emle/calculator.py:1378` (`xyz_mm.cpu().numpy()` missing `.detach()` when `dE_dxyz_mm is None` in the built-in `MACEEMLE` branch). Gas windows use `emle-server`'s official `external_backend: d_orca_capture.mace_vacuum_backend` callback (evaluated via Stage C's `MACECalculator`), which cleanly takes the `len(xyz_mm) == 0` vacuum path with zero embedding and works on both CPU and CUDA. Water windows use the corresponding numeric water callback or native MACEEMLE, as described above.
 
 ---
 
