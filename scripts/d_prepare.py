@@ -804,6 +804,20 @@ export EMLE_GAS_DEVICE="${DEVICE_OVR:-$META_DEVICE}"
 export EMLE_GAS_DTYPE="${META_DTYPE:-float32}"
 export PATH="$TMP_BIN:$PATH"
 
+# Verify the adjacent tensor archive before starting the server or reusing restart markers.
+if [[ "${EMLE_GAS_MACE_MODEL,,}" == *.json ]]; then
+  if [ "$PHASE" != gas ]; then
+    echo "ERROR: the Stage C JSON weights descriptor requires the gas-phase backend" >&2
+    exit 1
+  fi
+  "$PYTHON_BIN" - "$RUN_ROOT" "$EMLE_GAS_MACE_MODEL" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+from c_mace_weights import verify_descriptor
+verify_descriptor(sys.argv[2])
+PY
+fi
+
 # Compute exact runtime provenance (SHA-256 of effective rc.json, MACE model, EMLE model, prmtop, disang.rst).
 eval "$("$PYTHON_BIN" - "$RUN_ROOT" "$ORIG_PWD" "$EMLE_CFG" "$EMLE_GAS_MACE_MODEL" "$EMLE_SERVER_BIN" "$PRMTOP" "disang.rst" <<'PY'
 import hashlib, os, pathlib, shlex, shutil, subprocess, sys
@@ -1518,6 +1532,14 @@ def prepare(args):
     n_windows = len(centers)
     win_indices = parse_window_selection(args.windows, n_windows)
     phases = ["gas", "water"] if args.phase == "both" else [args.phase]
+    mace_model_path = Path(args.mace_model)
+    weights = None
+    if mace_model_path.suffix.lower() == ".json":
+        if phases != ["gas"]:
+            raise ValueError("The Stage C JSON weights descriptor requires --phase gas")
+        from c_mace_weights import verify_descriptor
+
+        weights = verify_descriptor(mace_model_path)["weights"]
 
     # Resolve --init-dir per-window restarts up front and FAIL FAST if ANY requested window is missing
     init_dir = Path(args.init_dir) if args.init_dir else None
@@ -1610,9 +1632,25 @@ def prepare(args):
         shutil.copy2(src_capture, dst_capture)
         dst_capture.chmod(dst_capture.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
-    # Resolve model hashes
-    mace_model_path = Path(args.mace_model)
+    # Keep the loader with the gas plugin, including when a model is supplied at runtime.
+    helper = src_capture.with_name("c_mace_weights.py")
+    dest_helper = outdir / helper.name
+    if "gas" in phases and helper.resolve() != dest_helper.resolve() and (helper.is_file() or weights is not None):
+        shutil.copyfile(helper, dest_helper)
+
     mace_sha256 = sha256_file(mace_model_path) if mace_model_path.is_file() else None
+    if weights is not None:
+        # The descriptor digest identifies both constructor settings and the validated archive digest.
+        model_dir = outdir / "mace_weights" / mace_sha256
+        model_dir.mkdir(parents=True, exist_ok=True)
+        for name in (mace_model_path.name, weights["file"]):
+            source, target = mace_model_path.with_name(name), model_dir / name
+            if source.resolve() != target.resolve():
+                shutil.copyfile(source, target)
+        mace_model_path = model_dir / mace_model_path.name
+        verify_descriptor(mace_model_path)
+        if sha256_file(mace_model_path) != mace_sha256:
+            raise ValueError("Stage C descriptor changed while staging gas weights")
     emle_info = _resolve_emle_model_info(args.emle_model)
 
     # Write shared runner script
@@ -1712,7 +1750,8 @@ def prepare(args):
                 encoding="utf-8",
             )
 
-            mace_ref = _relative_or_given(mace_model_path, wdir)
+            mace_ref = (Path(os.path.relpath(mace_model_path, wdir)).as_posix() if weights is not None
+                        else _relative_or_given(mace_model_path, wdir))
             emle_ref = _relative_or_given(Path(args.emle_model), wdir) if args.emle_model else None
             (wdir / "emle_config.yaml").write_text(
                 format_emle_config(
@@ -1770,6 +1809,7 @@ def prepare(args):
         "mace_model": _portable_label(args.mace_model),
         "mace_model_commit": args.mace_commit,
         "mace_model_sha256": mace_sha256,
+        **({"mace_weights_sha256": weights["sha256"]} if weights is not None else {}),
         "emle_model": emle_info["name"],
         "emle_model_sha256": emle_info["sha256"],
         "device": args.device,
@@ -1804,7 +1844,8 @@ def parse_args(argv=None):
     p.add_argument("--phase", choices=("gas", "water", "both"), default="both")
     p.add_argument("--windows", default="all", help="0-based window subset (e.g. 'all', '4', '0-5,20')")
     p.add_argument("--run-id", required=True, help="Stage D run identifier (e.g. 'd1_prod')")
-    p.add_argument("--mace-model", default="models/stage-c.model", help="MACE model path for emle-server")
+    p.add_argument("--mace-model", default="models/stage-c.model",
+                   help="MACE model for emle-server; gas also accepts a weights.json descriptor and adjacent state_dict.npz")
     p.add_argument("--mace-commit", default="unknown", help="Git commit SHA of the MACE model")
     p.add_argument("--emle-model", default=None, help="Optional custom EMLE .mat model path")
     p.add_argument("--device", choices=("cpu", "cuda"), default="cuda")

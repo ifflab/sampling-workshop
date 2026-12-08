@@ -86,9 +86,19 @@ def mace_vacuum_backend(atoms):
     cache_key = (os.path.abspath(model_path), device, dtype)
     calc = _MACE_VAC_CACHE.get(cache_key)
     if calc is None:
-        from mace.calculators import MACECalculator  # lazy import so CLI shim stays stdlib-only
+        if Path(model_path).suffix.lower() == ".json":
+            # emle-server removes plugin_path from sys.path after importing this module.
+            from importlib.util import module_from_spec, spec_from_file_location
 
-        calc = MACECalculator(model_paths=[model_path], device=device, default_dtype=dtype)
+            helper_path = Path(__file__).with_name("c_mace_weights.py")
+            spec = spec_from_file_location("c_mace_weights", helper_path)
+            helper = module_from_spec(spec)
+            spec.loader.exec_module(helper)
+            calc = helper.load_calculator(model_path, device=device, dtype=dtype)
+        else:
+            from mace.calculators import MACECalculator
+
+            calc = MACECalculator(model_paths=[model_path], device=device, default_dtype=dtype)
         _MACE_VAC_CACHE[cache_key] = calc
 
     import numpy as np

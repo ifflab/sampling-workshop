@@ -60,17 +60,45 @@ def summarize(rows):
     }
 
 
-def copy_main_model(name, destination):
-    """Copy the exact tracked model bytes from origin/main, ignoring working-tree files."""
-    path = PurePosixPath(name.replace("\\", "/"))
-    if path.parts[:1] != ("models",) or ".." in path.parts or path.suffix != ".model":
-        raise ValueError("--model expects a repository-relative models/... .model path")
-    rev_parse = ["git", "-C", str(REPO), "rev-parse", "--verify"]
-    commit = subprocess.check_output(rev_parse + ["refs/remotes/origin/main"], text=True).strip()
-    blob = subprocess.check_output(rev_parse + [f"{commit}:{path}"], text=True).strip()
+def copy_model_blob(commit, path, destination):
+    git = ["git", "-C", str(REPO)]
+    blob = subprocess.check_output(git + ["rev-parse", "--verify", f"{commit}:{path}"], text=True).strip()
     with destination.open("wb") as output:
-        subprocess.run(["git", "-C", str(REPO), "cat-file", "blob", blob], stdout=output, check=True)
-    return {"path": path.as_posix(), "git_commit": commit, "git_blob": blob}
+        subprocess.run(git + ["cat-file", "blob", blob], stdout=output, check=True)
+    return blob
+
+
+def copy_main_model(name, destination):
+    """Copy the model and its required files from a single fetched origin/main commit."""
+    path = PurePosixPath(name.replace("\\", "/"))
+    if (path.parts[:1] != ("models",) or ".." in path.parts
+            or not (path.suffix == ".model" or path.name == "weights.json")):
+        raise ValueError("--model expects a .model or weights.json path under models/")
+    commit = subprocess.check_output(
+        ["git", "-C", str(REPO), "rev-parse", "--verify", "refs/remotes/origin/main"], text=True
+    ).strip()
+    blob = copy_model_blob(commit, path, destination)
+    provenance = {"path": path.as_posix(), "git_commit": commit, "git_blob": blob}
+    if path.name == "weights.json":
+        archive = path.with_name("state_dict.npz")
+        staged = destination.with_name(archive.name)
+        archive_blob = copy_model_blob(commit, archive, staged)
+        provenance.update(descriptor_sha256=hashlib.sha256(destination.read_bytes()).hexdigest(),
+                          state_dict_path=archive.as_posix(), state_dict_git_blob=archive_blob,
+                          state_dict_sha256=hashlib.sha256(staged.read_bytes()).hexdigest())
+    return provenance
+
+
+def load_main_calculator(name, directory, device):
+    model = directory / PurePosixPath(name.replace("\\", "/")).name
+    provenance = copy_main_model(name, model)
+    if model.name == "weights.json":
+        from c_mace_weights import load_calculator
+        calculator = load_calculator(model, device=device, dtype="float32")
+    else:
+        from mace.calculators import MACECalculator
+        calculator = MACECalculator(model_paths=[str(model)], device=device)
+    return calculator, provenance
 
 
 def vacuum_reference(frame):
@@ -135,14 +163,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--test", type=Path, required=True,
                         help="Prepared REF_energy/REF_forces or original B2 energy_vac/forces_vac EXTXYZ")
-    parser.add_argument("--model", required=True, help="Model path relative to a fetched origin/main, under models/")
+    parser.add_argument("--model", required=True,
+                        help="Tracked models/.../weights.json or native .model from a fetched origin/main")
     parser.add_argument("--out", type=Path, required=True, help="Output directory for the table and metrics")
     parser.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
     parser.add_argument("--charges", type=Path, nargs="+",
                         help="Original B2 sidecar(s) for recording complete water snapshot identities")
     args = parser.parse_args()
-
-    from mace.calculators import MACECalculator
 
     sites = None
     if args.charges:
@@ -150,9 +177,7 @@ def main():
         sites = load_charge_sites(args.charges)
 
     with tempfile.TemporaryDirectory() as scratch:
-        model = Path(scratch) / "vacuum.model"
-        provenance = copy_main_model(args.model, model)
-        calculator = MACECalculator(model_paths=[str(model)], device=args.device)
+        calculator, provenance = load_main_calculator(args.model, Path(scratch), args.device)
         rows = evaluate(args.test, calculator, sites)
 
     metrics = {
