@@ -45,7 +45,7 @@ def main() -> None:
     p = argparse.ArgumentParser(description="Build GAFF2 + OPC3 topologies for AVE.")
     p.add_argument("--xyz", type=pathlib.Path, default=pathlib.Path("system/reactant.xyz"))
     p.add_argument("--outdir", type=pathlib.Path, default=pathlib.Path("system"))
-    p.add_argument("--buffer", type=float, default=12.0, help="Truncated-octahedron OPC3 buffer (A)")
+    p.add_argument("--buffer", type=float, default=18.0, help="Truncated-octahedron OPC3 buffer (A)")
     args = p.parse_args()
 
     outdir = args.outdir.resolve()
