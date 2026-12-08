@@ -27,12 +27,28 @@ ELEMENTS = (
 Z_OF = {s: i for i, s in enumerate(ELEMENTS)}
 
 
-def check_id(frame_id):
-    """Frame IDs become directory names, so allow only a safe character set."""
-    s = str(frame_id)
+def check_id(frame_id, what="frame_id"):
+    """Frame IDs become directory names, so allow only a safe character set. IDs must also
+    not look like a number or boolean: extxyz readers turn an unquoted 007 into the integer 7
+    (and 1e5, T, nan into numbers/booleans), so the ID would no longer match its sidecar."""
+    if not isinstance(frame_id, str):
+        raise ValueError(f"{what} {frame_id!r} was read as a number (extxyz readers drop leading zeros): "
+                         "give IDs at least one letter, e.g. 'w007'")
+    s = frame_id
     if not SAFE_ID.match(s) or s in (".", ".."):
-        raise ValueError(f"unsafe frame_id {s!r}: use letters, digits, '_', '-', '.' (max 64)")
+        raise ValueError(f"unsafe {what} {s!r}: use letters, digits, '_', '-', '.' (max 64)")
+    if not isinstance(_parse_value(s), str):
+        raise ValueError(f"{what} {s!r} looks like a number or boolean: give IDs at least one letter, "
+                         "e.g. 'w007'")
     return s
+
+
+def check_label(value, what="source_id"):
+    """source_id: any non-empty text that is not number- or boolean-like (same reader problem)."""
+    if not isinstance(value, str) or not value.strip() or not isinstance(_parse_value(value), str):
+        raise ValueError(f"{what} {value!r} is empty or looks like a number/boolean: give IDs at least "
+                         "one letter, e.g. 'traj_5'")
+    return value
 
 
 # --------------------------------------------------------------------------- extxyz

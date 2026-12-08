@@ -109,6 +109,7 @@ def build(frames, pcs, outdir, keywords, nprocs=1, charge=0, mult=1):
             if key not in info:
                 raise ValueError(f"frame without '{key}' (frame_id={info.get('frame_id')})")
         fid = b2_io.check_id(info["frame_id"])
+        b2_io.check_label(info["source_id"], "source_id")
         if fid in seen:
             raise ValueError(f"duplicate frame_id {fid}")
         seen.add(fid)

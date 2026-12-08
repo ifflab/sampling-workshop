@@ -96,6 +96,27 @@ def main():
     check("unsafe frame IDs rejected", all(raises(lambda s=s: b2_io.check_id(s))
                                            for s in ("../x", "a b", "", "x/y", ".", "..")))
 
+    # ---- IDs that extxyz readers would turn into numbers or booleans
+    bad = ("007", "7", "1e5", "T", "nan", "inf", "0.5")
+    check("number-like frame IDs rejected", all(raises(lambda s=s: b2_io.check_id(s)) for s in bad))
+    check("IDs with a letter accepted", all(b2_io.check_id(s) == s for s in ("w007", "g1", "a-1", "x.5")))
+    check("number-like source IDs rejected", all(raises(lambda s=s: b2_io.check_label(s)) for s in bad + ("", " ")))
+    check("a number read from a file is rejected with a clear reason",
+          raises(lambda: b2_io.check_id(7)) and raises(lambda: b2_io.check_label(7)))
+    with tempfile.TemporaryDirectory() as tmp0:
+        hand = os.path.join(tmp0, "hand.extxyz")      # bare 007, as an extxyz reader would see it
+        with open(hand, "w") as fh:
+            fh.write("1\nProperties=species:S:1:pos:R:3 frame_id=007 source_id=a1 window_id=0 rc=-2.0 phase=gas\n"
+                     "C 0.0 0.0 0.0\n")
+        fr0 = b2_io.read_extxyz(hand)
+        check("reader gives the integer 7 for a bare 007", fr0[0]["info"]["frame_id"] == 7)
+        check("make_inputs refuses it", raises(lambda: mk.build(fr0, {}, os.path.join(tmp0, "w"), KW)))
+        fr1 = [frame("g1", "gas", 0)]
+        fr1[0]["info"]["source_id"] = "5"             # written bare, read back as the integer 5
+        b2_io.write_extxyz(hand, fr1)
+        check("number-like source_id refused", raises(lambda: mk.build(b2_io.read_extxyz(hand), {},
+                                                                       os.path.join(tmp0, "w"), KW)))
+
     # ---- fixtures
     rng = np.random.default_rng(0)
     frames = [frame("g1", "gas", 0), frame("g2", "gas", 5), frame("g3", "gas", 9, selected=0),

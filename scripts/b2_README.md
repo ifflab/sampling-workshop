@@ -21,7 +21,9 @@ No QM code is run by these scripts; they write inputs and read results.
 
 ## Input from B1
 `frames.extxyz`: solute only, atoms in the order of `system/rc.json`, positions in A. Per-frame fields
-`frame_id` (letters, digits, `_-.`, max 64), `source_id` (trajectory or independent block), `window_id`,
+`frame_id` (letters, digits, `_-.`, max 64) and `source_id` (trajectory or independent block), both with at
+least one letter (`w007`, not `007`: extxyz readers turn `007` into the integer 7 and `1e5`, `T` into a number
+or boolean; B2 rejects such IDs), `window_id`,
 `rc` (A), `phase` (`gas` or `water`), optional `selected` (0/1, default 1; frames with 0 get no input but stay
 in the manifest). `frames_pc.npz` (water only): `frame_id`, `offset`, `q` (e), `pos` (A), CSR layout.
 
