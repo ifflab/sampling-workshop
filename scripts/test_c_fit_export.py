@@ -49,6 +49,15 @@ class ExportHookTest(unittest.TestCase):
             self.assertEqual(json.loads((output / "in_memory_export.json").read_bytes())["status"], "CPU parity passed")
             with self.assertRaisesRegex(ValueError, "unsupported model descriptor"):
                 c_mace_weights.verify_descriptor(output / "weights.json")
+            descriptor = output / "weights.json"
+            frozen_sha = hashlib.sha256(descriptor.read_bytes()).hexdigest()
+            source_sha = hashlib.sha256(native.read_bytes()).hexdigest()
+            with patch.object(c_mace_weights, "V2_NATIVE_SHA256", source_sha), \
+                    patch.object(c_mace_weights, "V2_DESCRIPTOR_SHA256", frozen_sha):
+                self.assertEqual(c_mace_weights.verify_descriptor(descriptor)["source_model_sha256"], source_sha)
+                descriptor.write_bytes(descriptor.read_bytes() + b" ")
+                with self.assertRaisesRegex(ValueError, "frozen v2 descriptor"):
+                    c_mace_weights.verify_descriptor(descriptor)
 
 
 if __name__ == "__main__":

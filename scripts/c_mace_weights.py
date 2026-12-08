@@ -11,8 +11,9 @@ from pathlib import Path
 
 FORMAT = "stage-c-gas-v1-mace-npz-v1"
 V2_FORMAT = "stage-c-gas-v2-mace-npz-v1"
-# Set to the reviewed native artifact's byte digest when publishing the fixed v2 candidate.
-V2_NATIVE_SHA256 = None
+# The validation-selected v2 export passed the 350-frame CPU parity check in the fit process.
+V2_NATIVE_SHA256 = "2e6c3ebce5511f5e3eb01264d97c8c4734142c013c36d9056dcdb0cf13ee2f88"
+V2_DESCRIPTOR_SHA256 = "91a7d5417a78946fc3f10494a58a7ed1c18f2d08741b6cc12d19a03e960c0aa8"
 VERSIONS = {"mace-torch": "0.3.17", "e3nn": "0.4.4"}
 NATIVE_SHA256 = "67df93eb8482866f33b1dd16baa4ebf29c138e79555235e215d68fbd4f6e9869"
 # Only this architecture is supported. Names in submitted JSON never select imports.
@@ -51,7 +52,8 @@ def _read_package(path, in_process_v2_sha256=None):
     path = Path(path)
     if path.stat().st_size > 32768:
         raise ValueError("oversized model descriptor")
-    d = json.loads(path.read_bytes(), object_pairs_hook=_unique)
+    descriptor_bytes = path.read_bytes()
+    d = json.loads(descriptor_bytes, object_pairs_hook=_unique)
     if not isinstance(d, dict) or set(d) != {
         "format", "model_class", "dtype", "versions", "source_model_sha256", "weights", "architecture"
     }:
@@ -61,6 +63,9 @@ def _read_package(path, in_process_v2_sha256=None):
             or d["source_model_sha256"] != expected_source or d["model_class"] != "ScaleShiftMACE"
             or d["dtype"] != "float32" or d["versions"] != VERSIONS):
         raise ValueError("unsupported model descriptor")
+    if (d["format"] == V2_FORMAT and in_process_v2_sha256 is None
+            and hashlib.sha256(descriptor_bytes).hexdigest() != V2_DESCRIPTOR_SHA256):
+        raise ValueError("unexpected frozen v2 descriptor SHA-256")
     a = d["architecture"]
     if not isinstance(a, dict) or set(a) != set(FIXED) | FITTED:
         raise ValueError("unexpected architecture fields")

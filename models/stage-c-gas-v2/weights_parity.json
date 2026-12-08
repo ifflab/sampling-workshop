@@ -1,0 +1,43 @@
+{
+  "acceptance_bounds": {
+    "force_eV_per_A": 1e-05,
+    "interaction_eV": 1e-05,
+    "total_eV": 0.0005
+  },
+  "descriptor_sha256": "91a7d5417a78946fc3f10494a58a7ed1c18f2d08741b6cc12d19a03e960c0aa8",
+  "device": "cpu",
+  "dtype": "float32",
+  "force_components": 14700,
+  "maximum_absolute_difference": {
+    "force_eV_per_A": {
+      "absolute_difference": 0.0,
+      "atom_index_0based": 0,
+      "axis": "x",
+      "frame_id": "b1-gas-w14-00006"
+    },
+    "interaction_eV": {
+      "absolute_difference": 0.0,
+      "frame_id": "b1-gas-w14-00006"
+    },
+    "total_eV": {
+      "absolute_difference": 0.0,
+      "frame_id": "b1-gas-w14-00006"
+    }
+  },
+  "native_sha256": "2e6c3ebce5511f5e3eb01264d97c8c4734142c013c36d9056dcdb0cf13ee2f88",
+  "passed": true,
+  "per_frame": {
+    "file": "weights_parity_frames.csv",
+    "sha256": "08b0d22bc96b0508479c326d1674fa283fa31758d73816b55453501d2ff8a4b5"
+  },
+  "valid_extxyz_sha256": "df818efbf938fd774cd9f776ce8498d9d261383e53eb14ab435be60f11afc7a2",
+  "validation_frames": 350,
+  "versions": {
+    "ase": "3.30.0",
+    "e3nn": "0.4.4",
+    "mace-torch": "0.3.17",
+    "numpy": "2.5.5",
+    "torch": "2.14.1"
+  },
+  "weights_sha256": "7e4bc4b9450b4f65dc45d56e42663119cd744021b79160fd3e3d41ef1465fa14"
+}
