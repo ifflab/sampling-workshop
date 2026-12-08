@@ -1,0 +1,673 @@
+{
+ "source": "gasext.extxyz",
+ "method": "farthest-point sampling on standardized [sorted 1/r of 6 heavy atoms, sin/cos of dihedrals C1-C2-O3-C4, C2-O3-C4-C5, O3-C4-C5-C6]; per-window minimum first, then global FPS",
+ "n": 100,
+ "per_window_min": 3,
+ "n_pool": 1000,
+ "n_excluded_h_topology": 0,
+ "rc_range_subset": [
+  -4.57873415434023,
+  -2.5181563451918296
+ ],
+ "rc_range_pool": [
+  -4.608695777745571,
+  -2.38816923965385
+ ],
+ "per_window": {
+  "46": 4,
+  "47": 6,
+  "48": 3,
+  "49": 5,
+  "50": 4,
+  "51": 6,
+  "52": 5,
+  "53": 4,
+  "54": 4,
+  "55": 5,
+  "56": 5,
+  "57": 3,
+  "58": 4,
+  "59": 3,
+  "60": 3,
+  "61": 4,
+  "62": 5,
+  "63": 11,
+  "64": 10,
+  "65": 6
+ },
+ "dihedral_bins30_occupied_subset_of_pool": {
+  "C1-C2-O3-C4": [
+   7,
+   8
+  ],
+  "C2-O3-C4-C5": [
+   8,
+   9
+  ],
+  "O3-C4-C5-C6": [
+   12,
+   12
+  ]
+ },
+ "dihedral_bins30_joint_occupied_subset_of_pool": [
+  78,
+  201
+ ],
+ "coverage_subset": {
+  "min_pairwise_distance": 4.244178972129982,
+  "mean_nn_distance_in_subset": 4.55032759742449,
+  "max_distance_pool_to_subset": 4.307880360230415,
+  "mean_distance_pool_to_subset": 2.98972231894034,
+  "variance_captured": 0.5184059516838883
+ },
+ "coverage_random_mean": {
+  "min_pairwise_distance": 1.800980395711083,
+  "mean_nn_distance_in_subset": 3.0489739039148214,
+  "max_distance_pool_to_subset": 5.79719641437328,
+  "mean_distance_pool_to_subset": 2.746802832335301,
+  "variance_captured": 0.5831123930895384,
+  "dihedral_joint_bins30_occupied": 62.55
+ },
+ "frames": [
+  {
+   "frame_id": "b1-gas-w46-00050",
+   "window_id": 46,
+   "rc": -2.583246356624068,
+   "reason": "window 46: nearest window mean"
+  },
+  {
+   "frame_id": "b1-gas-w46-00406",
+   "window_id": 46,
+   "rc": -2.5181563451918296,
+   "reason": "window 46: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w46-00240",
+   "window_id": 46,
+   "rc": -2.6819236812794296,
+   "reason": "window 46: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w47-00802",
+   "window_id": 47,
+   "rc": -2.6087202408601904,
+   "reason": "window 47: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w47-00106",
+   "window_id": 47,
+   "rc": -2.709454193135068,
+   "reason": "window 47: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w47-00982",
+   "window_id": 47,
+   "rc": -2.7923560878197877,
+   "reason": "window 47: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w48-00110",
+   "window_id": 48,
+   "rc": -2.7690512528103737,
+   "reason": "window 48: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w48-00522",
+   "window_id": 48,
+   "rc": -2.900023970199686,
+   "reason": "window 48: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w48-00496",
+   "window_id": 48,
+   "rc": -2.795163600133236,
+   "reason": "window 48: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w49-00672",
+   "window_id": 49,
+   "rc": -2.952340616678192,
+   "reason": "window 49: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w49-00286",
+   "window_id": 49,
+   "rc": -2.7467149423078974,
+   "reason": "window 49: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w49-00466",
+   "window_id": 49,
+   "rc": -2.893368793935321,
+   "reason": "window 49: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w50-00397",
+   "window_id": 50,
+   "rc": -2.970039945634188,
+   "reason": "window 50: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w50-00693",
+   "window_id": 50,
+   "rc": -2.963476548629856,
+   "reason": "window 50: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w50-00542",
+   "window_id": 50,
+   "rc": -2.9456937278416735,
+   "reason": "window 50: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w51-00542",
+   "window_id": 51,
+   "rc": -3.2784974268417915,
+   "reason": "window 51: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w51-00115",
+   "window_id": 51,
+   "rc": -3.0086698118568282,
+   "reason": "window 51: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w51-00085",
+   "window_id": 51,
+   "rc": -3.1798493714776432,
+   "reason": "window 51: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w52-00492",
+   "window_id": 52,
+   "rc": -3.260528560655897,
+   "reason": "window 52: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w52-00772",
+   "window_id": 52,
+   "rc": -3.210363776915594,
+   "reason": "window 52: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w52-00030",
+   "window_id": 52,
+   "rc": -3.1664191174732887,
+   "reason": "window 52: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w53-00312",
+   "window_id": 53,
+   "rc": -3.3251028166745344,
+   "reason": "window 53: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w53-00768",
+   "window_id": 53,
+   "rc": -3.3425509376004827,
+   "reason": "window 53: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w53-00648",
+   "window_id": 53,
+   "rc": -3.194710924636543,
+   "reason": "window 53: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w54-00060",
+   "window_id": 54,
+   "rc": -3.352757343584751,
+   "reason": "window 54: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w54-00512",
+   "window_id": 54,
+   "rc": -3.43187586298867,
+   "reason": "window 54: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w54-00678",
+   "window_id": 54,
+   "rc": -3.2805544376250735,
+   "reason": "window 54: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w55-00100",
+   "window_id": 55,
+   "rc": -3.5621679861374274,
+   "reason": "window 55: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w55-00832",
+   "window_id": 55,
+   "rc": -3.612239760203236,
+   "reason": "window 55: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w55-00536",
+   "window_id": 55,
+   "rc": -3.508715459544377,
+   "reason": "window 55: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w56-00180",
+   "window_id": 56,
+   "rc": -3.768984252231462,
+   "reason": "window 56: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w56-00356",
+   "window_id": 56,
+   "rc": -3.593922611900578,
+   "reason": "window 56: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w56-00110",
+   "window_id": 56,
+   "rc": -3.496728829735735,
+   "reason": "window 56: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w57-00582",
+   "window_id": 57,
+   "rc": -3.778710058382975,
+   "reason": "window 57: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w57-00412",
+   "window_id": 57,
+   "rc": -3.7683574789634116,
+   "reason": "window 57: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w57-00190",
+   "window_id": 57,
+   "rc": -3.6385668007706933,
+   "reason": "window 57: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w58-00436",
+   "window_id": 58,
+   "rc": -3.84458689205392,
+   "reason": "window 58: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w58-00066",
+   "window_id": 58,
+   "rc": -3.9022755798619357,
+   "reason": "window 58: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w58-00130",
+   "window_id": 58,
+   "rc": -3.835372723065352,
+   "reason": "window 58: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w59-00773",
+   "window_id": 59,
+   "rc": -3.8593455383226214,
+   "reason": "window 59: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w59-00758",
+   "window_id": 59,
+   "rc": -3.8566863897879085,
+   "reason": "window 59: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w59-00181",
+   "window_id": 59,
+   "rc": -3.8833147706856854,
+   "reason": "window 59: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w60-00517",
+   "window_id": 60,
+   "rc": -4.002975672269038,
+   "reason": "window 60: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w60-00110",
+   "window_id": 60,
+   "rc": -3.917832825729506,
+   "reason": "window 60: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w60-00417",
+   "window_id": 60,
+   "rc": -3.9987954741369838,
+   "reason": "window 60: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w61-00537",
+   "window_id": 61,
+   "rc": -3.991853548310943,
+   "reason": "window 61: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w61-00798",
+   "window_id": 61,
+   "rc": -3.9683014895229,
+   "reason": "window 61: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w61-00407",
+   "window_id": 61,
+   "rc": -3.9446748918763515,
+   "reason": "window 61: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w62-00752",
+   "window_id": 62,
+   "rc": -4.167558512489924,
+   "reason": "window 62: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w62-00998",
+   "window_id": 62,
+   "rc": -4.26307943689774,
+   "reason": "window 62: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w62-00586",
+   "window_id": 62,
+   "rc": -4.066662822840446,
+   "reason": "window 62: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w63-00557",
+   "window_id": 63,
+   "rc": -4.359693091934942,
+   "reason": "window 63: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w63-00663",
+   "window_id": 63,
+   "rc": -4.3939051133218605,
+   "reason": "window 63: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w63-00422",
+   "window_id": 63,
+   "rc": -4.168282088806994,
+   "reason": "window 63: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w64-00547",
+   "window_id": 64,
+   "rc": -4.502318756365085,
+   "reason": "window 64: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w64-00974",
+   "window_id": 64,
+   "rc": -4.446681280846874,
+   "reason": "window 64: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w64-00156",
+   "window_id": 64,
+   "rc": -4.338089265576481,
+   "reason": "window 64: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w65-00447",
+   "window_id": 65,
+   "rc": -4.546765307998609,
+   "reason": "window 65: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w65-00668",
+   "window_id": 65,
+   "rc": -4.498673877911685,
+   "reason": "window 65: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w65-00557",
+   "window_id": 65,
+   "rc": -4.499596308668257,
+   "reason": "window 65: per-window minimum, FPS"
+  },
+  {
+   "frame_id": "b1-gas-w64-00326",
+   "window_id": 64,
+   "rc": -4.241019723408982,
+   "reason": "global FPS"
+  },
+  {
+   "frame_id": "b1-gas-w63-00607",
+   "window_id": 63,
+   "rc": -4.235602358621129,
+   "reason": "global FPS"
+  },
+  {
+   "frame_id": "b1-gas-w63-00261",
+   "window_id": 63,
+   "rc": -4.222280590824574,
+   "reason": "global FPS"
+  },
+  {
+   "frame_id": "b1-gas-w64-00929",
+   "window_id": 64,
+   "rc": -4.4936427264019745,
+   "reason": "global FPS"
+  },
+  {
+   "frame_id": "b1-gas-w46-00662",
+   "window_id": 46,
+   "rc": -2.6460669091676063,
+   "reason": "global FPS"
+  },
+  {
+   "frame_id": "b1-gas-w63-00818",
+   "window_id": 63,
+   "rc": -4.401062693715984,
+   "reason": "global FPS"
+  },
+  {
+   "frame_id": "b1-gas-w64-00341",
+   "window_id": 64,
+   "rc": -4.344204374731152,
+   "reason": "global FPS"
+  },
+  {
+   "frame_id": "b1-gas-w63-00929",
+   "window_id": 63,
+   "rc": -4.1097739873012165,
+   "reason": "global FPS"
+  },
+  {
+   "frame_id": "b1-gas-w63-00738",
+   "window_id": 63,
+   "rc": -4.187406170830958,
+   "reason": "global FPS"
+  },
+  {
+   "frame_id": "b1-gas-w56-00260",
+   "window_id": 56,
+   "rc": -3.616577420849379,
+   "reason": "global FPS"
+  },
+  {
+   "frame_id": "b1-gas-w56-00070",
+   "window_id": 56,
+   "rc": -3.5531558502078884,
+   "reason": "global FPS"
+  },
+  {
+   "frame_id": "b1-gas-w65-00402",
+   "window_id": 65,
+   "rc": -4.498933113456256,
+   "reason": "global FPS"
+  },
+  {
+   "frame_id": "b1-gas-w51-00156",
+   "window_id": 51,
+   "rc": -3.213703619167379,
+   "reason": "global FPS"
+  },
+  {
+   "frame_id": "b1-gas-w64-00954",
+   "window_id": 64,
+   "rc": -4.372732419033648,
+   "reason": "global FPS"
+  },
+  {
+   "frame_id": "b1-gas-w47-00432",
+   "window_id": 47,
+   "rc": -2.801863765190545,
+   "reason": "global FPS"
+  },
+  {
+   "frame_id": "b1-gas-w58-00952",
+   "window_id": 58,
+   "rc": -3.7375980263946156,
+   "reason": "global FPS"
+  },
+  {
+   "frame_id": "b1-gas-w47-00060",
+   "window_id": 47,
+   "rc": -2.6344651212545096,
+   "reason": "global FPS"
+  },
+  {
+   "frame_id": "b1-gas-w49-00140",
+   "window_id": 49,
+   "rc": -3.0181529361986144,
+   "reason": "global FPS"
+  },
+  {
+   "frame_id": "b1-gas-w52-00150",
+   "window_id": 52,
+   "rc": -3.283645619868463,
+   "reason": "global FPS"
+  },
+  {
+   "frame_id": "b1-gas-w65-00407",
+   "window_id": 65,
+   "rc": -4.441095541481589,
+   "reason": "global FPS"
+  },
+  {
+   "frame_id": "b1-gas-w52-00572",
+   "window_id": 52,
+   "rc": -3.2812832632525915,
+   "reason": "global FPS"
+  },
+  {
+   "frame_id": "b1-gas-w53-00696",
+   "window_id": 53,
+   "rc": -3.2737406071780217,
+   "reason": "global FPS"
+  },
+  {
+   "frame_id": "b1-gas-w55-00998",
+   "window_id": 55,
+   "rc": -3.505073497359578,
+   "reason": "global FPS"
+  },
+  {
+   "frame_id": "b1-gas-w64-00146",
+   "window_id": 64,
+   "rc": -4.554474608144021,
+   "reason": "global FPS"
+  },
+  {
+   "frame_id": "b1-gas-w64-00382",
+   "window_id": 64,
+   "rc": -4.295288135185356,
+   "reason": "global FPS"
+  },
+  {
+   "frame_id": "b1-gas-w55-00692",
+   "window_id": 55,
+   "rc": -3.525671254374749,
+   "reason": "global FPS"
+  },
+  {
+   "frame_id": "b1-gas-w63-00597",
+   "window_id": 63,
+   "rc": -4.221160090944288,
+   "reason": "global FPS"
+  },
+  {
+   "frame_id": "b1-gas-w62-00026",
+   "window_id": 62,
+   "rc": -3.9768468649837945,
+   "reason": "global FPS"
+  },
+  {
+   "frame_id": "b1-gas-w51-00673",
+   "window_id": 51,
+   "rc": -3.1073169299903576,
+   "reason": "global FPS"
+  },
+  {
+   "frame_id": "b1-gas-w63-00713",
+   "window_id": 63,
+   "rc": -4.329814948669623,
+   "reason": "global FPS"
+  },
+  {
+   "frame_id": "b1-gas-w65-00482",
+   "window_id": 65,
+   "rc": -4.57873415434023,
+   "reason": "global FPS"
+  },
+  {
+   "frame_id": "b1-gas-w62-00170",
+   "window_id": 62,
+   "rc": -4.1248824885831095,
+   "reason": "global FPS"
+  },
+  {
+   "frame_id": "b1-gas-w49-00762",
+   "window_id": 49,
+   "rc": -2.994573533778353,
+   "reason": "global FPS"
+  },
+  {
+   "frame_id": "b1-gas-w64-00994",
+   "window_id": 64,
+   "rc": -4.383443212061439,
+   "reason": "global FPS"
+  },
+  {
+   "frame_id": "b1-gas-w50-00256",
+   "window_id": 50,
+   "rc": -3.0560755829792505,
+   "reason": "global FPS"
+  },
+  {
+   "frame_id": "b1-gas-w61-00166",
+   "window_id": 61,
+   "rc": -3.946666319321963,
+   "reason": "global FPS"
+  },
+  {
+   "frame_id": "b1-gas-w63-00673",
+   "window_id": 63,
+   "rc": -4.204374923900028,
+   "reason": "global FPS"
+  },
+  {
+   "frame_id": "b1-gas-w47-00688",
+   "window_id": 47,
+   "rc": -2.684600599107017,
+   "reason": "global FPS"
+  },
+  {
+   "frame_id": "b1-gas-w51-00080",
+   "window_id": 51,
+   "rc": -3.028831737966412,
+   "reason": "global FPS"
+  },
+  {
+   "frame_id": "b1-gas-w54-00778",
+   "window_id": 54,
+   "rc": -3.5307094793135354,
+   "reason": "global FPS"
+  }
+ ]
+}

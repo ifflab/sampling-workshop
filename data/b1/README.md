@@ -103,3 +103,23 @@ the 66-window gas grid of `rc.json`; neighbours by centre, so w46 sits next to w
 - Geometry: O3–C4 stays bonded (1.36–1.59 Å), C1–C6 spans 3.85–6.13 Å. No H changes its
   nearest heavy atom (the #83 check), so these are intact extended reactant conformers.
 - Run on a local machine, AmberTools 24.8, 10 cores, ~8 min wall (seed chain ~1 min).
+
+## Diverse 100-frame subset of the gas extension (`gasext_diverse100.json`)
+
+100 of the 1,000 labelled `gasext.extxyz` frames, picked to be conformationally diverse and far
+apart, for use where 1,000 correlated frames of one basin would over-weight it (training) or are
+more than needed (the #87 benchmark). `gasext.extxyz` is unchanged; the JSON lists frame ids,
+each with the reason it was picked, and coverage statistics.
+
+- Method (`scripts/b1/select_diverse.py`): farthest-point sampling on a standardized
+  descriptor: the 15 sorted inverse heavy-atom distances plus sin/cos of the dihedrals
+  C1-C2-O3-C4, C2-O3-C4-C5 and O3-C4-C5-C6. Every window (46–65) gets at least 3 frames (each
+  the window's candidate farthest from all frames picked so far), then the remaining 40 slots
+  go to global FPS. Frames that fail the #83 H-topology check are excluded (none here).
+- Coverage, against the mean of 20 random 100-frame subsets: smallest distance between two
+  picked frames 4.24 (random 1.80); largest distance from any of the 1,000 frames to its nearest
+  picked frame 4.31 (random 5.80); occupied cells of the joint 30° grid of the three dihedrals
+  78 of 201 (random 63); RC −4.58 … −2.52 Å (all 1,000: −4.61 … −2.39 Å); 3–11 frames per
+  window. FPS favours spread over density, so the share of descriptor variance captured is
+  0.52 versus 0.58 for random subsets: the subset covers the conformations, not their
+  Boltzmann weights.
