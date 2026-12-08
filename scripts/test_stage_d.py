@@ -2426,7 +2426,8 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
                 w21 / "snapshots" / "part01" / "step_000060",
                 syms, pos_cross, part=1, md_step=60, local_step=60, dt_ps=0.001, phase="gas",
             )
-            # Restart prod_part01.rst7 & NetCDF prod_part01.nc each with 1 intact wall-contacting geometry
+            # Restart prod_part01.rst7 & NetCDF prod_part01.nc (ntwx=30 -> 3 frames at steps 30, 60, 90)
+            (w21 / "prod_part01.in").write_text(" &cntrl\n  nstlim=100, ntwx=30,\n /\n", encoding="utf-8")
             _write_ascii_rst7(w21 / "prod_part01.rst7", pos_contact, title="p1_contact")
             intact_frame = _geom_with_bonds(base_pos, 1.95, 2.35)
             _write_nc_traj(w21 / "prod_part01.nc", np.stack([intact_frame, pos_contact, intact_frame]))
@@ -2700,8 +2701,9 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
             (w21 / "prod.in").write_text(" &cntrl\n  nstlim=125, ntwx=50,\n /\n", encoding="utf-8")
             (w21 / "prod_part01.in").write_text(" &cntrl\n  nstlim=125, ntwx=50,\n /\n", encoding="utf-8")
 
-            # Write NetCDF with 2 frames: frame 0 at step 50 (0.050 ps, s=6.20 > r3=6.0) and
-            # frame 1 at step 100 (0.100 ps, s=4.20 <= 6.0)
+            # Write NetCDF with 2 frames using real Amber continuing-eq clock (1.00 ps eq -> 1.05, 1.10 ps):
+            # frame 0 at production step 50 (time=1.050 ps, s=6.20 > r3=6.0) and
+            # frame 1 at production step 100 (time=1.100 ps, s=4.20 <= 6.0).
             nc_path = w21 / "prod_part01.nc"
             coords_2 = np.stack([
                 _geom_with_bonds(base_pos, 2.90, 3.30),
@@ -2714,7 +2716,7 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
                 v_c = nc.createVariable("coordinates", "f", ("frame", "atom", "spatial"))
                 v_c[:] = coords_2.astype(np.float32)
                 v_t = nc.createVariable("time", "f", ("frame",))
-                v_t[:] = np.array([0.050, 0.100], dtype=np.float32)
+                v_t[:] = np.array([1.050, 1.100], dtype=np.float32)
 
             m_time = d_extract.extract(d_extract.parse_args([
                 str(run_nc), "--phase", "gas", "--outdir", str(td_path / "ext_nc_time"),
@@ -2724,7 +2726,61 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
             self.assertEqual(m_time["wall_contacts_total_geometries"], 0)
             self.assertEqual(m_time["wall_contacts_total_discarded_geometries"], 1)
 
-            # Same trajectory WITHOUT NetCDF 'time' variable -> falls back to ntwx=50 -> still step 50 discarded!
+            # Same continuing-clock check for the exact #56 layout (start_step=0, end_step=1000,
+            # ntwx=50, 20 frames at 1.05..2.00 ps -> production steps 50..1000)
+            run_56 = td_path / "run_56_clock"
+            self._build_synthetic_run(run_56, "gas", "d1_56clk", [21], n_part=1000, sum_wall=True)
+            w21_56 = run_56 / "gas" / "w21"
+            for p_rm in w21_56.glob("*part02*"):
+                p_rm.unlink()
+            if (w21_56 / "snapshots" / "part02").is_dir():
+                shutil.rmtree(w21_56 / "snapshots" / "part02")
+            wm56 = json.loads((w21_56 / "window_meta.json").read_text(encoding="utf-8"))
+            wm56["ntwx"] = 50
+            (w21_56 / "window_meta.json").write_text(json.dumps(wm56, indent=2) + "\n", encoding="utf-8")
+            (w21_56 / "prod_part01.in").write_text(" &cntrl\n  nstlim=1000, ntwx=50,\n /\n", encoding="utf-8")
+            coords_20 = np.stack(
+                [_geom_with_bonds(base_pos, 2.90, 3.30)] + [_geom_with_bonds(base_pos, 1.90, 2.30)] * 19,
+                axis=0,
+            )
+            with netcdf_file(str(w21_56 / "prod_part01.nc"), "w") as nc:
+                nc.createDimension("frame", 20)
+                nc.createDimension("atom", coords_20.shape[1])
+                nc.createDimension("spatial", 3)
+                v_c = nc.createVariable("coordinates", "f", ("frame", "atom", "spatial"))
+                v_c[:] = coords_20.astype(np.float32)
+                v_t = nc.createVariable("time", "f", ("frame",))
+                v_t[:] = (1.0 + np.arange(1, 21, dtype=np.float32) * 0.05)
+
+            m_56 = d_extract.extract(d_extract.parse_args([
+                str(run_56), "--phase", "gas", "--outdir", str(td_path / "ext_56_ok"),
+                "--ensemble", "production", "--allow-missing-windows", "--equil-ps", "0.06",
+            ]))
+            self.assertFalse(m_56["wall_affected"])
+            self.assertEqual(m_56["wall_contacts_total_geometries"], 0)
+            self.assertEqual(m_56["wall_contacts_total_discarded_geometries"], 1)
+
+            # High-precision 3D capture rounding check: DUMPAVE 3-decimal prints 6.000 (<= r3=6.0),
+            # while matched retained capture has d_sum = 6.0004 > 6.0 -> MUST still refuse production!
+            p1_56 = w21_56 / "rc_prod_part01.dat"
+            patched_56 = [
+                f"{100:8d} {-0.400:10.3f} {6.000:10.3f}" if ln.split() and ln.split()[0] == "100" else ln
+                for ln in p1_56.read_text(encoding="utf-8").splitlines()
+            ]
+            p1_56.write_text("\n".join(patched_56) + "\n", encoding="utf-8")
+            _write_snapshot(
+                w21_56 / "snapshots" / "part01" / "step_000100",
+                syms, _geom_with_bonds(base_pos, 2.8002, 3.2002),  # RC=-0.4000, d_sum=6.0004 > 6.0!
+                part=1, md_step=100, local_step=100, dt_ps=0.001, phase="gas",
+            )
+            with self.assertRaises(ValueError) as ctx_rnd:
+                d_extract.extract(d_extract.parse_args([
+                    str(run_56), "--phase", "gas", "--outdir", str(td_path / "ext_56_rnd"),
+                    "--ensemble", "production", "--allow-missing-windows", "--equil-ps", "0.06",
+                ]))
+            self.assertIn("geometry_contacts=1", str(ctx_rnd.exception))
+
+            # Same 125-step trajectory WITHOUT NetCDF 'time' variable -> falls back to ntwx=50 -> still step 50 discarded!
             with netcdf_file(str(nc_path), "w") as nc:
                 nc.createDimension("frame", 2)
                 nc.createDimension("atom", coords_2.shape[1])

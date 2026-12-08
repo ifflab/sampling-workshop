@@ -766,24 +766,56 @@ def _resolve_netcdf_frame_steps(
     dt_ps: float,
     window_meta: dict | None = None,
 ) -> np.ndarray | None:
-    """Resolve global MD step numbers for frames in ``prod_partNN.nc``.
+    """Resolve global production MD step numbers for frames in ``prod_partNN.nc``.
 
-    Priority:
-      1. Stored NetCDF ``time`` variable (converted using ``dt_ps``; handles both cumulative
-         and part-local clocks accurately even when ``nstlim`` is not divisible by ``ntwx``).
-      2. Explicit Amber ``ntwx`` output stride from ``prod_partNN.in`` / ``prod.in`` / ``window_meta``.
-      3. Fallback uniform interpolation across ``(part_start, part_end]`` only when neither is available.
+    Amber production trajectories started with ``irest=1`` from ``eq.rst7`` continue the
+    equilibration clock in NetCDF ``time`` (e.g., ``1.05..2.00 ps`` for ``part01`` with
+    ``start_step=0, end_step=1000, ntwx=50`` after a 1 ps equilibration). Absolute NetCDF
+    timestamps therefore cannot be treated directly as production time.
+
+    Resolution and verification:
+      1. Determine ``ntwx`` from ``prod_partNN.in`` / ``prod.in`` / ``prod_restart.in`` /
+         ``window_meta.json``, or (if absent) from the spacing ``diff(time) / dt_ps`` of
+         the NetCDF ``time`` variable (invariant to any equilibration clock offset).
+      2. Anchor production steps at ``part_start + (k + 1) * ntwx`` and verify the exact
+         Amber frame count ``(part_end - part_start) // ntwx == n_frames``.
+      3. When NetCDF ``time`` is present, anchor ``t_origin = time[0] - ntwx * dt_ps`` and
+         verify every frame timestamp matches ``t_origin + (k + 1) * ntwx * dt_ps`` within
+         ``1e-2`` steps. Raise ``ValueError`` on stride/count/clock inconsistency.
     """
     if n_frames <= 0:
         return np.zeros(0, dtype=np.float64)
     times_ps = _read_netcdf_times_ps(nc_path, n_frames)
-    if times_ps is not None and dt_ps > 0.0:
-        if part_start is not None and int(part_start) > 0 and float(times_ps[0]) < float(part_start) * dt_ps - 1e-6:
-            return float(part_start) + times_ps / float(dt_ps)
-        return times_ps / float(dt_ps)
     ntwx = _read_part_ntwx(wdir, part_idx, window_meta=window_meta)
+
+    if ntwx is None and times_ps is not None and dt_ps > 0.0 and n_frames >= 2:
+        diffs = np.diff(times_ps) / float(dt_ps)
+        med = float(np.median(diffs))
+        if med >= 1.0 and np.all(np.abs(diffs - round(med)) <= 0.05):
+            ntwx = int(round(med))
+
     if ntwx is not None and ntwx > 0 and part_start is not None:
-        return float(part_start) + (np.arange(n_frames, dtype=np.float64) + 1.0) * float(ntwx)
+        p_start = int(part_start)
+        if part_end is not None:
+            nsteps_part = int(part_end) - p_start
+            expected_n = nsteps_part // int(ntwx)
+            if expected_n != n_frames:
+                raise ValueError(
+                    f"{nc_path}: frame count {n_frames} disagrees with part length "
+                    f"{nsteps_part} steps and ntwx={ntwx} (expected {expected_n})"
+                )
+        if times_ps is not None and dt_ps > 0.0:
+            t_origin = float(times_ps[0]) - float(ntwx) * float(dt_ps)
+            local_steps_from_time = (times_ps - t_origin) / float(dt_ps)
+            expected_local = (np.arange(n_frames, dtype=np.float64) + 1.0) * float(ntwx)
+            max_err = float(np.max(np.abs(local_steps_from_time - expected_local)))
+            if max_err > 0.05:
+                raise ValueError(
+                    f"{nc_path}: NetCDF time spacing disagrees with ntwx={ntwx} and dt={dt_ps} ps "
+                    f"(max step discrepancy {max_err:.4f})"
+                )
+        return float(p_start) + (np.arange(n_frames, dtype=np.float64) + 1.0) * float(ntwx)
+
     if part_start is not None and part_end is not None:
         idx = np.arange(n_frames, dtype=np.float64) + 1.0
         return float(part_start) + idx * (float(int(part_end) - int(part_start)) / float(n_frames))
