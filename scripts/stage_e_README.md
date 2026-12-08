@@ -88,3 +88,12 @@ manifest); it is stored as `mace_model_sha256` in the output. Everything else is
 No real data yet. `--rc-json` follows the `system/rc.json` schema announced by stage A in #12; it is tested
 on a mock file only and must be re-checked once the real file is on `main`. The tests are synthetic: a double
 well with known barrier, mock B2/stage C files.
+
+## Stage D sum-wall guard (`--extraction-manifest`)
+
+`make_stage_e_input.py --extraction-manifest extraction_manifest.json` reads the wall metadata written by
+`d_extract.py`. WHAM does not model the flat-bottom wall bias, so with the wall enabled a **production** input is
+refused when `wall_contacts_total_dumpave` or `wall_contacts_total_retained` is non-zero or missing, when
+`wall_r3_per_window` is missing, or when a labelled frame has `d_sum_A > r3` of its own window. A diagnostic input
+only warns. Without the flag, production input warns that the wall was not checked. Wall disabled: no check (the
+integrity gate covers dissociation).

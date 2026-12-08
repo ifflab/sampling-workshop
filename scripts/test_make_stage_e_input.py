@@ -366,6 +366,31 @@ def main():
     else:
         print("SKIP real system/rc.json not present")
 
+    # stage D sum-wall guard
+    infos = [{"d_sum_A": 5.0}, {"d_sum_A": 5.2}]
+    win = np.array([0, 1])
+    good = {"wall_enabled": True, "wall_r3_per_window": [6.0, 6.0], "wall_contacts_total_dumpave": 0,
+            "wall_contacts_total_retained": 0}
+    check("wall guard: clean production manifest passes", mk.check_wall(good, infos, win, "production") == [])
+    check("wall guard: wall disabled passes",
+          mk.check_wall({"wall_enabled": False}, infos, win, "production") == [])
+    check("wall guard: no manifest warns in production, silent in diagnostic",
+          len(mk.check_wall(None, infos, win, "production")) == 1 and mk.check_wall(None, infos, win, "diagnostic") == [])
+    check("wall guard: non-zero dumpave contacts refuse production",
+          raises(lambda: mk.check_wall({**good, "wall_contacts_total_dumpave": 3}, infos, win, "production"),
+                 "wall_contacts_total_dumpave"))
+    check("wall guard: non-zero retained contacts refuse production",
+          raises(lambda: mk.check_wall({**good, "wall_contacts_total_retained": 1}, infos, win, "production"),
+                 "wall_contacts_total_retained"))
+    bad = dict(good)
+    del bad["wall_contacts_total_retained"]
+    check("wall guard: missing count refuses production",
+          raises(lambda: mk.check_wall(bad, infos, win, "production"), "missing"))
+    check("wall guard: frame beyond its window r3 refuses production",
+          raises(lambda: mk.check_wall({**good, "wall_r3_per_window": [6.0, 5.1]}, infos, win, "production"), "r3"))
+    check("wall guard: diagnostic ensemble only warns",
+          len(mk.check_wall({**good, "wall_contacts_total_dumpave": 3}, infos, win, "diagnostic")) == 1)
+
     ok = all(RESULTS)
     print(f"{sum(RESULTS)}/{len(RESULTS)} checks passed")
     print("ALL PASSED" if ok else "SOME CHECKS FAILED")

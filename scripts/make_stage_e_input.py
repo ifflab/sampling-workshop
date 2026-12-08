@@ -41,6 +41,7 @@ declare it with --selection random|uncertainty|unknown (default unknown, with a 
 import argparse
 import csv
 import hashlib
+import json
 import os
 import re
 import sys
@@ -210,8 +211,40 @@ def merge_tables(*tables):
     return merged
 
 
+def check_wall(manifest, infos, window, ensemble):
+    """Stage D sum-wall guard. `manifest` is the d_extract extraction_manifest.json (dict) or None.
+
+    The wall bias is not modelled by WHAM, so a production input may contain no frame beyond the wall:
+    wall disabled is fine (the integrity gate covers dissociation); wall enabled needs the contact counts
+    (missing = refuse) to be zero, and every labelled frame with d_sum_A must satisfy d_sum_A <= r3 of its
+    own window. Returns warnings."""
+    if manifest is None:
+        return ["no --extraction-manifest: the stage D wall contacts were not checked"] \
+            if ensemble == "production" else []
+    if not manifest.get("wall_enabled", False):
+        return []
+    problems, r3 = [], manifest.get("wall_r3_per_window")
+    for key in ("wall_contacts_total_dumpave", "wall_contacts_total_retained"):
+        v = manifest.get(key)
+        if v is None:
+            problems.append(f"{key} is missing from the extraction manifest")
+        elif int(v) != 0:
+            problems.append(f"{key} = {int(v)} (frames beyond the flat-bottom wall carry an unmodelled bias)")
+    if not isinstance(r3, list) or not r3:
+        problems.append("wall_r3_per_window is missing from the extraction manifest")
+    else:
+        for k, (info, w) in enumerate(zip(infos, window)):
+            if "d_sum_A" in info and w < len(r3) and float(info["d_sum_A"]) > float(r3[w]):
+                problems.append(f"frame {k} (window {w}): d_sum_A {float(info['d_sum_A']):.3f} > r3 {float(r3[w]):.3f}")
+                break
+    if problems and ensemble == "production":
+        raise InputError("production ensemble with the stage D wall enabled: " + "; ".join(problems))
+    return ["wall check failed (diagnostic ensemble): " + "; ".join(problems)] if problems else []
+
+
 def build(frames, ml, pc=None, centers=None, kappa=None, selection="unknown", skip_pc_check=False,
-          ensemble="diagnostic", run_id=None, temperature=None, mace_model_sha256=None):
+          ensemble="diagnostic", run_id=None, temperature=None, mace_model_sha256=None,
+          wall_manifest=None):
     """frames: list from b2_io.read_extxyz. Returns (dict of arrays, list of warnings).
 
     ensemble: "production" = frames sampled by the stage D ML/MM run `run_id` (requires a run id,
@@ -253,6 +286,7 @@ def build(frames, ml, pc=None, centers=None, kappa=None, selection="unknown", sk
     if window.min() < 0 or window.max() >= len(centers):
         raise InputError(f"window_id outside 0..{len(centers) - 1}: window_id must index the centres")
     rc = np.array([float(i["rc"]) for i in infos])
+    warnings.extend(check_wall(wall_manifest, infos, window, ensemble))
 
     missing = [f for f in ids if f not in ml]
     if missing:
@@ -395,6 +429,9 @@ def parse_args(argv=None):
     p.add_argument("--mace-model-sha256", default=None,
                    help="digest of the MACE model (stage D manifest mace_model_sha256); required for production "
                         "unless the stage C table has a mace_model_sha256 column")
+    p.add_argument("--extraction-manifest", default=None,
+                   help="stage D extraction_manifest.json; with the sum wall enabled, production input is "
+                        "refused when wall contacts are non-zero or missing, or a frame has d_sum_A > r3")
     return p.parse_args(argv)
 
 
@@ -413,6 +450,14 @@ def main(argv=None):
     except InputError as exc:
         sys.stderr.write(f"ERROR: {exc}\n")
         return 1
+    wall_manifest = None
+    if args.extraction_manifest:
+        try:
+            with open(args.extraction_manifest) as fh:
+                wall_manifest = json.load(fh)
+        except (OSError, ValueError) as exc:
+            sys.stderr.write(f"ERROR: cannot read --extraction-manifest: {exc}\n")
+            return 1
     frames = b2_io.read_extxyz(args.labels)
     pc_path = args.pc or (args.labels[:-len(".extxyz")] if args.labels.endswith(".extxyz")
                           else args.labels) + "_pc.npz"
@@ -425,7 +470,7 @@ def main(argv=None):
             raise InputError("give --ml, or --mace-csv (and --emle-json for water)")
         out, warnings = build(frames, merge_tables(*tables), pc, centers, kappa,
                               args.selection, args.skip_pc_check, args.ensemble, args.run_id, temperature,
-                              args.mace_model_sha256)
+                              args.mace_model_sha256, wall_manifest)
     except InputError as exc:
         sys.stderr.write(f"ERROR: {exc}\n")
         return 1
