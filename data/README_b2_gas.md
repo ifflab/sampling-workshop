@@ -30,3 +30,20 @@
   from C2 to C6 and are propene + ketene. All are closed-shell RKS single points (see the RKS note in
   `data/b1/README.md`).
 - Date: 2026-12-08.
+
+## Gas extension windows 46–65 (proposal #76, frames from PR #86)
+
+| File | Source frames | Frames written | Failed |
+|---|---|---|---|
+| `gasext.extxyz` | `data/b1/gasext.extxyz`, frames with `selected=1` (1000 of 3884, 50 per window) | 1000 | 0 |
+
+- Inputs: `scripts/b2_make_inputs.py --keywords-from system/orca/reactant.inp` and `scripts/b2_parse.py
+  --phase gas --orca-versions 6.1.0` at main commit 55398fc. Level `r2SCAN-3c TightSCF EnGrad`, RKS, ORCA 6.1.0.
+- Run: MareNostrum 5, SLURM job 49887247 (qos gp_debug), one core per single point; all 1000 jobs
+  terminated normally with converged SCF.
+- Frame IDs and geometries match the 1000 `selected=1` records of `data/b1/gasext.extxyz` exactly.
+- Energies relative to the folded gas reactant (`system/energies.json`, `reactant`): +5.7 to +26.1 kcal/mol.
+  Per-window means are 12.6–15.1 kcal/mol: lowest near the extended anti reactant (windows 56–59,
+  RC ≈ −3.6 to −3.9 Å), about 1.4 kcal/mol higher at window 46 (RC −2.6 Å) and 2.5 kcal/mol higher at
+  windows 63–65 (RC −4.3 to −4.5 Å).
+- Date: 2026-12-08.
