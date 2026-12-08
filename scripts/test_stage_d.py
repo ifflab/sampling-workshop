@@ -1792,19 +1792,43 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
             self.assertFalse((td_path / "ext_cli_fail" / "water_ml_full.npz").exists())
             self.assertFalse((td_path / "ext_cli_fail" / "frames.extxyz").exists())
 
-            # Explicit --allow-dissociated diagnostic bypass succeeds and records exact metadata
+            # --allow-dissociated combined with --ensemble production MUST fail before writing anything
+            out_prod_bypass = td_path / "ext_prod_bypass"
+            with self.assertRaises(ValueError) as ctx_pb:
+                d_extract.extract(d_extract.parse_args([
+                    str(run_dir), "--phase", "water", "--outdir", str(out_prod_bypass),
+                    "--ensemble", "production", "--allow-missing-windows", "--allow-dissociated",
+                ]))
+            self.assertIn("--ensemble diagnostic", str(ctx_pb.exception))
+            self.assertFalse(out_prod_bypass.exists())
+            rc_pb = d_extract.main([
+                str(run_dir), "--phase", "water", "--outdir", str(out_prod_bypass),
+                "--ensemble", "production", "--allow-missing-windows", "--allow-dissociated",
+            ])
+            self.assertNotEqual(rc_pb, 0)
+            self.assertFalse(out_prod_bypass.exists())
+
+            # Explicit --ensemble diagnostic --allow-dissociated bypass succeeds and quarantines downstream artifacts
             out_bypass = td_path / "ext_bypass"
             manifest = d_extract.extract(d_extract.parse_args([
                 str(run_dir), "--phase", "water", "--outdir", str(out_bypass),
-                "--ensemble", "production", "--allow-missing-windows", "--allow-dissociated",
+                "--ensemble", "diagnostic", "--allow-missing-windows", "--allow-dissociated",
             ]))
             self.assertTrue((out_bypass / "water_ml_full.npz").is_file())
             self.assertTrue((out_bypass / "frames.extxyz").is_file())
+            for npz_name in ("water_ml_full.npz", "water_ml_decorr.npz"):
+                z = np.load(out_bypass / npz_name)
+                self.assertEqual(str(z["ensemble"]), "diagnostic")
+                self.assertTrue(bool(z["integrity_gate_bypassed"]))
+                self.assertFalse(bool(z["integrity_gate_passed"]))
             disk_manifest = json.loads((out_bypass / "extraction_manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(disk_manifest["ensemble"], "diagnostic")
             self.assertTrue(disk_manifest["integrity_gate_bypassed"])
             self.assertFalse(disk_manifest["integrity_gate_passed"])
             self.assertEqual(disk_manifest["ensemble_status"], "diagnostic_bypassed")
             self.assertEqual(disk_manifest["dissociated_windows"], [21])
+            self.assertEqual(disk_manifest["wham_check"]["status"], "skipped_dissociated_bypass")
+            self.assertEqual(disk_manifest["wham_check"]["dissociated_windows"], [21])
             self.assertAlmostEqual(disk_manifest["max_min_bond_A"], 3.0)
             self.assertAlmostEqual(disk_manifest["warn_min_bond_A"], 2.5)
 
@@ -1828,13 +1852,27 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
             self.assertAlmostEqual(fd["d_form_A"], 13.58, places=4)
             self.assertAlmostEqual(fd["min_reactive_bond_A"], 13.15, places=4)
 
-            # Verify extxyz carries reactive-bond info keys
+            # Verify extxyz carries reactive-bond info keys, selected=0 quarantine, and is refused by Stage E
             disk_frames = b2_io.read_extxyz(str(out_bypass / "frames.extxyz"))
             self.assertGreater(len(disk_frames), 0)
+            labeled_frames = []
+            dummy_ml = {}
             for fr in disk_frames:
                 self.assertIn("d_break_A", fr["info"])
                 self.assertIn("d_form_A", fr["info"])
                 self.assertIn("min_reactive_bond_A", fr["info"])
+                self.assertEqual(int(fr["info"]["selected"]), 0)
+                fr_copy = dict(fr)
+                fr_copy["info"] = dict(fr["info"], level="r2SCAN-3c", energy_vac=-7000.0, e_int=-0.1)
+                labeled_frames.append(fr_copy)
+                dummy_ml[str(fr["info"]["frame_id"])] = {"e_vac_mace": -7000.0, "e_int_emle": -0.1}
+            centers, k_harm, temp_k = make_stage_e_input.read_rc_json(str(REAL_RC_JSON))
+            with self.assertRaises(make_stage_e_input.InputError) as ctx_se:
+                make_stage_e_input.build(
+                    labeled_frames, dummy_ml, centers=centers, kappa=k_harm,
+                    ensemble="diagnostic", run_id="d1_w21", temperature=temp_k, skip_pc_check=True,
+                )
+            self.assertIn("selected = 0", str(ctx_se.exception))
 
     def test_integrity_gate_reports_all_offending_windows(self):
         with tempfile.TemporaryDirectory() as td:
@@ -1913,12 +1951,13 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
             self.assertIn("6.4000", msg)
             self.assertFalse(out_fail.exists())
 
-            # Bypass records exact nc dissociation counts & first_dissociation
+            # Bypass records exact nc dissociation counts & first_dissociation (diagnostic mode required)
             out_ok = td_path / "ext_nc_bypass"
             manifest = d_extract.extract(d_extract.parse_args([
                 str(run_dir), "--phase", "gas", "--outdir", str(out_ok),
-                "--ensemble", "production", "--allow-missing-windows", "--allow-dissociated",
+                "--ensemble", "diagnostic", "--allow-missing-windows", "--allow-dissociated",
             ]))
+            self.assertEqual(manifest["wham_check"]["status"], "skipped_dissociated_bypass")
             pw = manifest["per_window"][0]
             self.assertEqual(pw["n_dissociated_captures"], 0)
             self.assertEqual(pw["n_dissociated_restarts"], 0)
@@ -1940,7 +1979,7 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
             with self.assertRaises(ValueError) as ctx_nan:
                 d_extract.extract(d_extract.parse_args([
                     str(run_dir), "--phase", "gas", "--outdir", str(td_path / "ext_nc_nan"),
-                    "--ensemble", "production", "--allow-missing-windows", "--allow-dissociated",
+                    "--ensemble", "diagnostic", "--allow-missing-windows", "--allow-dissociated",
                 ]))
             self.assertIn("non-finite", str(ctx_nan.exception).lower())
 
@@ -1949,7 +1988,7 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
             with self.assertRaises(ValueError) as ctx_corrupt:
                 d_extract.extract(d_extract.parse_args([
                     str(run_dir), "--phase", "gas", "--outdir", str(td_path / "ext_nc_corrupt"),
-                    "--ensemble", "production", "--allow-missing-windows", "--allow-dissociated",
+                    "--ensemble", "diagnostic", "--allow-missing-windows", "--allow-dissociated",
                 ]))
             self.assertIn("corrupt", str(ctx_corrupt.exception).lower())
 
