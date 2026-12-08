@@ -25,6 +25,7 @@ GRAD_TO_FORCE = 51.4220675          # (eV/A) per (Eh/bohr)
 
 SYMBOLS = ["C", "O", "H", "H"]
 POS = np.array([[0.0, 0.0, 0.0], [1.2, 0.1, 0.0], [-0.6, 0.9, 0.2], [-0.5, -0.9, -0.3]])
+KW = "r2SCAN-3c EnGrad"
 OK = True
 
 
@@ -50,9 +51,12 @@ def write_engrad(path, energy, grad, shift=0.0):
         fh.write("\n".join(lines) + "\n")
 
 
-def finish(work, fid, job, energy, grad, scf_ok=True, shift=0.0):
-    d = os.path.join(work, fid)
-    text = "...\n" + ("" if scf_ok else "!!! SCF NOT CONVERGED AFTER 125 CYCLES !!!\n")
+def finish(work, jobdir, job, energy, grad, scf_ok=True, shift=0.0, version="6.1.0",
+           method="r2SCAN-3c EnGrad", header=True):
+    d = os.path.join(work, jobdir)
+    text = (f" Program Version {version}  -  RELEASE  -\n" if header else "")
+    text += f"|  1> ! {method}\n"
+    text += "" if scf_ok else "!!! SCF NOT CONVERGED AFTER 125 CYCLES !!!\n"
     with open(os.path.join(d, job + ".out"), "w") as fh:
         fh.write(text + "****ORCA TERMINATED NORMALLY****\n")
     write_engrad(os.path.join(d, job + ".engrad"), energy, grad, shift)
@@ -72,27 +76,34 @@ def all_text(root):
                     yield os.path.join(dp, fn), fh.read()
 
 
+def raises(fn):
+    try:
+        fn()
+    except ValueError:
+        return True
+    return False
+
+
 def main():
     # ---- keywords and IDs
     check("keywords from an optimisation line",
           mk.engrad_keywords(["! r2SCAN-3c TightOpt Freq TightSCF"]) == "r2SCAN-3c TightSCF EnGrad")
     check("keywords: OptTS dropped, EnGrad not duplicated",
           mk.engrad_keywords(["! r2SCAN-3c OptTS", "! EnGrad"]) == "r2SCAN-3c EnGrad")
-    bad = 0
-    for s in ("../x", "a b", "", "x/y", ".", ".."):
-        try:
-            b2_io.check_id(s)
-        except ValueError:
-            bad += 1
-    check("unsafe frame IDs rejected", bad == 6)
+    check("other methods rejected", raises(lambda: mk.validate_keywords("B3LYP def2-SVP EnGrad")))
+    check("DoEQ rejected", raises(lambda: mk.validate_keywords("r2SCAN-3c DoEQ EnGrad")))
+    check("r2SCAN-3c with extras accepted", mk.validate_keywords("r2SCAN-3c TightSCF EnGrad"))
+    check("unsafe frame IDs rejected", all(raises(lambda s=s: b2_io.check_id(s))
+                                           for s in ("../x", "a b", "", "x/y", ".", "..")))
 
     # ---- fixtures
     rng = np.random.default_rng(0)
     frames = [frame("g1", "gas", 0), frame("g2", "gas", 5), frame("g3", "gas", 9, selected=0),
+              frame("g4", "gas", 10),
               frame("w1", "water", 3), frame("w2", "water", 4), frame("w3", "water", 6),
               frame("w4", "water", 7), frame("w5", "water", 8)]
     pcs = {f["info"]["frame_id"]: (rng.normal(size=n), rng.normal(size=(n, 3)) * 5)
-           for f, n in zip(frames[3:], (3, 2, 2, 2, 2))}
+           for f, n in zip(frames[4:], (3, 2, 2, 2, 2))}
 
     with tempfile.TemporaryDirectory() as tmp:
         fx = os.path.join(tmp, "frames.extxyz")
@@ -103,46 +114,57 @@ def main():
         b2_io.save_pc(pcf, ids, [pcs[i][0] for i in ids], [pcs[i][1] for i in ids])
 
         back = b2_io.read_extxyz(fx)
-        check("extxyz round trip", len(back) == 8 and back[3]["info"]["frame_id"] == "w1"
+        check("extxyz round trip", len(back) == 9 and back[4]["info"]["frame_id"] == "w1"
               and close(back[0]["pos"], POS, atol=1e-9) and back[2]["info"]["selected"] == 0)
 
         # ---- inputs
-        m = mk.build(b2_io.read_extxyz(fx), b2_io.load_pc(pcf), work, "r2SCAN-3c EnGrad", nprocs=4)
-        vac = open(os.path.join(work, "g1", "vac.inp")).read()
-        emb = open(os.path.join(work, "w1", "emb.inp")).read()
-        pc = open(os.path.join(work, "w1", "emb.pc")).read().split("\n")
+        m = mk.build(b2_io.read_extxyz(fx), b2_io.load_pc(pcf), work, KW, nprocs=4)
+        J = {e["frame_id"]: e["jobdir"] for e in m["frames"] if "jobdir" in e}
+        vac = open(os.path.join(work, J["g1"], "vac.inp")).read()
+        emb = open(os.path.join(work, J["w1"], "emb.inp")).read()
+        pc = open(os.path.join(work, J["w1"], "emb.pc")).read().split("\n")
         check("vacuum input", vac.startswith("! r2SCAN-3c EnGrad\n%pal nprocs 4 end\n* xyz 0 1\nC ")
               and vac.rstrip().endswith("*") and "pointcharges" not in vac)
         check("embedded input names a relative point-charge file", '%pointcharges "emb.pc"' in emb)
         check("point-charge file: count, then q x y z", pc[0] == "3" and len(pc[1].split()) == 4
               and close(float(pc[1].split()[0]), pcs["w1"][0][0], atol=1e-9))
+        check("job folder is versioned by the inputs", J["g1"].startswith("g1/") and len(J["g1"].split("/")[1]) == 12)
         check("unselected frame gets no input, is recorded",
               not os.path.exists(os.path.join(work, "g3"))
               and [e for e in m["frames"] if e["frame_id"] == "g3"][0]["status"] == "not_selected")
         jobs = open(os.path.join(work, "jobs.txt")).read().split()
-        check("jobs list", sorted(jobs) == sorted(["g1/vac.inp", "g2/vac.inp"]
-              + [f"w{k}/{n}.inp" for k in range(1, 6) for n in ("vac", "emb")]))
+        want = [f"{J[f]}/vac.inp" for f in ("g1", "g2", "g4")]
+        want += [f"{J[f'w{k}']}/{n}.inp" for k in range(1, 6) for n in ("vac", "emb")]
+        check("jobs list", sorted(jobs) == sorted(want))
 
         # ---- mock ORCA results
         base = np.array([[0.010, -0.020, 0.0], [0.0, 0.0, 0.003], [0.001, 0.0, 0.0], [0.0, 0.002, 0.0]])
-        finish(work, "g1", "vac", -231.0, base)
-        finish(work, "g2", "vac", -230.9, 2 * base)
-        finish(work, "w1", "vac", -231.0, base)
-        finish(work, "w1", "emb", -231.0123, 1.5 * base)
-        finish(work, "w2", "vac", -231.0, base)                                  # emb.out missing
-        finish(work, "w3", "vac", -231.0, base, scf_ok=False)                    # SCF not converged
-        finish(work, "w3", "emb", -231.0, base)
-        finish(work, "w4", "vac", -231.0, base)
-        finish(work, "w4", "emb", -231.0, base, shift=0.01)                      # wrong coordinates
-        finish(work, "w5", "vac", -231.0, base)
-        finish(work, "w5", "emb", -231.0, base)
-        with open(os.path.join(work, "w5", "emb.inp"), "a") as fh:                # input edited later
+        finish(work, J["g1"], "vac", -231.0, base)
+        finish(work, J["g2"], "vac", -230.9, 2 * base, version="6.1.1")           # other ORCA version
+        finish(work, J["g4"], "vac", -231.0, base, method="B3LYP def2-SVP EnGrad")  # wrong method
+        finish(work, J["w1"], "vac", -231.0, base)
+        finish(work, J["w1"], "emb", -231.0123, 1.5 * base)
+        finish(work, J["w2"], "vac", -231.0, base)                                  # emb.out missing
+        finish(work, J["w3"], "vac", -231.0, base, scf_ok=False)                    # SCF not converged
+        finish(work, J["w3"], "emb", -231.0, base)
+        finish(work, J["w4"], "vac", -231.0, base)
+        finish(work, J["w4"], "emb", -231.0, base, shift=0.01)                      # wrong coordinates
+        finish(work, J["w5"], "vac", -231.0, base)
+        finish(work, J["w5"], "emb", -231.0, base)
+        with open(os.path.join(work, J["w5"], "emb.inp"), "a") as fh:                # input edited later
             fh.write("\n")
 
         # ---- parse gas
         n, fail = ps.process(work, fx, "gas", "gas", data)
         g = b2_io.read_extxyz(os.path.join(data, "gas.extxyz"))
-        check("gas: two frames written", n == 2 and not fail and [f["info"]["frame_id"] for f in g] == ["g1", "g2"])
+        check("gas: only the valid frame written", n == 1 and [f["info"]["frame_id"] for f in g] == ["g1"])
+        check("other ORCA version rejected by default", "version 6.1.1" in fail.get("g2", ""), str(fail.get("g2")))
+        check("wrong method rejected", "r2SCAN-3c" in fail.get("g4", ""), str(fail.get("g4")))
+        n, fail = ps.process(work, fx, "gas", "gas", data, allowed_versions=("6.1.0", "6.1.1"))
+        g = b2_io.read_extxyz(os.path.join(data, "gas.extxyz"))
+        check("version allowed on request, level stamped from the output",
+              n == 2 and set(fail) == {"g4"} and g[0]["info"]["level"] == "r2SCAN-3c / ORCA 6.1.0"
+              and g[1]["info"]["level"] == "r2SCAN-3c / ORCA 6.1.1")
         check("energy Eh -> eV", close(g[0]["info"]["energy_vac"], -231.0 * EH_TO_EV, rtol=1e-8))
         fv = g[0]["arrays"]["forces_vac"]
         check("force = -gradient (sign) and Eh/bohr -> eV/A",
@@ -175,22 +197,48 @@ def main():
         check("manifest status", status["g1"] == "done" and status["w1"] == "done"
               and status["w3"].startswith("failed") and status["g3"] == "not_selected")
 
+        # ---- a hand-edited input is never silently restored over its results
+        check("hand-edited input folder is not overwritten on regenerate",
+              raises(lambda: mk.build(b2_io.read_extxyz(fx), b2_io.load_pc(pcf), work, KW, nprocs=4)))
+        edited = os.path.join(work, J["w5"], "emb.inp")
+        with open(edited) as fh:
+            txt = fh.read()
+        with open(edited, "w") as fh:
+            fh.write(txt[:-1])   # undo the edit (the extra newline)
+
         # ---- resume: done frames kept and not rerun, failed ones are pending again
-        m2 = mk.build(b2_io.read_extxyz(fx), b2_io.load_pc(pcf), work, "r2SCAN-3c EnGrad", nprocs=4)
+        m2 = mk.build(b2_io.read_extxyz(fx), b2_io.load_pc(pcf), work, KW, nprocs=4)
         st2 = {e["frame_id"]: e["status"] for e in m2["frames"]}
         jobs2 = open(os.path.join(work, "jobs.txt")).read().split()
         check("resume keeps done frames", st2["g1"] == st2["g2"] == st2["w1"] == "done")
         check("resume re-queues failed frames only",
-              sorted({j.split("/")[0] for j in jobs2}) == ["w2", "w3", "w4", "w5"])
+              sorted({j.split("/")[0] for j in jobs2}) == ["g4", "w2", "w3", "w4", "w5"])
+
+        # ---- stale labels: same coordinates, other charges -> new folder, no old result is reused
+        pcs2 = dict(pcs)
+        pcs2["w1"] = (pcs["w1"][0] * 1.5, pcs["w1"][1])
+        ids2 = list(pcs2)
+        pcf2 = os.path.join(tmp, "frames_pc2.npz")
+        b2_io.save_pc(pcf2, ids2, [pcs2[i][0] for i in ids2], [pcs2[i][1] for i in ids2])
+        m3 = mk.build(b2_io.read_extxyz(fx), b2_io.load_pc(pcf2), work, KW, nprocs=4)
+        J3 = {e["frame_id"]: e["jobdir"] for e in m3["frames"] if "jobdir" in e}
+        st3 = {e["frame_id"]: e["status"] for e in m3["frames"]}
+        check("changed charges -> new job folder, frame pending again",
+              J3["w1"] != J["w1"] and st3["w1"] == "pending" and J3["g1"] == J["g1"] and st3["g1"] == "done")
+        check("old results stay in the old folder, untouched",
+              os.path.exists(os.path.join(work, J["w1"], "emb.engrad"))
+              and not os.path.exists(os.path.join(work, J3["w1"], "emb.engrad")))
+        n, fail = ps.process(work, fx, "water", "water2", data)
+        w2 = b2_io.read_extxyz(os.path.join(data, "water2.extxyz"))
+        check("no embedded label for the frame until it is rerun",
+              [f["info"]["frame_id"] for f in w2] == ["w5"] and "w1" in fail and "missing" in fail["w1"],
+              str(fail.get("w1")))
 
         # ---- hygiene: no absolute paths of this machine in anything that is written
         leaks = [p for p, t in all_text(tmp) if tmp in t or "/Users/" in t or "/home/" in t]
         check("no absolute paths in inputs, manifest, jobs or data", not leaks, str(leaks))
-        try:
-            mk.build([frame("../evil", "gas", 0)], {}, work, "r2SCAN-3c EnGrad")
-            check("path-traversal frame ID rejected", False)
-        except ValueError:
-            check("path-traversal frame ID rejected", True)
+        check("path-traversal frame ID rejected",
+              raises(lambda: mk.build([frame("../evil", "gas", 0)], {}, work, KW)))
 
     print("ALL PASSED" if OK else "SOME CHECKS FAILED")
     return 0 if OK else 1

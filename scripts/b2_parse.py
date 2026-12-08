@@ -2,7 +2,8 @@
 """Stage B2: parse finished ORCA jobs into labelled data (proposal #9).
 
 Reads <workdir>/manifest.json written by b2_make_inputs.py and the ORCA results next to the
-inputs (<frame_id>/vac.out, vac.engrad and, for water frames, emb.out, emb.engrad). For one
+inputs (<jobdir>/vac.out, vac.engrad and, for water frames, emb.out, emb.engrad, where <jobdir> is
+the versioned folder named in the manifest). For one
 phase it writes
     <outdir>/<name>.extxyz      per frame: frame_id, source_id, window_id, rc, phase, selected,
                                 energy_vac, forces_vac and, for water, energy_emb, forces_emb,
@@ -15,7 +16,10 @@ and updates the status of every frame of that phase in the manifest (done / fail
 Units: energies eV, forces eV/A (forces = -gradient), positions A, charges e. The CODATA
 constants used are stored in every frame (hartree_to_ev, bohr_to_ang).
 A frame is only written if every job terminated normally with SCF converged, the input files
-are unchanged since the manifest, and the atoms/coordinates in the .engrad match the frame.
+are unchanged since the manifest, the atoms/coordinates in the .engrad match the frame, the
+output shows an r2SCAN-3c input and an ORCA version from --orca-versions (default 6.1.0 only;
+add 6.1.1 only after the benchmark agreed in #4). The level stored in each frame is built from
+the version actually found in the output.
 GAFF2 Lennard-Jones is not part of any label.
 Requires numpy only.
 """
@@ -24,6 +28,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import sys
 
 import numpy as np
@@ -88,8 +93,20 @@ def read_pc_file(text):
     return arr[:, 0], arr[:, 1:]
 
 
-def read_job(jobdir, name, expected_hash, symbols, pos):
-    """Results of one job -> (energy eV, forces eV/A). Raises JobError with the reason."""
+def check_output(text, allowed_versions):
+    """ORCA version found in the output; checks the method echo. Raises JobError."""
+    m = re.search(r"Program Version\s+(\d+\.\d+\.\d+)", text)
+    if not m:
+        raise JobError("cannot read the ORCA version from the output")
+    if m.group(1) not in allowed_versions:
+        raise JobError(f"ORCA version {m.group(1)} not in the allowed list {sorted(allowed_versions)}")
+    if not re.search(r"^\s*\|\s*\d+>\s*!.*\br2scan-3c\b", text, re.I | re.M):
+        raise JobError("the output does not show an r2SCAN-3c input")
+    return m.group(1)
+
+
+def read_job(jobdir, name, expected_hash, symbols, pos, allowed_versions=("6.1.0",)):
+    """Results of one job -> (energy eV, forces eV/A, ORCA version). Raises JobError with the reason."""
     inp = os.path.join(jobdir, name + ".inp")
     out = os.path.join(jobdir, name + ".out")
     eng = os.path.join(jobdir, name + ".engrad")
@@ -100,18 +117,23 @@ def read_job(jobdir, name, expected_hash, symbols, pos):
         if hashlib.sha256(fh.read().encode()).hexdigest() != expected_hash:
             raise JobError(f"{name}.inp changed since the manifest")
     with open(out) as fh:
-        if not terminated_ok(fh.read()):
-            raise JobError(f"{name}: ORCA did not terminate normally or SCF not converged")
+        out_text = fh.read()
+    if not terminated_ok(out_text):
+        raise JobError(f"{name}: ORCA did not terminate normally or SCF not converged")
+    try:
+        version = check_output(out_text, allowed_versions)
+    except JobError as exc:
+        raise JobError(f"{name}: {exc}")
     with open(eng) as fh:
         energy, grad, z, coords = parse_engrad(fh.read())
     if len(z) != len(symbols) or any(b2_io.Z_OF.get(s, -1) != zi for s, zi in zip(symbols, z)):
         raise JobError(f"{name}: atoms in .engrad differ from the frame")
     if np.abs(coords * b2_io.BOHR_TO_ANG - pos).max() > COORD_TOL:
         raise JobError(f"{name}: coordinates in .engrad differ from the frame")
-    return energy * b2_io.HARTREE_TO_EV, -grad * FORCE_FACTOR
+    return energy * b2_io.HARTREE_TO_EV, -grad * FORCE_FACTOR, version
 
 
-def process(workdir, frames_path, phase, name, outdir):
+def process(workdir, frames_path, phase, name, outdir, allowed_versions=("6.1.0",)):
     """Parse all selected frames of one phase. Returns (n_done, failures dict)."""
     manifest_path = os.path.join(workdir, "manifest.json")
     with open(manifest_path) as fh:
@@ -124,18 +146,22 @@ def process(workdir, frames_path, phase, name, outdir):
         if entry["phase"] != phase or not entry["selected"]:
             continue
         fid, fr = entry["frame_id"], frames.get(entry["frame_id"])
-        jobdir = os.path.join(workdir, fid)
+        jobdir = os.path.join(workdir, entry.get("jobdir", fid))
         try:
             if fr is None:
                 raise JobError("frame not found in the frames file")
-            e_vac, f_vac = read_job(jobdir, "vac", entry["inputs"]["vac.inp"], fr["symbols"], fr["pos"])
+            e_vac, f_vac, version = read_job(jobdir, "vac", entry["inputs"]["vac.inp"], fr["symbols"],
+                                             fr["pos"], allowed_versions)
             info = {"frame_id": fid, "source_id": entry["source_id"], "window_id": entry["window_id"],
                     "rc": entry["rc"], "phase": phase, "selected": entry["selected"],
-                    "energy_vac": e_vac, "level": b2_io.LEVEL,
+                    "energy_vac": e_vac, "level": f"r2SCAN-3c / ORCA {version}",
                     "hartree_to_ev": b2_io.HARTREE_TO_EV, "bohr_to_ang": b2_io.BOHR_TO_ANG}
             arrays = {"forces_vac": f_vac}
             if phase == "water":
-                e_emb, f_emb = read_job(jobdir, "emb", entry["inputs"]["emb.inp"], fr["symbols"], fr["pos"])
+                e_emb, f_emb, v_emb = read_job(jobdir, "emb", entry["inputs"]["emb.inp"], fr["symbols"],
+                                               fr["pos"], allowed_versions)
+                if v_emb != version:
+                    raise JobError(f"ORCA versions differ between vac ({version}) and emb ({v_emb})")
                 with open(os.path.join(jobdir, "emb.pc")) as fh:
                     pc_text = fh.read()
                 if hashlib.sha256(pc_text.encode()).hexdigest() != entry["inputs"]["emb.pc"]:
@@ -172,12 +198,15 @@ def parse_args(argv=None):
     p.add_argument("--phase", required=True, choices=("gas", "water"))
     p.add_argument("--name", required=True, help="output name, e.g. gas or water")
     p.add_argument("--outdir", default="data")
+    p.add_argument("--orca-versions", default="6.1.0",
+                   help="comma-separated ORCA versions accepted as the reference (default 6.1.0)")
     return p.parse_args(argv)
 
 
 def main(argv=None):
     a = parse_args(argv)
-    n, failures = process(a.workdir, a.frames, a.phase, a.name, a.outdir)
+    n, failures = process(a.workdir, a.frames, a.phase, a.name, a.outdir,
+                          tuple(v.strip() for v in a.orca_versions.split(",")))
     print(f"{a.name}: {n} frames written, {len(failures)} failed")
     for fid, reason in sorted(failures.items()):
         print(f"  {fid}: {reason}")

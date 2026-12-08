@@ -5,13 +5,18 @@ No QM code is run by these scripts; they write inputs and read results.
 
 ## Steps
 1. `b2_make_inputs.py frames.extxyz --pc frames_pc.npz --outdir work --keywords-from system/orca/<stage A input>.inp`
-   writes `work/<frame_id>/vac.inp` (and `emb.inp` + `emb.pc` for water frames), `work/manifest.json`
-   and `work/jobs.txt` (inputs still to run). `--keywords-from` takes the `!` line of the stage A
-   optimisation input, drops Opt/Freq-type keywords and adds `EnGrad`, so labels share the reference level.
-2. Run every input from its own folder, e.g. `cd work/<frame_id> && orca vac.inp > vac.out`
-   (ORCA 6.1.0 writes `vac.engrad` next to it).
+   writes `work/<frame_id>/<version>/vac.inp` (and `emb.inp` + `emb.pc` for water frames), `work/manifest.json`
+   and `work/jobs.txt` (inputs still to run). `<version>` is a hash of all inputs of the frame: if anything
+   changes (for example the MM charges) the frame gets a new folder, so old results are never paired with new
+   inputs. A folder whose files were edited by hand is not overwritten (error). `--keywords-from` takes the `!`
+   line of the stage A optimisation input, drops Opt/Freq-type keywords and adds `EnGrad`, so labels share the
+   reference level. Keywords without `r2SCAN-3c`, or with `DoEQ`, are rejected.
+2. Run every input listed in `jobs.txt` from its own folder, e.g.
+   `cd work/<frame_id>/<version> && orca vac.inp > vac.out` (ORCA 6.1.0 writes `vac.engrad` next to it).
 3. `b2_parse.py work --frames frames.extxyz --phase gas --name gas --outdir data`, then the same with
-   `--phase water --name water`. Failed frames are listed in `data/<name>_failed.json` and marked in the
+   `--phase water --name water`. The output must show an r2SCAN-3c input and ORCA 6.1.0 (`--orca-versions`
+   adds others, e.g. 6.1.1 only after the benchmark agreed in #4); the stored `level` is built from the
+   version found in the output. Failed frames are listed in `data/<name>_failed.json` and marked in the
    manifest; re-running step 1 queues them again and leaves finished frames alone.
 
 ## Input from B1
@@ -36,10 +41,12 @@ For water frames `forces_emb` is minus the ORCA gradient on the **QM atoms** of 
 The gradient on the point charges (`.pcgrad`) is not read; it is not a label for the solute.
 
 ## To check on real ORCA output before production (stage X)
-`e_int = energy_emb - energy_vac` is only the QM-embedding interaction if ORCA's final single-point energy
-with point charges leaves out the point charge - point charge self-energy. Check one water frame: compute
-`emb - vac` with the full charge set and again with all charges scaled by 0.5. A pure QM-charge interaction is
-close to linear in the charges (plus a small polarisation term), so the scaled value is about half; a
-charge-charge term would scale by 4. If a charge-charge term is present, subtract sum_i<j q_i q_j / r_ij
-(computed from `emb.pc`) in `b2_parse.py` before writing `energy_emb`; that change would follow in a separate
-pull request together with the result of the check.
+`e_int = energy_emb - energy_vac` is the QM-embedding interaction if ORCA's final single-point energy with
+point charges leaves out the interaction of the point charges with each other. ORCA's manual states that this
+is the default and that `DoEQ` adds it, which is why `DoEQ` is rejected. Please still check one water frame:
+compute `emb - vac` with the full charge set and again with all charges scaled by 0.5. A pure QM-charge
+interaction is close to linear in the charges (plus a small polarisation term), so the scaled value is about
+half; a charge-charge term would scale by 4. If it is present, subtract sum_i<j q_i q_j / r_ij (from `emb.pc`)
+in `b2_parse.py` before writing `energy_emb`, in a separate pull request with the result of the check.
+Also check that the strings the parser relies on appear in real output: `Program Version x.y.z` and the input
+echo line `|  1> ! r2SCAN-3c ...`.
