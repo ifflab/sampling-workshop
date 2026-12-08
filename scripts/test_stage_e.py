@@ -205,7 +205,7 @@ def main():
         ok &= check("an explicit too-narrow range warns about the frames it drops",
                     float("lie outside the histogram range" in err.getvalue()), 1.0, 0)
 
-    # 7. truncated profile (KunYang0615, PR #29): observations only from -2.0 to -0.8 A, TS window -1.0..0.5.
+    # 7. truncated profile (PR #29): observations only from -2.0 to -0.8 A, TS window -1.0..0.5.
     #    The rising edge must not be reported as a barrier; a full control must still give a finite value.
     centers_t = np.linspace(-2.0, -0.8, 13)
     rng_t = np.random.default_rng(5)
