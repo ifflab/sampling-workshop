@@ -122,6 +122,13 @@ def _fmt_info(v):
     return f'"{s}"' if re.search(r"[\s=\"]", s) else s
 
 
+def format_float(value):
+    """Keep the original ten-decimal spelling whenever it preserves the float."""
+    value = float(value)
+    fixed = f"{value:.10f}"
+    return fixed if float(fixed) == value else repr(value)
+
+
 def write_extxyz(path, frames):
     """Write frames (same dict layout as read_extxyz). Array columns follow pos."""
     out = []
@@ -133,7 +140,7 @@ def write_extxyz(path, frames):
         out += [str(n), head]
         for a in range(n):
             vals = list(fr["pos"][a]) + [x for k in names for x in fr["arrays"][k][a]]
-            out.append(f"{fr['symbols'][a]} " + " ".join(f"{x:.10f}" for x in vals))
+            out.append(f"{fr['symbols'][a]} " + " ".join(map(format_float, vals)))
     with open(path, "w") as fh:
         fh.write("\n".join(out) + "\n")
 
