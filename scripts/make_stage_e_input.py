@@ -211,34 +211,66 @@ def merge_tables(*tables):
     return merged
 
 
-def check_wall(manifest, infos, window, ensemble):
+# 0-based solute atom indices of O3, C4, C1, C6 (rc.json atom_order_0based): s = d(O3-C4) + d(C1-C6)
+_SUM_ATOMS = (2, 3, 0, 5)
+
+
+def sum_coordinate(pos):
+    """s = d(O3-C4) + d(C1-C6) in A from the ordered solute coordinates (first 14 atoms)."""
+    pos = np.asarray(pos, float)
+    if pos.ndim != 2 or len(pos) < 14:
+        raise InputError("cannot recompute the sum coordinate: fewer than 14 solute atoms")
+    o3, c4, c1, c6 = (pos[i] for i in _SUM_ATOMS)
+    return float(np.linalg.norm(o3 - c4) + np.linalg.norm(c1 - c6))
+
+
+def check_wall(manifest, frames, window, ensemble, run_id=None, phase=None, model_digest=None):
     """Stage D sum-wall guard. `manifest` is the d_extract extraction_manifest.json (dict) or None.
 
-    The wall bias is not modelled by WHAM, so a production input may contain no frame beyond the wall:
-    wall disabled is fine (the integrity gate covers dissociation); wall enabled needs the contact counts
-    (missing = refuse) to be zero, and every labelled frame with d_sum_A must satisfy d_sum_A <= r3 of its
-    own window. Returns warnings."""
+    WHAM does not model the wall bias, so a production input may contain no own-window wall contact.
+    Production needs the extraction manifest and refuses an unknown wall state (a missing `wall_enabled`
+    is never read as "off"). The manifest must belong to this input: same run_id, phase, ensemble and
+    MACE model digest, and every frame_id must be <run_id>_<phase>_w<window>_s<step>. With the wall
+    enabled, the contact totals must be present and zero, and s recomputed from each labelled frame's
+    coordinates must not exceed r3 of its own window. Returns warnings; diagnostic only warns."""
+    prod = ensemble == "production"
+    problems = []
     if manifest is None:
-        return ["no --extraction-manifest: the stage D wall contacts were not checked"] \
-            if ensemble == "production" else []
-    if not manifest.get("wall_enabled", False):
+        if prod:
+            raise InputError("a production ensemble needs --extraction-manifest (the stage D "
+                             "extraction_manifest.json that produced the frames) to check the sum wall")
         return []
-    problems, r3 = [], manifest.get("wall_r3_per_window")
-    for key in ("wall_contacts_total_dumpave", "wall_contacts_total_retained"):
-        v = manifest.get(key)
-        if v is None:
-            problems.append(f"{key} is missing from the extraction manifest")
-        elif int(v) != 0:
-            problems.append(f"{key} = {int(v)} (frames beyond the flat-bottom wall carry an unmodelled bias)")
-    if not isinstance(r3, list) or not r3:
-        problems.append("wall_r3_per_window is missing from the extraction manifest")
-    else:
-        for k, (info, w) in enumerate(zip(infos, window)):
-            if "d_sum_A" in info and w < len(r3) and float(info["d_sum_A"]) > float(r3[w]):
-                problems.append(f"frame {k} (window {w}): d_sum_A {float(info['d_sum_A']):.3f} > r3 {float(r3[w]):.3f}")
+    if not isinstance(manifest.get("wall_enabled"), bool):
+        problems.append("wall_enabled is missing or not a boolean in the manifest (is this the "
+                        "extraction_manifest.json, not the run manifest?)")
+    for key, want in (("run_id", run_id), ("phase", phase), ("ensemble", ensemble)):
+        if prod and want is not None and manifest.get(key) != want:
+            problems.append(f"manifest {key} {manifest.get(key)!r} != {want!r}")
+    if prod and model_digest and manifest.get("mace_model_sha256") not in (None, model_digest):
+        problems.append("manifest mace_model_sha256 differs from the input model digest")
+    if prod and run_id:
+        for f in frames:
+            fid, w = str(f["info"].get("frame_id", "")), int(f["info"]["window_id"])
+            if not fid.startswith(f"{run_id}_{phase}_w{w:02d}_s"):
+                problems.append(f"frame_id {fid!r} is not <run_id>_<phase>_w{w:02d}_s<step>")
                 break
-    if problems and ensemble == "production":
-        raise InputError("production ensemble with the stage D wall enabled: " + "; ".join(problems))
+    if manifest.get("wall_enabled") is True:
+        r3 = manifest.get("wall_r3_per_window")
+        for key in ("wall_contacts_total_dumpave", "wall_contacts_total_retained"):
+            v = manifest.get(key)
+            if v is None:
+                problems.append(f"{key} is missing from the manifest")
+            elif int(v) != 0:
+                problems.append(f"{key} = {int(v)} (frames beyond the wall carry an unmodelled bias)")
+        if not isinstance(r3, list) or not r3:
+            problems.append("wall_r3_per_window is missing from the manifest")
+        else:
+            for k, (f, w) in enumerate(zip(frames, window)):
+                if w < len(r3) and sum_coordinate(f["pos"]) > float(r3[w]) + 1e-6:
+                    problems.append(f"frame {k} (window {w}): s {sum_coordinate(f['pos']):.3f} > r3 {float(r3[w]):.3f}")
+                    break
+    if problems and prod:
+        raise InputError("production ensemble, stage D wall check: " + "; ".join(problems))
     return ["wall check failed (diagnostic ensemble): " + "; ".join(problems)] if problems else []
 
 
@@ -286,7 +318,6 @@ def build(frames, ml, pc=None, centers=None, kappa=None, selection="unknown", sk
     if window.min() < 0 or window.max() >= len(centers):
         raise InputError(f"window_id outside 0..{len(centers) - 1}: window_id must index the centres")
     rc = np.array([float(i["rc"]) for i in infos])
-    warnings.extend(check_wall(wall_manifest, infos, window, ensemble))
 
     missing = [f for f in ids if f not in ml]
     if missing:
@@ -406,6 +437,7 @@ def build(frames, ml, pc=None, centers=None, kappa=None, selection="unknown", sk
         "run_id": np.array(run_id or ""), "snapshot_check": np.array(snapshot_check),
         "mace_model_sha256": np.array(mace_digest),
     }
+    warnings.extend(check_wall(wall_manifest, frames, window, ensemble, run_id, phase, mace_digest))
     return out, warnings
 
 
