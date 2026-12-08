@@ -1,0 +1,658 @@
+{
+  "run_id": "d_gas_native_pilot_0a70020_r01",
+  "ensemble": "diagnostic",
+  "selection": "random",
+  "phase": "gas",
+  "scope": "Disconnected three-window diagnostic",
+  "workflow_model_commit": "0a700201da5dfdd5c2833703ad86e19c2264fae2",
+  "native_model": "models/stage-c-gas-v1.model",
+  "native_model_sha256": "67df93eb8482866f33b1dd16baa4ebf29c138e79555235e215d68fbd4f6e9869",
+  "input_sha256": {
+    "models/stage-c-gas-v1.model": "67df93eb8482866f33b1dd16baa4ebf29c138e79555235e215d68fbd4f6e9869",
+    "system/gas.prmtop": "fde46b1e366de4e330078148863675678962a0f6b4b80f876d9ac187a8166d21",
+    "system/gas.rst7": "d0486057f5c147c0f9b96a1f69f7e3ae9df58397ddb758eb64cd409d2cb151a4",
+    "system/rc.json": "7ac9d9b2c85316fbc95fa98c7c99f44f4ae836d83d8c4224c663b0d760ae1a90",
+    "data/b1/gas.extxyz": "ac3a7a2288efc95e9ef591bdaf6b1370234cee842ab67c765dab98f2c46686da",
+    "scripts/b2_io.py": "eb87a62e2bc4ac079d3735924d563bd61de81a704cbf95e3fcef0d23e9690a67",
+    "scripts/pmf.py": "b2325cfc4298647b2c3deb3f2f9d16d2480f11d3168de0c27c4c9f12cdbe631c",
+    "scripts/d_prepare.py": "d00faf181b43d74df8c6ca8366e9e667a3f60791a217ffe890f7c19b1052349d",
+    "scripts/d_extract.py": "eef030282a855b2f0fbe0aa991e7540315d18262afe411d38556603c5dd35dc4",
+    "scripts/d_orca_capture.py": "a53a53f7a06ba40dac149146e10e3aa02ec262653c6eaa1a994424cb4e6b1bbb",
+    "scripts/make_stage_e_input.py": "a69b5f52cb20e4e1f585da23e036f6e7682240c70b17b248a23f616ac5be23e9"
+  },
+  "selected_files_sha256": {
+    "extraction_manifest.json": "0d01556aebb0159e54e6b61564c66795c84f7a7b6bc2cae04324f6554c07f8f4",
+    "cpu_native/sitecustomize.py": "80887c257758e61dd404be5edf5fa5b268ae936e20563ebb30c28d815de79379",
+    "endpoint_candidates.extxyz": "64006cde225cfa6f265966dc9874ea02427679df4a39ddc1327a7766f37b61d9",
+    "failed_w21/diagnostic_only.extxyz": "9c2a1dc449aa5fdb2797b7eefcc14f0a2efc1b8b74e56b337e55b858064f559a"
+  },
+  "software": {
+    "amber": "Amber 24 SANDER",
+    "packages": {
+      "PyYAML": "6.0.3",
+      "ase": "3.30.0",
+      "emle-engine": "2.2.0.dev7+g1fd14ce18",
+      "mace-torch": "0.3.17",
+      "numpy": "2.5.5",
+      "scipy": "1.18.1",
+      "torch": "2.14.1"
+    },
+    "python": "3.12.16"
+  },
+  "native_engine": "d_orca_capture.mace_vacuum_backend",
+  "device": "cpu",
+  "model_dtype": "float32",
+  "resource_scope": {
+    "windows_concurrent": 3,
+    "threads_per_window": 2,
+    "CUDA_available_in_load_logs": false,
+    "per_window_wall_cap_seconds": 2700
+  },
+  "md": {
+    "capture_stride": 50,
+    "cut_A": 10.0,
+    "dt_ps": 0.001,
+    "dumpave_stride": 10,
+    "eq_steps": 1000,
+    "gamma_ln_ps_inv": 2.0,
+    "min_steps": 50,
+    "ntwx": 50,
+    "prod_steps": 1000,
+    "qmcut_A": 12.0,
+    "seed": 2026,
+    "target_temperature_K": 300,
+    "ensemble": "gas Langevin NVT",
+    "rc_bias_formula": "U = k_amber (RC - center)^2",
+    "k_amber_kcal_mol_A2": 50,
+    "k_harmonic_kcal_mol_A2": 100
+  },
+  "random_selection": {
+    "seed": 2026,
+    "capture_stride_steps": 50,
+    "dump_stride_steps": 10,
+    "requested_per_window": 20,
+    "selected_unique_hashes": 60,
+    "eligible_captures": 120,
+    "n_force_components_checked": 5040
+  },
+  "clocks": "Absolute Amber MD time includes 1 ps equilibration before the production-relative time in selected frames.",
+  "temperature_means": "Part averages use all 1000 steps; reported_temperatures_K summarizes 100 printed production values at spacing 20 steps per window.",
+  "missing_window_count": 43,
+  "wham": "skipped for missing windows",
+  "windows": {
+    "w04": {
+      "center_A": -2.1,
+      "b1_seed": {
+        "window_id": 4,
+        "center_A": -2.1,
+        "source_id": "b1-gas-w04",
+        "frame_id": "b1-gas-w04-00432",
+        "source_window_frame_count": 200,
+        "original_time_ps": 65.30000305175781,
+        "rc_from_positions_A": -2.099303576004231,
+        "seed_input_max_roundoff_A": 4.999999997368221e-08,
+        "restart_sha256": "1c0ec173382aefbdc08124275009f5c0d784c67cab60ac57e107fb06bed4d2d5",
+        "eq_ig": 2030,
+        "part01_ig": 12030,
+        "part02_ig": 22030
+      },
+      "seed_rc_A": -2.099303576004231,
+      "capture_count": 40,
+      "n_candidates_after_spacing": 40,
+      "n_selected": 20,
+      "selected_production_steps": [
+        0,
+        100,
+        150,
+        300,
+        450,
+        500,
+        550,
+        600,
+        750,
+        850,
+        900,
+        1150,
+        1200,
+        1250,
+        1450,
+        1500,
+        1550,
+        1700,
+        1800,
+        1900
+      ],
+      "tau_ps": 0.010782513019469834,
+      "minimum_capture_spacing_steps": 22,
+      "production_rc_A": {
+        "count": 200,
+        "minimum": -2.311,
+        "mean": -2.1337099999999998,
+        "sample_sd": 0.07439130480879992,
+        "maximum": -1.962
+      },
+      "reported_temperatures_K": {
+        "count": 100,
+        "minimum": 148.75,
+        "mean": 269.34819999999996,
+        "sample_sd": 53.966347901430034,
+        "maximum": 430.4
+      },
+      "ml_potential_Eh": {
+        "count": 40,
+        "minimum": -270.425772863187,
+        "mean": -270.41975489252064,
+        "sample_sd": 0.003567531111248802,
+        "maximum": -270.413086451674
+      },
+      "abs_force_component_max_eV_A": 3.117717025173999,
+      "n_force_components_checked": 1680,
+      "max_dumpave_RC_error_A": 0.0004719582493950547,
+      "max_centered_coordinate_rms_A": 5.4924080054055725e-08,
+      "parts": [
+        {
+          "part": 1,
+          "start_restart_sha256": "162fe6c16630ab31390f3b8dca7ebae2db5462230bc483ca9a414ef25a4e56df",
+          "end_restart_sha256": "6e41cc276770893e0e8a65ef85ad7d3117ea1300e62b307b562af72bb09cf3b5",
+          "restraint_sha256": "5df3795cc41945d6f547759633a155f3e0c42841f26915c2bd10b6106d209169",
+          "wall_seconds": 227.8338,
+          "physical_clock_ps": [
+            1,
+            2
+          ],
+          "production_clock_ps": [
+            0,
+            1
+          ],
+          "langevin_seed": 12030,
+          "temperature_mean_all_steps_K": 289.28,
+          "ms_per_step": 227.8338,
+          "ps_per_day": 379.22,
+          "start_time_production_relative_ps": 0,
+          "end_time_production_relative_ps": 1
+        },
+        {
+          "part": 2,
+          "start_restart_sha256": "6e41cc276770893e0e8a65ef85ad7d3117ea1300e62b307b562af72bb09cf3b5",
+          "end_restart_sha256": "6745c6251c236ec2c1a88eb5c80439baa170646e1c970122087f79cd96a627b3",
+          "restraint_sha256": "5df3795cc41945d6f547759633a155f3e0c42841f26915c2bd10b6106d209169",
+          "wall_seconds": 220.4883,
+          "physical_clock_ps": [
+            2,
+            3
+          ],
+          "production_clock_ps": [
+            1,
+            2
+          ],
+          "langevin_seed": 22030,
+          "temperature_mean_all_steps_K": 246.77,
+          "ms_per_step": 220.4883,
+          "ps_per_day": 391.86,
+          "start_time_production_relative_ps": 1,
+          "end_time_production_relative_ps": 2
+        }
+      ],
+      "window_wall_seconds": 698.03,
+      "mean_all_production_steps_temperature_K": 268.025,
+      "capture_time_ps_definition": "production-relative; absolute Amber time adds 1 ps",
+      "geometry_QC": {
+        "decision": "endpoint_geometry_candidate_for_diagnostic_intake",
+        "seed_and_restart_reactive_pair_A": {
+          "b1_input": [
+            1.4733961648880014,
+            3.572699659370081
+          ],
+          "min": [
+            1.437510065528506,
+            3.550979120196611
+          ],
+          "eq_1ps": [
+            1.4088586955029487,
+            3.5693253519443338
+          ],
+          "prod_1ps": [
+            1.412291640488359,
+            3.5338551958266926
+          ],
+          "prod_2ps": [
+            1.442869214689741,
+            3.5190586041875545
+          ]
+        },
+        "all_captures_count": 40,
+        "all_captures_ranges_A": {
+          "O3_C4": [
+            1.3665520393758082,
+            1.5170167901507585
+          ],
+          "C1_C6": [
+            3.4337864802580325,
+            3.737571953679034
+          ],
+          "closest_heavy_between_C1_C2_O3_and_C4_C5_C6": [
+            1.3665520393758082,
+            1.5170167901507585
+          ]
+        }
+      }
+    },
+    "w21": {
+      "center_A": -0.4,
+      "b1_seed": {
+        "window_id": 21,
+        "center_A": -0.4,
+        "source_id": "b1-gas-w21",
+        "frame_id": "b1-gas-w21-00502",
+        "source_window_frame_count": 200,
+        "original_time_ps": 106.30000305175781,
+        "rc_from_positions_A": -0.404841142349077,
+        "seed_input_max_roundoff_A": 5.000000014021566e-08,
+        "restart_sha256": "a76767889c0913bb0261450f6ac5249eb8998c6a6a6232abd8b241cdd02925f4",
+        "eq_ig": 2047,
+        "part01_ig": 12047,
+        "part02_ig": 22047
+      },
+      "seed_rc_A": -0.404841142349077,
+      "capture_count": 40,
+      "n_candidates_after_spacing": 40,
+      "n_selected": 20,
+      "selected_production_steps": [
+        0,
+        100,
+        200,
+        250,
+        300,
+        350,
+        500,
+        600,
+        650,
+        800,
+        850,
+        900,
+        1100,
+        1150,
+        1300,
+        1500,
+        1550,
+        1600,
+        1750,
+        1850
+      ],
+      "tau_ps": 0.009754954763553716,
+      "minimum_capture_spacing_steps": 20,
+      "production_rc_A": {
+        "count": 200,
+        "minimum": -0.605,
+        "mean": -0.39736,
+        "sample_sd": 0.08573694957609039,
+        "maximum": -0.213
+      },
+      "reported_temperatures_K": {
+        "count": 100,
+        "minimum": 260.6,
+        "mean": 395.9695,
+        "sample_sd": 68.83419840053666,
+        "maximum": 597.34
+      },
+      "ml_potential_Eh": {
+        "count": 40,
+        "minimum": -270.417859556996,
+        "mean": -270.4084838143998,
+        "sample_sd": 0.004525984502533839,
+        "maximum": -270.398874799739
+      },
+      "abs_force_component_max_eV_A": 4.835160255405257,
+      "n_force_components_checked": 1680,
+      "max_dumpave_RC_error_A": 0.0004914344634154855,
+      "max_centered_coordinate_rms_A": 1.3309394921177495e-07,
+      "parts": [
+        {
+          "part": 1,
+          "start_restart_sha256": "75a5f9fe757ff327cc57e807fb2c870eb2dea3d3d65a9639c064fc5915b893d5",
+          "end_restart_sha256": "9b6bd2a50b0eaad1a777d4650899fa659112c4058e2bbdb70a1267047bee7d71",
+          "restraint_sha256": "d55577e6ad16130165f0e13b1183543ee04df150b03e8197d3d1ac1e45490baa",
+          "wall_seconds": 222.6661,
+          "physical_clock_ps": [
+            1,
+            2
+          ],
+          "production_clock_ps": [
+            0,
+            1
+          ],
+          "langevin_seed": 12047,
+          "temperature_mean_all_steps_K": 429.77,
+          "ms_per_step": 222.6661,
+          "ps_per_day": 388.02,
+          "start_time_production_relative_ps": 0,
+          "end_time_production_relative_ps": 1
+        },
+        {
+          "part": 2,
+          "start_restart_sha256": "9b6bd2a50b0eaad1a777d4650899fa659112c4058e2bbdb70a1267047bee7d71",
+          "end_restart_sha256": "1274b3aec77c029fc31dada6b245ed9f3ce42749f7af5cefb0ec7103464f8a90",
+          "restraint_sha256": "d55577e6ad16130165f0e13b1183543ee04df150b03e8197d3d1ac1e45490baa",
+          "wall_seconds": 221.1121,
+          "physical_clock_ps": [
+            2,
+            3
+          ],
+          "production_clock_ps": [
+            1,
+            2
+          ],
+          "langevin_seed": 22047,
+          "temperature_mean_all_steps_K": 357.02,
+          "ms_per_step": 221.1121,
+          "ps_per_day": 390.75,
+          "start_time_production_relative_ps": 1,
+          "end_time_production_relative_ps": 2
+        }
+      ],
+      "window_wall_seconds": 693.82,
+      "mean_all_production_steps_temperature_K": 393.395,
+      "capture_time_ps_definition": "production-relative; absolute Amber time adds 1 ps",
+      "geometry_QC": {
+        "decision": "failed_source_exclude_from_routine_B2_and_PMF",
+        "seed_and_restart_reactive_pair_A": {
+          "b1_input": [
+            1.7248203680306218,
+            2.129661618610649
+          ],
+          "min": [
+            1.9558363807835204,
+            2.287898928914446
+          ],
+          "eq_1ps": [
+            12.50677279037405,
+            12.900835767539254
+          ],
+          "prod_1ps": [
+            12.324043571325282,
+            12.61716472704037
+          ],
+          "prod_2ps": [
+            12.984118179301719,
+            13.406921491083077
+          ]
+        },
+        "all_captures_count": 40,
+        "all_captures_ranges_A": {
+          "O3_C4": [
+            11.53165451197662,
+            13.097905832138888
+          ],
+          "C1_C6": [
+            11.995982890828813,
+            13.377408577902193
+          ],
+          "closest_heavy_between_C1_C2_O3_and_C4_C5_C6": [
+            9.983168823337671,
+            12.29430497976007
+          ]
+        }
+      }
+    },
+    "w43": {
+      "center_A": 1.8,
+      "b1_seed": {
+        "window_id": 43,
+        "center_A": 1.8,
+        "source_id": "b1-gas-w43",
+        "frame_id": "b1-gas-w43-00952",
+        "source_window_frame_count": 200,
+        "original_time_ps": 195.3000030517578,
+        "rc_from_positions_A": 1.8006721834525112,
+        "seed_input_max_roundoff_A": 5.000000014021566e-08,
+        "restart_sha256": "40b9733ddef315af930a36fa2da3ed0dcf53083b9d0d00d625e1178bed119b75",
+        "eq_ig": 2069,
+        "part01_ig": 12069,
+        "part02_ig": 22069
+      },
+      "seed_rc_A": 1.8006721834525112,
+      "capture_count": 40,
+      "n_candidates_after_spacing": 40,
+      "n_selected": 20,
+      "selected_production_steps": [
+        0,
+        100,
+        150,
+        300,
+        350,
+        400,
+        450,
+        500,
+        650,
+        800,
+        850,
+        1000,
+        1050,
+        1150,
+        1350,
+        1450,
+        1550,
+        1650,
+        1700,
+        1850
+      ],
+      "tau_ps": 0.011603740814152925,
+      "minimum_capture_spacing_steps": 24,
+      "production_rc_A": {
+        "count": 200,
+        "minimum": 1.609,
+        "mean": 1.8310949999999997,
+        "sample_sd": 0.0839625184084389,
+        "maximum": 2.043
+      },
+      "reported_temperatures_K": {
+        "count": 100,
+        "minimum": 131.49,
+        "mean": 284.00759999999997,
+        "sample_sd": 59.123272488398115,
+        "maximum": 427.84
+      },
+      "ml_potential_Eh": {
+        "count": 40,
+        "minimum": -270.455093367306,
+        "mean": -270.44685168582356,
+        "sample_sd": 0.004271437116666901,
+        "maximum": -270.436611042188
+      },
+      "abs_force_component_max_eV_A": 3.737238884118064,
+      "n_force_components_checked": 1680,
+      "max_dumpave_RC_error_A": 0.0004962034845525931,
+      "max_centered_coordinate_rms_A": 5.757412894982083e-08,
+      "parts": [
+        {
+          "part": 1,
+          "start_restart_sha256": "9fe4acfcab862d0948e971f77e545592e8ba140de7d6fd61a471794e9c807d71",
+          "end_restart_sha256": "04cc8a961920105f9a890e29aae68e7b3a4db6b898d08e5d90e5b62bfd788655",
+          "restraint_sha256": "763b290dc2a966f45e78cfc9ab001f04e267dc233e4d136c187859aa66dd185e",
+          "wall_seconds": 227.4127,
+          "physical_clock_ps": [
+            1,
+            2
+          ],
+          "production_clock_ps": [
+            0,
+            1
+          ],
+          "langevin_seed": 12069,
+          "temperature_mean_all_steps_K": 257.84,
+          "ms_per_step": 227.4127,
+          "ps_per_day": 379.93,
+          "start_time_production_relative_ps": 0,
+          "end_time_production_relative_ps": 1
+        },
+        {
+          "part": 2,
+          "start_restart_sha256": "04cc8a961920105f9a890e29aae68e7b3a4db6b898d08e5d90e5b62bfd788655",
+          "end_restart_sha256": "4416436e4489878c89d2c6a4ef4597694a381c57d43fd4eb79eb1545781045f6",
+          "restraint_sha256": "763b290dc2a966f45e78cfc9ab001f04e267dc233e4d136c187859aa66dd185e",
+          "wall_seconds": 220.2579,
+          "physical_clock_ps": [
+            2,
+            3
+          ],
+          "production_clock_ps": [
+            1,
+            2
+          ],
+          "langevin_seed": 22069,
+          "temperature_mean_all_steps_K": 320.64,
+          "ms_per_step": 220.2579,
+          "ps_per_day": 392.27,
+          "start_time_production_relative_ps": 1,
+          "end_time_production_relative_ps": 2
+        }
+      ],
+      "window_wall_seconds": 698.62,
+      "mean_all_production_steps_temperature_K": 289.24,
+      "capture_time_ps_definition": "production-relative; absolute Amber time adds 1 ps",
+      "geometry_QC": {
+        "decision": "endpoint_geometry_candidate_for_diagnostic_intake",
+        "seed_and_restart_reactive_pair_A": {
+          "b1_input": [
+            3.2782441646731626,
+            1.4775719201660473
+          ],
+          "min": [
+            3.3904461487914626,
+            1.540628448187291
+          ],
+          "eq_1ps": [
+            3.4043747153537036,
+            1.5683835078819017
+          ],
+          "prod_1ps": [
+            3.2589746485766993,
+            1.5440053212871936
+          ],
+          "prod_2ps": [
+            3.2840174184275712,
+            1.492889708959302
+          ]
+        },
+        "all_captures_count": 40,
+        "all_captures_ranges_A": {
+          "O3_C4": [
+            3.150882553352248,
+            3.562538347317733
+          ],
+          "C1_C6": [
+            1.4683742813625054,
+            1.6234008269495273
+          ],
+          "closest_heavy_between_C1_C2_O3_and_C4_C5_C6": [
+            1.4683742813625054,
+            1.6234008269495273
+          ]
+        }
+      }
+    }
+  },
+  "disposition": {
+    "ensemble": "diagnostic",
+    "all_random_draws": 60,
+    "endpoint_B2_candidates": 40,
+    "failed_w21_exclude_from_routine_B2_and_PMF": 20,
+    "selection_note": "All 20 randomly selected w21 geometries are retained as failed diagnostic records. Their B2 selected flag is 0; extractor_selected is 1."
+  },
+  "planned_selection_sha256": "bc4caa4caea8efd86652a4f7f6a2617a2c39538ff83fa8d0600f0a8f190ffcf1",
+  "comparison_on_merged_data": {
+    "ordered_distances": [
+      "d(O3,C4)",
+      "d(C1,C6)"
+    ],
+    "units": "angstrom",
+    "stage_A": {
+      "reactant": [
+        1.4266853190752782,
+        3.537144799758496
+      ],
+      "ts": [
+        1.893753754990557,
+        2.326648225597426
+      ],
+      "product": [
+        5.2679802798266016,
+        1.5287128821740414
+      ]
+    },
+    "cohorts": {
+      "all_B1": {
+        "n": 8894,
+        "both_reactive_distances_above_3_A": 0,
+        "max_of_shorter_reactive_distance_A": 2.1940034499696894
+      },
+      "labelled_B1": {
+        "n": 2285,
+        "both_reactive_distances_above_3_A": 0,
+        "max_of_shorter_reactive_distance_A": 2.1940034499696894
+      },
+      "train": {
+        "n": 1585,
+        "both_reactive_distances_above_3_A": 0,
+        "max_of_shorter_reactive_distance_A": 2.1940034499696894
+      },
+      "valid": {
+        "n": 350,
+        "both_reactive_distances_above_3_A": 0,
+        "max_of_shorter_reactive_distance_A": 1.7274906677461577
+      },
+      "test": {
+        "n": 350,
+        "both_reactive_distances_above_3_A": 0,
+        "max_of_shorter_reactive_distance_A": 2.133807816957515
+      },
+      "independent_TS": {
+        "n": 12,
+        "both_reactive_distances_above_3_A": 0,
+        "max_of_shorter_reactive_distance_A": 1.8735504972804724
+      }
+    },
+    "original_test_by_source": {
+      "b1-gas-w06": {
+        "n": 50,
+        "both_reactive_distances_above_3_A": 0,
+        "max_of_shorter_reactive_distance_A": 1.564180347655951
+      },
+      "b1-gas-w07": {
+        "n": 50,
+        "both_reactive_distances_above_3_A": 0,
+        "max_of_shorter_reactive_distance_A": 1.543271373812516
+      },
+      "b1-gas-w20": {
+        "n": 50,
+        "both_reactive_distances_above_3_A": 0,
+        "max_of_shorter_reactive_distance_A": 1.884573883141747
+      },
+      "b1-gas-w23": {
+        "n": 50,
+        "both_reactive_distances_above_3_A": 0,
+        "max_of_shorter_reactive_distance_A": 2.133807816957515
+      },
+      "b1-gas-w32": {
+        "n": 50,
+        "both_reactive_distances_above_3_A": 0,
+        "max_of_shorter_reactive_distance_A": 1.6610619715279298
+      },
+      "b1-gas-w41": {
+        "n": 50,
+        "both_reactive_distances_above_3_A": 0,
+        "max_of_shorter_reactive_distance_A": 1.6138369814260687
+      },
+      "b1-gas-w43": {
+        "n": 50,
+        "both_reactive_distances_above_3_A": 0,
+        "max_of_shorter_reactive_distance_A": 1.617889612097308
+      }
+    }
+  },
+  "native_cpu_adapter": {
+    "recorded_sha256": "95056952f48b4d51849dcf16e8080c1f1dbc341f5bec47936f3a89ff6d49e3e1",
+    "public_replay_sha256": "80887c257758e61dd404be5edf5fa5b268ae936e20563ebb30c28d815de79379",
+    "scope": "Replay only: explicit CPU and digest checks survive optimized Python; the verified checkpoint bytes are loaded from memory. The native model and scientific inputs are identical."
+  }
+}
