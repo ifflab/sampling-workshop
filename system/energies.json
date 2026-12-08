@@ -1,0 +1,390 @@
+{
+  "method": "r2SCAN-3c",
+  "software": "ORCA 6.1.0",
+  "keywords": "r2SCAN-3c TightSCF TightOpt/OptTS Freq",
+  "temperature_K": 300.0,
+  "pressure_atm": 1.0,
+  "hartree_to_kcal_mol": 627.5094740631,
+  "stationary_points": {
+    "reactant_extended": {
+      "description": "Global minimum reactant (s-cis, anti, cis)",
+      "xyz_file": "reactant_extended.xyz",
+      "E_Eh": -270.43925755,
+      "ZPE_Eh": 0.117732,
+      "E_plus_ZPE_Eh": -270.32152534,
+      "H_300K_Eh": -270.31374349,
+      "G_300K_Eh": -270.35190823,
+      "n_imag": 0,
+      "imag_freq_cm1": [],
+      "d_O3_C4_A": 1.4223,
+      "d_C1_C6_A": 5.074,
+      "rc_A": -3.6517,
+      "rel_to_reactant_extended": {
+        "dE_kcal_mol": 0.0,
+        "dE_ZPE_kcal_mol": 0.0,
+        "dH_300K_kcal_mol": 0.0,
+        "dG_300K_kcal_mol": 0.0
+      },
+      "rel_to_reactant_folded": {
+        "dE_kcal_mol": -0.686,
+        "dE_ZPE_kcal_mol": -0.687,
+        "dH_300K_kcal_mol": -0.644,
+        "dG_300K_kcal_mol": -0.703
+      }
+    },
+    "reactant": {
+      "description": "Folded pre-reactive reactant (s-cis, gauche, cis; chair-precursor)",
+      "xyz_file": "reactant.xyz",
+      "E_Eh": -270.43816392,
+      "ZPE_Eh": 0.117734,
+      "E_plus_ZPE_Eh": -270.32042999,
+      "H_300K_Eh": -270.31271766,
+      "G_300K_Eh": -270.3507882,
+      "n_imag": 0,
+      "imag_freq_cm1": [],
+      "d_O3_C4_A": 1.4267,
+      "d_C1_C6_A": 3.5371,
+      "rc_A": -2.1105,
+      "rel_to_reactant_extended": {
+        "dE_kcal_mol": 0.686,
+        "dE_ZPE_kcal_mol": 0.687,
+        "dH_300K_kcal_mol": 0.644,
+        "dG_300K_kcal_mol": 0.703
+      },
+      "rel_to_reactant_folded": {
+        "dE_kcal_mol": 0.0,
+        "dE_ZPE_kcal_mol": 0.0,
+        "dH_300K_kcal_mol": 0.0,
+        "dG_300K_kcal_mol": 0.0
+      }
+    },
+    "reactant_c6_skew": {
+      "description": "Folded skew reactant (s-cis, gauche, skew)",
+      "xyz_file": null,
+      "E_Eh": -270.4378557,
+      "ZPE_Eh": 0.117731,
+      "E_plus_ZPE_Eh": -270.32012423,
+      "H_300K_Eh": -270.31231831,
+      "G_300K_Eh": -270.35067871,
+      "n_imag": 0,
+      "imag_freq_cm1": [],
+      "d_O3_C4_A": 1.4343,
+      "d_C1_C6_A": 3.7615,
+      "rc_A": -2.3271,
+      "rel_to_reactant_extended": {
+        "dE_kcal_mol": 0.88,
+        "dE_ZPE_kcal_mol": 0.879,
+        "dH_300K_kcal_mol": 0.894,
+        "dG_300K_kcal_mol": 0.772
+      },
+      "rel_to_reactant_folded": {
+        "dE_kcal_mol": 0.193,
+        "dE_ZPE_kcal_mol": 0.192,
+        "dH_300K_kcal_mol": 0.251,
+        "dG_300K_kcal_mol": 0.069
+      }
+    },
+    "ts": {
+      "description": "Chair Claisen transition state",
+      "xyz_file": "ts.xyz",
+      "E_Eh": -270.39991389,
+      "ZPE_Eh": 0.11592,
+      "E_plus_ZPE_Eh": -270.2839934,
+      "H_300K_Eh": -270.27698562,
+      "G_300K_Eh": -270.313284,
+      "n_imag": 1,
+      "imag_freq_cm1": [
+        -437.52
+      ],
+      "d_O3_C4_A": 1.8938,
+      "d_C1_C6_A": 2.3266,
+      "rc_A": -0.4329,
+      "rel_to_reactant_extended": {
+        "dE_kcal_mol": 24.689,
+        "dE_ZPE_kcal_mol": 23.552,
+        "dH_300K_kcal_mol": 23.066,
+        "dG_300K_kcal_mol": 24.237
+      },
+      "rel_to_reactant_folded": {
+        "dE_kcal_mol": 24.002,
+        "dE_ZPE_kcal_mol": 22.864,
+        "dH_300K_kcal_mol": 22.422,
+        "dG_300K_kcal_mol": 23.534
+      },
+      "ring_dihedrals_deg": [
+        -79.05,
+        55.89,
+        -70.46,
+        70.73,
+        -56.62,
+        71.78
+      ]
+    },
+    "ts_boat": {
+      "description": "Boat Claisen transition state (comparison)",
+      "xyz_file": null,
+      "E_Eh": -270.3931592,
+      "ZPE_Eh": 0.115476,
+      "E_plus_ZPE_Eh": -270.27768358,
+      "H_300K_Eh": -270.27044391,
+      "G_300K_Eh": -270.30731707,
+      "n_imag": 1,
+      "imag_freq_cm1": [
+        -409.18
+      ],
+      "d_O3_C4_A": 1.9694,
+      "d_C1_C6_A": 2.4098,
+      "rc_A": -0.4405,
+      "rel_to_reactant_extended": {
+        "dE_kcal_mol": 28.927,
+        "dE_ZPE_kcal_mol": 27.511,
+        "dH_300K_kcal_mol": 27.171,
+        "dG_300K_kcal_mol": 27.981
+      },
+      "rel_to_reactant_folded": {
+        "dE_kcal_mol": 28.241,
+        "dE_ZPE_kcal_mol": 26.824,
+        "dH_300K_kcal_mol": 26.527,
+        "dG_300K_kcal_mol": 27.279
+      }
+    },
+    "product_folded": {
+      "description": "Folded pent-4-enal product",
+      "xyz_file": "product_folded.xyz",
+      "E_Eh": -270.46644275,
+      "ZPE_Eh": 0.117114,
+      "E_plus_ZPE_Eh": -270.34932854,
+      "H_300K_Eh": -270.34136507,
+      "G_300K_Eh": -270.3801888,
+      "n_imag": 0,
+      "imag_freq_cm1": [],
+      "d_O3_C4_A": 3.4681,
+      "d_C1_C6_A": 1.5319,
+      "rc_A": 1.9362,
+      "rel_to_reactant_extended": {
+        "dE_kcal_mol": -17.059,
+        "dE_ZPE_kcal_mol": -17.447,
+        "dH_300K_kcal_mol": -17.333,
+        "dG_300K_kcal_mol": -17.746
+      },
+      "rel_to_reactant_folded": {
+        "dE_kcal_mol": -17.745,
+        "dE_ZPE_kcal_mol": -18.134,
+        "dH_300K_kcal_mol": -17.977,
+        "dG_300K_kcal_mol": -18.449
+      }
+    },
+    "product": {
+      "description": "Global minimum pent-4-enal product (extended)",
+      "xyz_file": "product.xyz",
+      "E_Eh": -270.467663,
+      "ZPE_Eh": 0.117022,
+      "E_plus_ZPE_Eh": -270.35064107,
+      "H_300K_Eh": -270.34260498,
+      "G_300K_Eh": -270.38163279,
+      "n_imag": 0,
+      "imag_freq_cm1": [],
+      "d_O3_C4_A": 5.268,
+      "d_C1_C6_A": 1.5287,
+      "rc_A": 3.7393,
+      "rel_to_reactant_extended": {
+        "dE_kcal_mol": -17.825,
+        "dE_ZPE_kcal_mol": -18.27,
+        "dH_300K_kcal_mol": -18.111,
+        "dG_300K_kcal_mol": -18.652
+      },
+      "rel_to_reactant_folded": {
+        "dE_kcal_mol": -18.511,
+        "dE_ZPE_kcal_mol": -18.958,
+        "dH_300K_kcal_mol": -18.755,
+        "dG_300K_kcal_mol": -19.355
+      }
+    }
+  },
+  "summary_barriers_kcal_mol": {
+    "chair_ts_vs_global_min_reactant": {
+      "dE_kcal_mol": 24.689,
+      "dE_ZPE_kcal_mol": 23.552,
+      "dH_300K_kcal_mol": 23.066,
+      "dG_300K_kcal_mol": 24.237
+    },
+    "chair_ts_vs_folded_reactant": {
+      "dE_kcal_mol": 24.002,
+      "dE_ZPE_kcal_mol": 22.864,
+      "dH_300K_kcal_mol": 22.422,
+      "dG_300K_kcal_mol": 23.534
+    },
+    "boat_minus_chair_ts": {
+      "dE_kcal_mol": 4.239,
+      "dG_300K_kcal_mol": 3.744
+    },
+    "reaction_product_global_min_vs_reactant_global_min": {
+      "dE_kcal_mol": -17.825,
+      "dE_ZPE_kcal_mol": -18.27,
+      "dH_300K_kcal_mol": -18.111,
+      "dG_300K_kcal_mol": -18.652
+    },
+    "reaction_product_folded_vs_reactant_folded": {
+      "dE_kcal_mol": -17.745,
+      "dE_ZPE_kcal_mol": -18.134,
+      "dH_300K_kcal_mol": -17.977,
+      "dG_300K_kcal_mol": -18.449
+    }
+  },
+  "conformer_survey_298K": {
+    "product_p1_folded": {
+      "E_Eh": -270.46644276,
+      "ZPE_Eh": 0.117114,
+      "G_298K_Eh": -270.37995411,
+      "n_imag": 0,
+      "imag_freq_cm1": [],
+      "d_O3_C4_A": 3.4681,
+      "d_C1_C6_A": 1.5319,
+      "rc_A": 1.9362
+    },
+    "product_p2_extended": {
+      "E_Eh": -270.46766301,
+      "ZPE_Eh": 0.117021,
+      "G_298K_Eh": -270.38139756,
+      "n_imag": 0,
+      "imag_freq_cm1": [],
+      "d_O3_C4_A": 5.268,
+      "d_C1_C6_A": 1.5287,
+      "rc_A": 3.7393
+    },
+    "product_p3_gauche": {
+      "E_Eh": -270.46544595,
+      "ZPE_Eh": 0.117035,
+      "G_298K_Eh": -270.37939399,
+      "n_imag": 0,
+      "imag_freq_cm1": [],
+      "d_O3_C4_A": 5.6798,
+      "d_C1_C6_A": 1.5419,
+      "rc_A": 4.1379
+    },
+    "product_p4_extended_cis": {
+      "E_Eh": -270.46745972,
+      "ZPE_Eh": 0.117142,
+      "G_298K_Eh": -270.38085137,
+      "n_imag": 0,
+      "imag_freq_cm1": [],
+      "d_O3_C4_A": 5.1685,
+      "d_C1_C6_A": 1.519,
+      "rc_A": 3.6495
+    },
+    "reactant_c1_scis_chair": {
+      "E_Eh": -270.43784136,
+      "ZPE_Eh": 0.117724,
+      "G_298K_Eh": -270.35043516,
+      "n_imag": 0,
+      "imag_freq_cm1": [],
+      "d_O3_C4_A": 1.4345,
+      "d_C1_C6_A": 3.7554,
+      "rc_A": -2.3209
+    },
+    "reactant_c2_scis_anti": {
+      "E_Eh": -270.43879521,
+      "ZPE_Eh": 0.1177,
+      "G_298K_Eh": -270.35145306,
+      "n_imag": 0,
+      "imag_freq_cm1": [],
+      "d_O3_C4_A": 1.435,
+      "d_C1_C6_A": 5.2401,
+      "rc_A": -3.8051
+    },
+    "reactant_c3_scis_gauche": {
+      "E_Eh": -270.43730785,
+      "ZPE_Eh": 0.117898,
+      "G_298K_Eh": -270.34968431,
+      "n_imag": 0,
+      "imag_freq_cm1": [],
+      "d_O3_C4_A": 1.4399,
+      "d_C1_C6_A": 4.6557,
+      "rc_A": -3.2158
+    },
+    "reactant_c4_strans_anti": {
+      "E_Eh": -270.43485671,
+      "ZPE_Eh": 0.116814,
+      "G_298K_Eh": -270.34891394,
+      "n_imag": 0,
+      "imag_freq_cm1": [],
+      "d_O3_C4_A": 1.4365,
+      "d_C1_C6_A": 5.7982,
+      "rc_A": -4.3616
+    },
+    "reactant_c5_strans_gauche": {
+      "E_Eh": -270.43626702,
+      "ZPE_Eh": 0.117101,
+      "G_298K_Eh": -270.35003913,
+      "n_imag": 0,
+      "imag_freq_cm1": [],
+      "d_O3_C4_A": 1.4385,
+      "d_C1_C6_A": 4.9849,
+      "rc_A": -3.5465
+    },
+    "reactant_c6_gauche_chair": {
+      "E_Eh": -270.4378557,
+      "ZPE_Eh": 0.117732,
+      "G_298K_Eh": -270.35044527,
+      "n_imag": 0,
+      "imag_freq_cm1": [],
+      "d_O3_C4_A": 1.4343,
+      "d_C1_C6_A": 3.7615,
+      "rc_A": -2.3271
+    },
+    "reactant_c7_scis_anti_cis": {
+      "E_Eh": -270.43925755,
+      "ZPE_Eh": 0.117732,
+      "G_298K_Eh": -270.35167636,
+      "n_imag": 0,
+      "imag_freq_cm1": [],
+      "d_O3_C4_A": 1.4223,
+      "d_C1_C6_A": 5.074,
+      "rc_A": -3.6517
+    },
+    "reactant_c8_scis_gauche_cis": {
+      "E_Eh": -270.43816392,
+      "ZPE_Eh": 0.117734,
+      "G_298K_Eh": -270.35055584,
+      "n_imag": 0,
+      "imag_freq_cm1": [],
+      "d_O3_C4_A": 1.4267,
+      "d_C1_C6_A": 3.5371,
+      "rc_A": -2.1105
+    },
+    "reactant_c9_scis_chair_tight": {
+      "E_Eh": -270.43783206,
+      "ZPE_Eh": 0.117753,
+      "G_298K_Eh": -270.35038563,
+      "n_imag": 0,
+      "imag_freq_cm1": [],
+      "d_O3_C4_A": 1.4344,
+      "d_C1_C6_A": 3.759,
+      "rc_A": -2.3246
+    },
+    "ts_chair_v2": {
+      "E_Eh": -270.39315921,
+      "ZPE_Eh": 0.115476,
+      "G_298K_Eh": -270.30709094,
+      "n_imag": 1,
+      "imag_freq_cm1": [
+        -409.17
+      ],
+      "d_O3_C4_A": 1.9694,
+      "d_C1_C6_A": 2.4098,
+      "rc_A": -0.4405
+    },
+    "ts_true_chair": {
+      "E_Eh": -270.39991389,
+      "ZPE_Eh": 0.11592,
+      "G_298K_Eh": -270.31306078,
+      "n_imag": 1,
+      "imag_freq_cm1": [
+        -437.53
+      ],
+      "d_O3_C4_A": 1.8938,
+      "d_C1_C6_A": 2.3266,
+      "rc_A": -0.4329
+    }
+  }
+}
