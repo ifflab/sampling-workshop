@@ -36,8 +36,8 @@ def raises(fn, text=""):
     return False
 
 
-def frame(fid, window, rc, phase, e_vac, e_int=None, level=LEVEL, selected=1):
-    info = {"frame_id": fid, "source_id": "s", "window_id": window, "rc": rc, "phase": phase,
+def frame(fid, window, rc, phase, e_vac, e_int=None, level=LEVEL, selected=1, src="s"):
+    info = {"frame_id": fid, "source_id": src, "window_id": window, "rc": rc, "phase": phase,
             "selected": selected, "level": level, "energy_vac": e_vac}
     if e_int is not None:
         info["e_int"] = e_int
@@ -74,7 +74,8 @@ def main():
     out, warns = mk.build(frames, ml, None, CENTERS, KAPPA, "random")
     want = np.array([(-100.0 + 0.001 * k) - ml[f"g{k}"]["e_vac_mace"] for k in range(40)]) * 23.06054801
     check("gas dE matches the hand-computed value", np.allclose(out["dE"], want, atol=1e-9))
-    check("no warnings for a random-subset gas set", warns == [])
+    check("only the diagnostic/digest notices for a random-subset gas set",
+          all(("DIAGNOSTIC" in w or "snapshot digest" in w) for w in warns) and len(warns) == 2)
     check("window indices and counts", out["n_per_window"].sum() == 40 and out["window"][5] == 5)
 
     # 3. water dE = both brackets
@@ -165,7 +166,7 @@ def main():
         b2_io.write_extxyz(os.path.join(tmp, "water.extxyz"), f)
         b2_io.save_pc(os.path.join(tmp, "water_pc.npz"), list(p), [p[k][0] for k in p], [p[k][1] for k in p])
         common = ["--out", os.path.join(tmp, "o.npz"), "--centers", "-2.0", "1.6", "37", "--kappa", "20",
-                  "--selection", "random"]
+                  "--selection", "random", "--ensemble", "diagnostic"]
         lab = os.path.join(tmp, "water.extxyz")
         rc_ok = mk.main([lab, "--mace-csv", os.path.join(tmp, "mace_frames.csv"),
                          "--emle-json", os.path.join(tmp, "emle.json")] + common)
@@ -188,7 +189,7 @@ def main():
                          f"{f[int(fid[1:])]['info']['rc']}\n")
         rc_ = mk.main([os.path.join(tmp, "water.extxyz"), "--ml", os.path.join(tmp, "ml.csv"),
                        "--out", os.path.join(tmp, "in.npz"), "--centers", "-2.0", "1.6", "37",
-                       "--kappa", "20", "--selection", "random"])
+                       "--kappa", "20", "--selection", "random", "--ensemble", "diagnostic"])
         check("CLI exits 0", rc_ == 0)
         d = np.load(os.path.join(tmp, "in.npz"), allow_pickle=False)
         check("npz loads without pickles and carries the metadata",
@@ -201,6 +202,47 @@ def main():
             if name.endswith(".csv"):
                 txt += open(os.path.join(tmp, name)).read()
         check("no absolute path in the written text files", tmp not in txt and "/Users/" not in txt)
+
+    # 7. ensemble declaration and snapshot digest (review of PR #17 by KunYang0615)
+    f, m, p = water_data(4)
+    dig = {fid: mk.snapshot_digest([6], f[k]["pos"], *p[fid]) for k, fid in enumerate(p)}
+    md = {fid: {**m[fid], "snapshot_sha256": dig[fid]} for fid in m}
+    o, w = mk.build(f, md, p, CENTERS, KAPPA, "random", ensemble="production", run_id="stage-d-run-1")
+    check("production with run id and verified digests accepted",
+          str(o["ensemble"]) == "production" and str(o["snapshot_check"]) == "passed (4/4)"
+          and not any("DIAGNOSTIC" in x for x in w))
+    check("production without a run id refused",
+          raises(lambda: mk.build(f, md, p, CENTERS, KAPPA, "random", ensemble="production"), "--run-id"))
+    check("production without digests refused",
+          raises(lambda: mk.build(f, m, p, CENTERS, KAPPA, "random", ensemble="production", run_id="r"),
+                 "snapshot_sha256 for every frame"))
+    fb1 = [dict(fr, info=dict(fr["info"])) for fr in f]
+    fb1[1]["info"]["source_id"] = "B1_water_w12"
+    check("B1-labelled frame offered as production refused (fixture)",
+          raises(lambda: mk.build(fb1, md, p, CENTERS, KAPPA, "random", ensemble="production", run_id="r"),
+                 "stage B1"))
+    o, w = mk.build(fb1, md, p, CENTERS, KAPPA, "random", ensemble="diagnostic")
+    check("the same B1 frames are accepted as diagnostic, marked as such",
+          str(o["ensemble"]) == "diagnostic" and any("DIAGNOSTIC" in x for x in w))
+    # same frame id, rc and site count, but one MM charge changed on the B2 side
+    p2 = {k: (v[0].copy(), v[1].copy()) for k, v in p.items()}
+    p2["w2"][0][3] = 0.4
+    check("changed MM charge with the same id/rc/site count refused (fixture)",
+          raises(lambda: mk.build(f, md, p2, CENTERS, KAPPA, "random"), "snapshot digest differs"))
+    # a solute atom moved (rc unchanged): digest computed from the original, labels now moved
+    f2 = [dict(fr, pos=fr["pos"].copy()) for fr in f]
+    f2[1]["pos"][0, 0] += 0.01
+    check("moved solute atom with unchanged rc refused (fixture)",
+          raises(lambda: mk.build(f2, md, p, CENTERS, KAPPA, "random"), "snapshot digest differs"))
+    check("digest depends on atom order/numbers",
+          mk.snapshot_digest([6, 8], np.zeros((2, 3))) != mk.snapshot_digest([8, 6], np.zeros((2, 3))))
+    bad = {k: dict(v) for k, v in m.items()}
+    bad["w1"]["e_vac_mace"] = float("nan")
+    check("non-finite prediction refused", raises(lambda: mk.build(f, bad, p, CENTERS, KAPPA, "random"), "not finite"))
+    with tempfile.TemporaryDirectory() as tmp:
+        np.savez(os.path.join(tmp, "dup.npz"), frame_id=np.array(["a", "a"]), e_vac_mace=np.array([1.0, 2.0]))
+        check("duplicate IDs in an npz ML table refused",
+              raises(lambda: mk.read_ml_table(os.path.join(tmp, "dup.npz")), "duplicate"))
 
     ok = all(RESULTS)
     print(f"{sum(RESULTS)}/{len(RESULTS)} checks passed")
