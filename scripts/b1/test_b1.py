@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""Checks for the stage B1 helpers (no sander needed). Run: python3 scripts/b1/test_b1.py"""
+
+import json
+import os
+import sys
+import tempfile
+
+import numpy as np
+
+here = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, here)
+import b1common as bc  # noqa: E402
+import make_windows as mw  # noqa: E402
+import select_frames as sf  # noqa: E402
+
+ROOT = os.path.join(here, "..", "..")
+ok = True
+
+
+def check(name, cond):
+    global ok
+    print(("PASS " if cond else "FAIL ") + name)
+    ok &= bool(cond)
+
+
+# 1. stage A rc.json is read exactly, no defaults
+rc = bc.load_rc(os.path.join(ROOT, "system", "rc.json"))
+check("rc.json atoms O3=3 C4=4 C1=1 C6=6", rc["atoms"] == {"C1": 1, "O3": 3, "C4": 4, "C6": 6})
+check("rc.json 46 centres -2.5..2.0", len(rc["centers"]) == 46 and rc["centers"][0] == -2.5 and rc["centers"][-1] == 2.0)
+check("rc.json k_amber 50, k_harmonic 100", rc["k_amber"] == 50.0 and rc["k_harmonic"] == 100.0)
+check("rc.json temperature 300 K", rc["temperature_K"] == 300.0)
+
+with tempfile.TemporaryDirectory() as d:
+    src = json.load(open(os.path.join(ROOT, "system", "rc.json")))
+    for mutate, label in ((lambda r: r["umbrella"].pop("centers"), "missing centres"),
+                          (lambda r: r["umbrella"]["force_constant"].pop("k_amber"), "missing k_amber"),
+                          (lambda r: r["umbrella"]["force_constant"].__setitem__("k_harmonic", 50.0), "k_harmonic != 2 k_amber"),
+                          (lambda r: r["amber_disang"].__setitem__("iat", [4, 3, 1, 6]), "wrong iat")):
+        r = json.loads(json.dumps(src))
+        mutate(r)
+        p = os.path.join(d, "rc.json")
+        json.dump(r, open(p, "w"))
+        try:
+            bc.load_rc(p)
+            check(f"{label} -> error", False)
+        except (KeyError, ValueError):
+            check(f"{label} -> error", True)
+
+# 2. RC from the stage A start structures matches rc.json
+xyz = bc.read_rst7(os.path.join(ROOT, "system", "gas.rst7"))
+check("gas.rst7 RC = -2.110 (rc.json reactant -2.1105)", abs(bc.rc_value(xyz, rc["atoms"]) + 2.1105) < 2e-3)
+
+# 3. restraint text: generalised distance, E = k (RC - RC0)^2
+txt = mw.restraint(rc["atoms"], -0.4, 50.0)
+check("restraint iat/rstwt/r2/rk2", "iat=3,4,1,6" in txt and "rstwt=1.0,-1.0" in txt
+      and "r2=-0.4000" in txt and "rk2=50.0" in txt)
+
+# 4. seeding chains cover every window once, neighbour to neighbour
+ch = mw.chains(rc["centers"], -2.11)
+seen = [i for c in ch for i in c["up"] + c["down"]]
+check("one chain covers all 46 windows once", sorted(seen) == list(range(46)))
+check("chain starts at the window nearest the reactant", ch[0]["up"][0] == 4)
+ch2 = mw.chains(rc["centers"], -2.11, -0.43)
+seen2 = sorted(i for c in ch2 for i in c["up"] + c["down"])
+check("two chains (reactant + TS) cover all windows once", seen2 == list(range(46)))
+
+# 5. autocorrelation time of an AR(1) series with known tau
+rng = np.random.default_rng(1)
+phi, n = 0.9, 200000
+x = np.zeros(n)
+for i in range(1, n):
+    x[i] = phi * x[i - 1] + rng.normal()
+tau_exact = 0.5 * (1 + phi) / (1 - phi)  # integrated autocorrelation time, in steps
+tau = sf.autocorr_time(x, 1.0)
+check(f"AR(1) tau {tau:.2f} vs exact {tau_exact:.2f} (10%)", abs(tau - tau_exact) / tau_exact < 0.1)
+
+# 6. imaging of whole MM molecules around the solute (truncated octahedron, triclinic cell)
+L = sf.lattice([31.0, 31.0, 31.0], [109.4712206, 109.4712206, 109.4712206])
+solute = np.array(bc.read_rst7(os.path.join(ROOT, "system", "gas.rst7")), float)
+solute = solute - solute.mean(axis=0)
+n_mol = 400
+oxy = rng.uniform(-40, 40, size=(n_mol, 3))
+hh = rng.normal(scale=0.6, size=(n_mol, 2, 3))
+mm = np.concatenate([oxy[:, None, :], oxy[:, None, :] + hh], axis=1).reshape(-1, 3)
+mol_start = np.arange(0, 3 * n_mol, 3)
+img, dmol = sf.image_near_solute(mm, mol_start, solute, L)
+shift = (img - mm).reshape(n_mol, 3, 3)
+check("each molecule moved rigidly", np.allclose(shift, shift[:, :1, :], atol=1e-9))
+frac = shift[:, 0] @ np.linalg.inv(L)
+check("imaging shifts are lattice vectors", np.allclose(frac, np.round(frac), atol=1e-8))
+cells = np.array([[i, j, k] for i in range(-3, 4) for j in range(-3, 4) for k in range(-3, 4)]) @ L
+mols = mm.reshape(n_mol, 3, 3)
+brute = np.array([min(np.linalg.norm(m[:, None, :] + c - solute[None], axis=-1).min() for c in cells)
+                  for m in mols])
+check("per-molecule distance = brute-force min over images of min site-solute distance",
+      np.allclose(dmol, brute, atol=1e-8))
+got = np.linalg.norm(img.reshape(n_mol, 3, 1, 3) - solute[None, None], axis=-1).min(axis=(1, 2))
+check("returned positions realise that distance", np.allclose(got, brute, atol=1e-8))
+
+# 6b. review case: O beyond the cut-off, one H inside it -> the whole water is kept
+far = solute[np.argmax(solute[:, 0])]
+o = far + np.array([12.4, 0.0, 0.0])
+h1 = far + np.array([11.5, 0.0, 0.0])  # 0.9 A from O, toward the solute
+h2 = o + np.array([0.3, 0.9, 0.0])
+wat = np.array([o, h1, h2]) + 2 * L[0] - L[2]   # start from a distant periodic image
+img1, d1 = sf.image_near_solute(wat, np.array([0]), solute, L)
+keep = np.repeat(d1 <= 12.0, 3)
+check(f"water with H at 11.5 A / O at 12.4 A: kept whole (d={d1[0]:.2f})", keep.all() and abs(d1[0] - 11.5) < 1e-6)
+check("kept water placed next to the solute, not at the far image", np.allclose(img1, [o, h1, h2], atol=1e-8))
+
+# 7. window completion status
+from scipy.io import netcdf_file  # noqa: E402
+
+
+def fake_window(d, nframes=20, nrc=20, done=True, finished=True, natom=None, xyz0=None):
+    os.makedirs(d, exist_ok=True)
+    open(os.path.join(d, "prod.in"), "w").write(
+        " &cntrl\n  nstlim=2000,\n  ntwx=100,\n /\n &wt type='DUMPFREQ', istep1=100 /\n")
+    open(os.path.join(d, "prod.out"), "w").write("...\n" + ("   Final Performance Info:\n" if finished else ""))
+    open(os.path.join(d, "prod_rc.dat"), "w").write("".join(f"{100 * k:8d} {-2.1:9.3f}\n" for k in range(nrc)))
+    if done:
+        open(os.path.join(d, "prod.done"), "w").close()
+    natom = natom or len(xyz0)
+    with netcdf_file(os.path.join(d, "prod.nc"), "w") as nc:
+        nc.createDimension("frame", None)
+        nc.createDimension("atom", natom)
+        nc.createDimension("spatial", 3)
+        t = nc.createVariable("time", "f", ("frame",))
+        c = nc.createVariable("coordinates", "f", ("frame", "atom", "spatial"))
+        r = np.random.default_rng(len(d))
+        for k in range(nframes):
+            t[k] = 0.1 * (k + 1)
+            c[k] = xyz0 + r.normal(scale=0.05, size=xyz0.shape)
+
+
+gas0 = np.array(bc.read_rst7(os.path.join(ROOT, "system", "gas.rst7")), float)
+with tempfile.TemporaryDirectory() as d:
+    cases = {"ok": {}, "nodone": {"done": False}, "crashed": {"finished": False},
+             "short_nc": {"nframes": 12}, "short_rc": {"nrc": 11}}
+    for name, kw in cases.items():
+        fake_window(os.path.join(d, name), xyz0=gas0, **kw)
+    st = {n: bc.window_status(os.path.join(d, n)) for n in cases}
+    check("finished window -> complete", st["ok"] == "complete")
+    check("no prod.done -> incomplete", st["nodone"].startswith("incomplete"))
+    check("no normal termination -> incomplete", st["crashed"].startswith("incomplete"))
+    check("truncated prod.nc -> incomplete", "prod.nc has 12" in st["short_nc"])
+    check("truncated prod_rc.dat -> incomplete", "prod_rc.dat has 11" in st["short_rc"])
+
+    # 8. select_frames refuses partial input and never leaves partial output
+    wd, outd = os.path.join(d, "win"), os.path.join(d, "out")
+    fake_window(os.path.join(wd, "w04"), xyz0=gas0)
+    fake_window(os.path.join(wd, "w05"), xyz0=gas0, nframes=7)
+    json.dump({"phase": "gas", "atoms_1based": rc["atoms"], "k_amber": 50.0, "k_harmonic": 100.0,
+               "level": "test", "save_ps": 0.1,
+               "windows": [{"window_id": 4, "dir": "w04", "center": -2.1},
+                           {"window_id": 5, "dir": "w05", "center": -2.0}]},
+              open(os.path.join(wd, "windows.json"), "w"))
+    args = [wd, "--prmtop", os.path.join(ROOT, "system", "gas.prmtop"), "--outdir", outd, "--n-select", "3"]
+    try:
+        sf.main(args)
+        check("incomplete window -> select_frames exits", False)
+    except SystemExit as e:
+        check("incomplete window -> select_frames exits", e.code not in (0, None))
+    check("... and writes no output", not os.path.exists(outd) or not os.listdir(outd))
+    sf.main(args + ["--allow-partial"])
+    frames = open(os.path.join(outd, "gas.extxyz")).read()
+    sel = json.load(open(os.path.join(outd, "gas_select.json")))
+    check("--allow-partial: only the complete window is used, skip recorded",
+          "b1-gas-w04-" in frames and "b1-gas-w05-" not in frames and "w05" in sel["skipped_incomplete"])
+    check("no temporary files left", sorted(os.listdir(outd)) == ["gas.extxyz", "gas_select.json"])
+
+print("ALL PASSED" if ok else "SOME CHECKS FAILED")
+sys.exit(0 if ok else 1)
