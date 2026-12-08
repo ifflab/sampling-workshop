@@ -51,8 +51,162 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def _validate_rc_extension(raw_umbrella: dict, base_centers: np.ndarray, k_amber: float, k_harmonic: float):
+    """Validate optional ``umbrella.extension`` block (Proposal #76).
+
+    Matches ``scripts/b1/b1common.py:_load_extension`` plus dense per-phase
+    contiguity required for ``centers[w]`` global-ID indexing.
+    """
+    ext = raw_umbrella.get("extension")
+    if ext is None:
+        return None
+    if not isinstance(ext, dict):
+        raise make_stage_e_input.InputError(
+            f"rc.json: umbrella.extension must be an object, got {type(ext).__name__}"
+        )
+    required = ("window_ids", "centers", "phases", "k_amber", "k_harmonic")
+    missing = [k for k in required if k not in ext]
+    if missing:
+        raise make_stage_e_input.InputError(
+            f"rc.json: umbrella.extension missing required key(s): {missing}"
+        )
+
+    raw_ids = ext["window_ids"]
+    raw_centers = ext["centers"]
+    raw_phases = ext["phases"]
+    raw_ka = ext["k_amber"]
+    raw_kh = ext["k_harmonic"]
+
+    if (
+        not isinstance(raw_ids, list)
+        or not raw_ids
+        or not all(isinstance(x, int) and not isinstance(x, bool) for x in raw_ids)
+    ):
+        raise make_stage_e_input.InputError(
+            f"rc.json: umbrella.extension.window_ids must be a non-empty list of ints, got {raw_ids!r}"
+        )
+    if (
+        not isinstance(raw_centers, list)
+        or not raw_centers
+        or not all(
+            isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(float(x))
+            for x in raw_centers
+        )
+    ):
+        raise make_stage_e_input.InputError(
+            "rc.json: umbrella.extension.centers must be a non-empty list of finite numbers"
+        )
+    ids = [int(x) for x in raw_ids]
+    ext_centers = [float(x) for x in raw_centers]
+    if len(ids) != len(ext_centers):
+        raise make_stage_e_input.InputError(
+            f"rc.json: umbrella.extension window_ids ({len(ids)}) and centers ({len(ext_centers)}) "
+            "must have equal length"
+        )
+
+    nb = len(base_centers)
+    expected_ids = list(range(nb, nb + len(ids)))
+    if ids != expected_ids:
+        overlap = sorted(set(ids) & set(range(nb)))
+        if overlap:
+            raise make_stage_e_input.InputError(
+                f"rc.json: umbrella.extension.window_ids {overlap} overlap base-grid ids 0..{nb - 1}"
+            )
+        raise make_stage_e_input.InputError(
+            f"rc.json: umbrella.extension.window_ids must be unique and contiguous starting at {nb}, "
+            f"got {ids}"
+        )
+
+    if (
+        not isinstance(raw_ka, (int, float))
+        or isinstance(raw_ka, bool)
+        or not isinstance(raw_kh, (int, float))
+        or isinstance(raw_kh, bool)
+    ):
+        raise make_stage_e_input.InputError(
+            f"rc.json: umbrella.extension k_amber/k_harmonic must be numbers, got ({raw_ka!r}, {raw_kh!r})"
+        )
+    ext_ka = float(raw_ka)
+    ext_kh = float(raw_kh)
+    if not (math.isfinite(ext_ka) and ext_ka > 0.0 and math.isfinite(ext_kh) and ext_kh > 0.0):
+        raise make_stage_e_input.InputError(
+            f"rc.json: umbrella.extension k_amber/k_harmonic must be finite and positive, got ({ext_ka}, {ext_kh})"
+        )
+    if abs(ext_kh - 2.0 * ext_ka) > 1e-9 * max(1.0, ext_kh):
+        raise make_stage_e_input.InputError(
+            f"rc.json: umbrella.extension k_harmonic ({ext_kh}) != 2 * k_amber ({ext_ka})"
+        )
+    if (
+        abs(ext_ka - k_amber) > 1e-9 * max(1.0, k_amber)
+        or abs(ext_kh - k_harmonic) > 1e-9 * max(1.0, k_harmonic)
+    ):
+        raise make_stage_e_input.InputError(
+            f"rc.json: umbrella.extension force constants (k_amber={ext_ka}, k_harmonic={ext_kh}) "
+            f"differ from base grid (k_amber={k_amber}, k_harmonic={k_harmonic})"
+        )
+
+    all_rounded = [round(float(c), 9) for c in list(base_centers) + ext_centers]
+    if len(set(all_rounded)) != len(all_rounded):
+        raise make_stage_e_input.InputError(
+            "rc.json: umbrella.extension repeats a base or extension center"
+        )
+
+    if not isinstance(raw_phases, dict):
+        raise make_stage_e_input.InputError(
+            f"rc.json: umbrella.extension.phases must be an object, got {type(raw_phases).__name__}"
+        )
+    id_set = set(ids)
+    phases = {}
+    for ph, pids in raw_phases.items():
+        if not isinstance(ph, str) or not ph.strip():
+            raise make_stage_e_input.InputError(
+                f"rc.json: umbrella.extension.phases key must be a non-empty string, got {ph!r}"
+            )
+        if not isinstance(pids, list) or not all(
+            isinstance(x, int) and not isinstance(x, bool) for x in pids
+        ):
+            raise make_stage_e_input.InputError(
+                f"rc.json: umbrella.extension.phases.{ph} must be a list of ints, got {pids!r}"
+            )
+        pids_int = [int(x) for x in pids]
+        if len(set(pids_int)) != len(pids_int):
+            raise make_stage_e_input.InputError(
+                f"rc.json: umbrella.extension.phases.{ph} contains duplicate window IDs: {pids_int}"
+            )
+        unknown = sorted(set(pids_int) - id_set)
+        if unknown:
+            raise make_stage_e_input.InputError(
+                f"rc.json: umbrella.extension.phases.{ph} contains ID(s) not in window_ids: {unknown}"
+            )
+        if pids_int and sorted(pids_int) != list(range(nb, nb + len(pids_int))):
+            raise make_stage_e_input.InputError(
+                f"rc.json: umbrella.extension.phases.{ph} must be contiguous starting at {nb} "
+                f"for dense window indexing, got {pids_int}"
+            )
+        phases[str(ph)] = sorted(pids_int)
+
+    return {
+        "window_ids": ids,
+        "centers": ext_centers,
+        "phases": phases,
+        "k_amber": ext_ka,
+        "k_harmonic": ext_kh,
+    }
+
+
+def phase_centers_array(rc_info: dict, phase: str, extended: bool = True) -> np.ndarray:
+    """Return global-ID-indexed centers array for ``phase`` (base or extended)."""
+    base = np.asarray(rc_info["base_centers"], dtype=float)
+    if not extended:
+        return base.copy()
+    by_phase = rc_info.get("centers_by_phase", {})
+    if phase in by_phase:
+        return np.asarray(by_phase[phase], dtype=float).copy()
+    return base.copy()
+
+
 def load_and_validate_rc_json(path: Path):
-    """Validate rc.json using Stage E's checks plus Amber DISANG fields."""
+    """Validate rc.json using Stage E's checks plus Amber DISANG and umbrella.extension fields."""
     centers, k_harmonic, temperature_k = make_stage_e_input.read_rc_json(str(path))
     with path.open("r", encoding="utf-8") as fh:
         raw = json.load(fh)
@@ -95,9 +249,33 @@ def load_and_validate_rc_json(path: Path):
                 f"amber_disang.iat={[int(x) for x in iat]}"
             )
 
+    extension = _validate_rc_extension(raw["umbrella"], centers, float(k_amber), float(k_harmonic))
+    centers_by_phase = {}
+    extension_ids_by_phase = {}
+    all_phase_names = ["gas", "water"]
+    if extension is not None:
+        ext_cmap = dict(zip(extension["window_ids"], extension["centers"]))
+        for ph in extension["phases"]:
+            if ph not in all_phase_names:
+                all_phase_names.append(ph)
+        for ph in all_phase_names:
+            pids = list(extension["phases"].get(ph, []))
+            extension_ids_by_phase[ph] = pids
+            centers_by_phase[ph] = np.asarray(
+                list(centers) + [ext_cmap[w] for w in pids], dtype=float
+            )
+    else:
+        for ph in all_phase_names:
+            extension_ids_by_phase[ph] = []
+            centers_by_phase[ph] = np.asarray(centers, dtype=float)
+
     return {
         "raw": raw,
         "centers": centers,
+        "base_centers": centers,
+        "extension": extension,
+        "centers_by_phase": centers_by_phase,
+        "extension_ids_by_phase": extension_ids_by_phase,
         "k_harmonic": float(k_harmonic),
         "k_amber": float(k_amber),
         "temperature_K": float(temperature_k),
@@ -270,10 +448,31 @@ def check_water_box_qmcut(rc_info: dict, water_rst7: Path, qmcut: float, min_spa
     }
 
 
-def parse_window_selection(spec: str, n_windows: int):
-    """Parse --windows like 'all', '4', '0,4,20', or '0-5,10' into sorted unique 0-based indices."""
-    if not spec or spec.strip().lower() == "all":
+def parse_window_selection(
+    spec: str,
+    n_windows: int,
+    *,
+    base_n_windows=None,
+    extension_ids=None,
+    phase=None,
+    all_extension_ids=None,
+):
+    """Parse --windows like 'all', 'base', 'extension', '4', '0,46', or '46-65' into sorted unique 0-based indices."""
+    base_n = n_windows if base_n_windows is None else int(base_n_windows)
+    ext_ids = [] if extension_ids is None else sorted(int(w) for w in extension_ids)
+    spec_norm = (spec or "all").strip().lower()
+    if spec_norm == "all":
         return list(range(n_windows))
+    if spec_norm == "base":
+        return list(range(base_n))
+    if spec_norm == "extension":
+        if not ext_ids:
+            ph_label = f" for phase {phase!r}" if phase else ""
+            raise ValueError(
+                f"--windows extension requested{ph_label}, but rc.json has no umbrella.extension windows{ph_label}"
+            )
+        return list(ext_ids)
+
     chosen = set()
     for part in spec.split(","):
         tok = part.strip()
@@ -289,9 +488,60 @@ def parse_window_selection(spec: str, n_windows: int):
         else:
             chosen.add(int(tok))
     indices = sorted(chosen)
-    if not indices or indices[0] < 0 or indices[-1] >= n_windows:
-        raise ValueError(f"Window index out of range 0..{n_windows - 1}: {indices}")
+    if not indices:
+        raise ValueError(f"Empty --windows selection: {spec!r}")
+    invalid = [w for w in indices if w < 0 or w >= n_windows]
+    if invalid:
+        ph_msg = f" for phase {phase!r}" if phase else ""
+        extra = ""
+        if all_extension_ids is not None:
+            other_ext = [w for w in invalid if w in set(all_extension_ids)]
+            if other_ext:
+                extra = (
+                    f" (window ID(s) {other_ext} exist in umbrella.extension but are not "
+                    f"valid{ph_msg})"
+                )
+        raise ValueError(
+            f"Window index(es) {invalid} out of range 0..{n_windows - 1}{ph_msg}{extra}"
+        )
     return indices
+
+
+def resolve_phase_window_plan(spec: str, rc_info: dict, phase: str):
+    """Resolve ``(win_indices, grid_centers, grid_mode)`` for one phase."""
+    base_centers = np.asarray(rc_info["base_centers"], dtype=float)
+    base_n = len(base_centers)
+    ext = rc_info.get("extension")
+    ext_ids = list(rc_info.get("extension_ids_by_phase", {}).get(phase, []))
+    full_centers = phase_centers_array(rc_info, phase, extended=True)
+    all_ext_ids = ext["window_ids"] if ext is not None else None
+
+    win_indices = parse_window_selection(
+        spec,
+        len(full_centers),
+        base_n_windows=base_n,
+        extension_ids=ext_ids,
+        phase=phase,
+        all_extension_ids=all_ext_ids,
+    )
+    spec_norm = (spec or "all").strip().lower()
+    if spec_norm == "base":
+        grid_mode = "base"
+        grid_centers = base_centers
+    elif spec_norm == "extension":
+        grid_mode = "extended"
+        grid_centers = full_centers
+    elif spec_norm == "all":
+        grid_mode = "extended" if ext_ids else "base"
+        grid_centers = full_centers if ext_ids else base_centers
+    else:
+        if any(w >= base_n for w in win_indices):
+            grid_mode = "extended"
+            grid_centers = full_centers
+        else:
+            grid_mode = "base"
+            grid_centers = base_centers
+    return win_indices, grid_centers, grid_mode
 
 
 def compute_sum_wall_bounds(rc0: float, margin: float, width: float):
@@ -1608,10 +1858,15 @@ def prepare(args):
 
     rc_path = Path(args.rc_json)
     rc_info = load_and_validate_rc_json(rc_path)
-    centers = rc_info["centers"]
-    n_windows = len(centers)
-    win_indices = parse_window_selection(args.windows, n_windows)
     phases = ["gas", "water"] if args.phase == "both" else [args.phase]
+    phase_win_indices = {}
+    phase_grid_centers = {}
+    phase_grid_mode = {}
+    for phase in phases:
+        w_idx, g_cen, g_mode = resolve_phase_window_plan(args.windows, rc_info, phase)
+        phase_win_indices[phase] = w_idx
+        phase_grid_centers[phase] = g_cen
+        phase_grid_mode[phase] = g_mode
     mace_model_path = Path(args.mace_model)
     weights = None
     if mace_model_path.suffix.lower() == ".json":
@@ -1628,7 +1883,7 @@ def prepare(args):
         missing_by_phase = {}
         for phase in phases:
             missing = []
-            for w in win_indices:
+            for w in phase_win_indices[phase]:
                 win_tag = f"w{w:02d}"
                 found = resolve_init_rst7(init_dir, phase, win_tag)
                 if found is None:
@@ -1653,7 +1908,7 @@ def prepare(args):
     if "water" in phases:
         water_targets = []
         if init_dir is not None:
-            for w in win_indices:
+            for w in phase_win_indices["water"]:
                 water_targets.append((f"w{w:02d}", init_rst7_map[("water", w)]))
         else:
             water_targets.append(("default", Path(args.water_rst7)))
@@ -1698,9 +1953,13 @@ def prepare(args):
 
     # Pre-render disang.rst for every requested window and refuse to re-prepare an
     # existing run directory with modified restraint/wall parameters if any window
-    # already has completed eq_done.json or part*_done.json markers.
-    def _render_window_disang(w_idx: int):
-        rc0_val = float(centers[w_idx])
+    # already has completed min_done.json, eq_done.json, or part*_done.json markers.
+    full_centers_by_phase = {
+        ph: phase_centers_array(rc_info, ph, extended=True) for ph in ("gas", "water")
+    }
+
+    def _render_window_disang(ph: str, w_idx: int):
+        rc0_val = float(full_centers_by_phase[ph][w_idx])
         w_r3, w_r4 = (
             compute_sum_wall_bounds(rc0_val, args.sum_wall_margin, args.sum_wall_width)
             if sum_wall_enabled
@@ -1719,22 +1978,27 @@ def prepare(args):
         )
         return d_txt, w_r3, w_r4
 
-    rendered_disang = {w: _render_window_disang(w) for w in win_indices}
+    rendered_disang = {
+        (ph, w): _render_window_disang(ph, w)
+        for ph in phases
+        for w in phase_win_indices[ph]
+    }
     preserved_disang_bytes: dict[tuple[str, int], bytes] = {}
 
     if outdir.is_dir():
         win_dir_re = re.compile(r"^w(\d+)$")
-        check_targets = {(ph, w) for ph in phases for w in win_indices}
+        check_targets = {(ph, w) for ph in phases for w in phase_win_indices[ph]}
         for ph in ("gas", "water"):
             ph_dir = outdir / ph
             if not ph_dir.is_dir():
                 continue
+            ph_n_max = len(full_centers_by_phase[ph])
             for child in ph_dir.iterdir():
                 if child.is_dir():
                     m_w = win_dir_re.match(child.name)
                     if m_w:
                         w_idx = int(m_w.group(1))
-                        if 0 <= w_idx < n_windows:
+                        if 0 <= w_idx < ph_n_max:
                             check_targets.add((ph, w_idx))
 
         reprepare_conflicts = []
@@ -1750,9 +2014,9 @@ def prepare(args):
             done_files.extend(sorted(p for p in wdir_chk.glob("part*_done.json") if p.is_file()))
 
             disang_txt = (
-                rendered_disang[w_idx][0]
-                if w_idx in rendered_disang
-                else _render_window_disang(w_idx)[0]
+                rendered_disang[(ph, w_idx)][0]
+                if (ph, w_idx) in rendered_disang
+                else _render_window_disang(ph, w_idx)[0]
             )
             lf_bytes = disang_txt.encode("utf-8")
             lf_sha = hashlib.sha256(lf_bytes).hexdigest()
@@ -1854,8 +2118,9 @@ def prepare(args):
     for phase in phases:
         prmtop_src = Path(args.gas_prmtop if phase == "gas" else args.water_prmtop)
         default_rst7 = Path(args.gas_rst7 if phase == "gas" else args.water_rst7)
+        centers = phase_grid_centers[phase]
 
-        for w in win_indices:
+        for w in phase_win_indices[phase]:
             win_tag = f"w{w:02d}"
             wdir = outdir / phase / win_tag
             wdir.mkdir(parents=True, exist_ok=True)
@@ -1863,7 +2128,7 @@ def prepare(args):
 
             rst7_src = init_rst7_map[(phase, w)] if init_dir is not None else default_rst7
 
-            disang_text, wall_r3, wall_r4 = rendered_disang[w]
+            disang_text, wall_r3, wall_r4 = rendered_disang[(phase, w)]
             disang_bytes = preserved_disang_bytes.get((phase, w), disang_text.encode("utf-8"))
             (wdir / "disang.rst").write_bytes(disang_bytes)
             (wdir / "orc_job.tpl").write_text("! EnGrad\n", encoding="utf-8")
@@ -1963,6 +2228,7 @@ def prepare(args):
                 **({"embedding_field_convention": f"sander_atomwise_{args.qmcut:g}A"} if phase == "water" else {}),
                 "window_id": w,
                 "window_tag": win_tag,
+                "grid_mode": phase_grid_mode[phase],
                 "rc0_A": rc0,
                 "k_amber": rc_info["k_amber"],
                 "k_harmonic": rc_info["k_harmonic"],
@@ -1990,19 +2256,36 @@ def prepare(args):
                 json.dumps(wmeta, indent=2, sort_keys=True) + "\n", encoding="utf-8"
             )
 
-    sum_wall_r3_per_window = (
-        [
-            round(compute_sum_wall_bounds(float(c), args.sum_wall_margin, args.sum_wall_width)[0], 6)
-            for c in centers
-        ]
+    sum_wall_r3_by_phase = (
+        {
+            ph: [
+                round(compute_sum_wall_bounds(float(c), args.sum_wall_margin, args.sum_wall_width)[0], 6)
+                for c in phase_grid_centers[ph]
+            ]
+            for ph in phases
+        }
         if sum_wall_enabled
         else None
+    )
+    n_windows_by_phase = {ph: int(len(phase_grid_centers[ph])) for ph in phases}
+    windows_prepared_by_phase = {ph: list(phase_win_indices[ph]) for ph in phases}
+    grid_mode_by_phase = {ph: phase_grid_mode[ph] for ph in phases}
+    same_grid = (
+        len({n_windows_by_phase[ph] for ph in phases}) == 1
+        and len({grid_mode_by_phase[ph] for ph in phases}) == 1
+    )
+    same_prepared = len({tuple(windows_prepared_by_phase[ph]) for ph in phases}) == 1
+    first_phase = phases[0]
+    sum_wall_r3_per_window = (
+        sum_wall_r3_by_phase[first_phase] if (sum_wall_enabled and same_grid) else None
     )
     manifest = {
         "schema": "stage_d_run_manifest_v1",
         "run_id": args.run_id,
         "phase": args.phase,
         "phases": phases,
+        "grid_mode": grid_mode_by_phase[first_phase] if len(set(grid_mode_by_phase.values())) == 1 else "mixed",
+        "grid_mode_by_phase": grid_mode_by_phase,
         "rc_json": "rc.json",
         "rc_json_sha256": rc_sha256,
         "temperature_K": rc_info["temperature_K"],
@@ -2014,8 +2297,11 @@ def prepare(args):
         "sum_wall_k_amber": float(args.sum_wall_k) if sum_wall_enabled else None,
         "sum_wall_width_A": float(args.sum_wall_width) if sum_wall_enabled else None,
         "sum_wall_r3_per_window": sum_wall_r3_per_window,
-        "n_windows_total": n_windows,
-        "windows_prepared": win_indices,
+        "sum_wall_r3_by_phase": sum_wall_r3_by_phase,
+        "n_windows_total": n_windows_by_phase[first_phase] if same_grid else None,
+        "n_windows_by_phase": n_windows_by_phase,
+        "windows_prepared": windows_prepared_by_phase[first_phase] if same_prepared else None,
+        "windows_prepared_by_phase": windows_prepared_by_phase,
         "mace_model": _portable_label(args.mace_model),
         "mace_model_commit": args.mace_commit,
         "mace_model_sha256": mace_sha256,
@@ -2055,7 +2341,11 @@ def parse_args(argv=None):
     p.add_argument("--rc-json", default=str(DEFAULT_RC_JSON), help="Path to Stage A system/rc.json")
     p.add_argument("--outdir", required=True, help="Output run directory")
     p.add_argument("--phase", choices=("gas", "water", "both"), default="both")
-    p.add_argument("--windows", default="all", help="0-based window subset (e.g. 'all', '4', '0-5,20')")
+    p.add_argument(
+        "--windows",
+        default="all",
+        help="0-based window subset: 'all' (phase base + extension), 'base' (0..45), 'extension' (phase extension IDs), or explicit IDs/ranges (e.g. '4', '0-45', '46-65', '0,46')",
+    )
     p.add_argument("--run-id", required=True, help="Stage D run identifier (e.g. 'd1_prod')")
     p.add_argument("--mace-model", default="models/stage-c.model",
                    help="MACE model or weights.json descriptor and adjacent state_dict.npz for emle-server")
@@ -2107,9 +2397,16 @@ def main(argv=None) -> int:
     except (ValueError, make_stage_e_input.InputError, FileNotFoundError) as exc:
         sys.stderr.write(f"ERROR: {exc}\n")
         return 1
+    if manifest["windows_prepared"] is not None:
+        win_summary = f"{len(manifest['windows_prepared'])} window(s)"
+    else:
+        win_summary = (
+            ", ".join(f"{ph}={len(ws)}" for ph, ws in manifest["windows_prepared_by_phase"].items())
+            + " window(s)"
+        )
     print(
         f"Prepared Stage D run '{manifest['run_id']}' ({manifest['phase']}): "
-        f"{len(manifest['windows_prepared'])} window(s), T={manifest['temperature_K']} K, "
+        f"{win_summary}, T={manifest['temperature_K']} K, "
         f"k_amber={manifest['k_amber']} kcal/(mol*A^2)"
     )
     return 0
