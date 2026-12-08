@@ -234,6 +234,9 @@ def main():
     f2[1]["pos"][0, 0] += 0.01
     check("moved solute atom with unchanged rc refused (fixture)",
           raises(lambda: mk.build(f2, md, p, CENTERS, KAPPA, "random"), "snapshot digest differs"))
+    check("snapshot_digest pinned test vector (stage C depends on this serialisation)",
+          mk.snapshot_digest([6, 8], [[0, 0, 0], [1.5, 0, 0.25]], [0.5, -0.5], [[2, 0, 0], [0, 2, 0]])
+          == "314109d226f18d12c5948fb706b0a13dbac1b16a00a7ec9dd6a1e6f00aae98d2")
     check("digest depends on atom order/numbers",
           mk.snapshot_digest([6, 8], np.zeros((2, 3))) != mk.snapshot_digest([8, 6], np.zeros((2, 3))))
     bad = {k: dict(v) for k, v in m.items()}
@@ -243,6 +246,83 @@ def main():
         np.savez(os.path.join(tmp, "dup.npz"), frame_id=np.array(["a", "a"]), e_vac_mace=np.array([1.0, 2.0]))
         check("duplicate IDs in an npz ML table refused",
               raises(lambda: mk.read_ml_table(os.path.join(tmp, "dup.npz")), "duplicate"))
+
+    # 8. --rc-json (stage A schema given by ElliotWChan in #12) and the stored temperature
+    import json
+    def rc_doc(k_h=100.0, k_a=50.0, centers=None, temp=300.0, formula="E = 0.5 * k_harmonic * (RC - RC0)^2"):
+        return {"umbrella": {"centers": list(CENTERS if centers is None else centers),
+                             "spacing_angstrom": 0.1, "temperature_K": temp,
+                             "force_constant": {"k_amber": k_a, "k_harmonic": k_h,
+                                                "units": "kcal/(mol*A^2)", "harmonic_formula": formula}}}
+    with tempfile.TemporaryDirectory() as tmp:
+        def wr(doc, name="rc.json"):
+            path = os.path.join(tmp, name)
+            with open(path, "w") as fh:
+                json.dump(doc, fh)
+            return path
+        c, k, t = mk.read_rc_json(wr(rc_doc()))
+        check("rc.json: centres, k_harmonic and temperature read", np.allclose(c, CENTERS) and k == 100.0 and t == 300.0)
+        check("rc.json: k_amber != k_harmonic/2 refused", raises(lambda: mk.read_rc_json(wr(rc_doc(k_a=100.0))), "inconsistent"))
+        check("rc.json: missing umbrella key refused", raises(lambda: mk.read_rc_json(wr({"umbrella": {"centers": [0, 1]}})), "cannot read"))
+        check("rc.json: harmonic formula without 0.5 refused",
+              raises(lambda: mk.read_rc_json(wr(rc_doc(formula="E = k (RC - RC0)^2"))), "0.5"))
+        check("rc.json: non-positive k refused", raises(lambda: mk.read_rc_json(wr(rc_doc(k_h=-1.0, k_a=-0.5))), "positive"))
+        f, m, p = water_data()
+        b2_io.write_extxyz(os.path.join(tmp, "w.extxyz"), f)
+        b2_io.save_pc(os.path.join(tmp, "w_pc.npz"), list(p), [p[k_][0] for k_ in p], [p[k_][1] for k_ in p])
+        with open(os.path.join(tmp, "ml.csv"), "w") as fh:
+            fh.write("frame_id,e_vac_mace,e_int_emle,n_pc\n")
+            for fid, r in m.items():
+                fh.write(f"{fid},{r['e_vac_mace']},{r['e_int_emle']},{int(r['n_pc'])}\n")
+        base = [os.path.join(tmp, "w.extxyz"), "--ml", os.path.join(tmp, "ml.csv"), "--out", os.path.join(tmp, "r.npz"),
+                "--selection", "random", "--ensemble", "diagnostic"]
+        rc_ok = mk.main(base + ["--rc-json", wr(rc_doc(temp=310.0))])
+        d3 = np.load(os.path.join(tmp, "r.npz"), allow_pickle=False)
+        check("CLI with --rc-json: exits 0, kappas = k_harmonic, temperature stored",
+              rc_ok == 0 and np.all(d3["kappas"] == 100.0) and float(d3["temperature"]) == 310.0)
+        def refuses(fn):
+            try:
+                fn()
+            except (ValueError, SystemExit):
+                return True
+            return False
+        check("temperature: stored value used, explicit equal value ok, older files default/explicit",
+              pmf.resolve_temperature(None, {"temperature": np.array(310.0)}) == 310.0
+              and pmf.resolve_temperature(310.0, {"temperature": np.array(310.0)}) == 310.0
+              and pmf.resolve_temperature(None, {}) == 300.0 and pmf.resolve_temperature(280.0, {}) == 280.0)
+        check("temperature: a file sampled at 310 K refuses --temperature 280 (resolve)",
+              refuses(lambda: pmf.resolve_temperature(280.0, {"temperature": np.array(310.0)})))
+        check("temperature: non-finite or non-positive refused",
+              all(refuses(lambda t=t: pmf.resolve_temperature(t, {})) for t in (0.0, -5.0, float("nan"), float("inf")))
+              and refuses(lambda: pmf.resolve_temperature(None, {"temperature": np.array(float("nan"))})))
+        # both entry points, on a production-like file recorded at 310 K
+        d310 = dict(np.load(os.path.join(tmp, "r.npz"), allow_pickle=False))
+        np.savez(os.path.join(tmp, "t310.npz"), **d310)
+        def fails_with(fn, text):
+            try:
+                fn()
+            except (ValueError, SystemExit) as exc:
+                return text in str(exc)
+            return False
+        t310 = os.path.join(tmp, "t310.npz")
+        conflict = "conflicts with the sampling temperature"
+        check("pmf.py: 310 K file with --temperature 280 fails with the temperature error",
+              fails_with(lambda: pmf.main([t310, "--temperature", "280"]), conflict))
+        check("reweight.py: 310 K file with --temperature 280 fails with the temperature error",
+              fails_with(lambda: reweight.main([t310, "--temperature", "280"]), conflict))
+        check("control: --temperature 310 does not raise the temperature error",
+              not fails_with(lambda: pmf.main([t310, "--temperature", "310", "--bootstrap", "2"]), conflict)
+              and not fails_with(lambda: reweight.main([t310, "--temperature", "310", "--bootstrap", "2"]), conflict))
+        check("rc.json: wrong force-constant units refused",
+              raises(lambda: mk.read_rc_json(wr({**rc_doc(), "umbrella": {**rc_doc()["umbrella"], "force_constant": {**rc_doc()["umbrella"]["force_constant"], "units": "kJ/(mol*nm^2)"}}})), "units"))
+        check("rc.json: coordinate units other than Angstrom refused",
+              raises(lambda: mk.read_rc_json(wr({**rc_doc(), "units": "nm"})), "Angstrom"))
+        check("rc.json: Angstrom and kcal/(mol*A^2) declarations accepted",
+              mk.read_rc_json(wr({**rc_doc(), "units": "Angstrom", "rc_definition": {"units": "Angstrom"}}))[1] == 100.0)
+        check("rc.json: non-positive temperature refused", raises(lambda: mk.read_rc_json(wr(rc_doc(temp=0.0))), "positive"))
+        check("--rc-json together with --centers refused",
+              mk.main(base + ["--rc-json", wr(rc_doc()), "--centers", "-2", "2", "5", "--kappa", "20"]) == 1)
+        check("neither --rc-json nor --centers/--kappa refused", mk.main(base) == 1)
 
     ok = all(RESULTS)
     print(f"{sum(RESULTS)}/{len(RESULTS)} checks passed")

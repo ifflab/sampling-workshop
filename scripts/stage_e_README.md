@@ -23,12 +23,20 @@ Frame weights are `exp(-(dE - min dE)/kT)`; one global shift only, so the window
 consistent. Window `i` is reweighted with `n_i = sum of its weights`.
 
 ## Pipeline
-1. Stage D: ML/MM umbrella windows; frames drawn at random (decorrelated) from each window.
+1. Stage D: ML/MM umbrella windows. "Frames drawn at random" means: keep frames at least 2 tau apart
+   (decorrelated), then subsample those at random. Frames picked by MACE uncertainty belong to active
+   learning (training data), not to the reweighting set.
 2. Stage B2 labels these frames (`b2_make_inputs.py`, ORCA, `b2_parse.py`) -> `data/<name>.extxyz` + `_pc.npz`.
-3. Stage C evaluators run on the same labelled frames: `c_mace_eval.py` -> `mace_frames.csv`,
+3. Stage C evaluators run on the same labelled frames (**dependency:** the stage C follow-up that adds
+   `snapshot_sha256` and direct evaluation of raw B2 labels, PR #22, must be on `main`; without it only
+   `--ensemble diagnostic` works and no production barrier can be produced). Production water frames use the
+   original B2 charge sidecar for both the label and the prediction: `c_mace_eval.py` -> `mace_frames.csv`,
    `c_emle.py` -> EMLE report JSON. Both carry the reference energies they were evaluated against.
 4. `make_stage_e_input.py data/water.extxyz --mace-csv mace_frames.csv --emle-json emle.json --out water.npz
-   --centers -2.0 1.6 37 --kappa K --selection random --ensemble production --run-id <stage D run>`
+   --rc-json system/rc.json --selection random --ensemble production --run-id <stage D run>`
+   (`--rc-json` reads `umbrella.centers`, `umbrella.force_constant.k_harmonic` and `umbrella.temperature_K`
+   from stage A; `--centers LO HI N --kappa K` is the alternative. The temperature is stored in the `.npz`
+   and used by `pmf.py`/`reweight.py`.)
 5. `reweight.py water.npz` (ML/MM and DFT/MM PMFs, barriers, per-window table), `pmf.py water.npz` for the ML/MM PMF only.
    Do the same for the gas phase (first bracket only, no `--emle-json`).
 
@@ -56,7 +64,13 @@ docstring). Everything else is `--ensemble diagnostic`: marked in the output and
 * WHAM evaluates the bias at the bin centre: use bins narrow compared with the window width
   (default 0.05 A bins, k = 20-100 kcal/mol/A^2 is fine; check if k is raised).
 * The estimate is unbiased only for a random subset of each window; uncertainty-selected frames bias it.
+* Temperature: a file that records its sampling temperature (from `--rc-json`) can only be analysed at that
+  temperature; `pmf.py`/`reweight.py` refuse a different `--temperature`, because the frames keep their
+  sampling distribution and no full potential energies are stored to reweight in temperature. Files without
+  a stored temperature need `--temperature` (default 300 K). `--rc-json` also refuses declared units other
+  than Angstrom and kcal/(mol*A^2), and a `k_amber` that is not `k_harmonic`/2.
 
 ## Not covered
-No real data yet. `--rc-json` (centres and force constant from `system/rc.json`) is not implemented until
-stage A puts that file on `main`. The tests are synthetic: a double well with known barrier, mock B2/stage C files.
+No real data yet. `--rc-json` follows the `system/rc.json` schema announced by stage A in #12; it is tested
+on a mock file only and must be re-checked once the real file is on `main`. The tests are synthetic: a double
+well with known barrier, mock B2/stage C files.

@@ -106,7 +106,8 @@ def reweighted_pmf(rc, window, centers, kappas, dE, kT, edges, n_boot=100, seed=
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description="Reweight ML/MM umbrella windows to DFT/MM.")
     p.add_argument("npz")
-    p.add_argument("--temperature", type=float, default=300.0, help="K (default 300)")
+    p.add_argument("--temperature", type=float, default=None,
+                   help="K (default: the value stored in the input, else 300)")
     p.add_argument("--range", type=float, nargs=2, default=(-2.2, 1.8), metavar=("LO", "HI"))
     p.add_argument("--bins", type=int, default=80)
     p.add_argument("--bootstrap", type=int, default=100)
@@ -120,7 +121,10 @@ def parse_args(argv=None):
 def main(argv=None):
     args = parse_args(argv)
     d = pmf.load_npz(args.npz)
-    kT = pmf.KB * args.temperature
+    try:
+        kT = pmf.KB * pmf.resolve_temperature(args.temperature, d)
+    except ValueError as exc:
+        sys.exit(f"ERROR: {exc}")
     nwin = len(d["centers"])
     edges = pmf.make_edges(*args.range, args.bins)
 
