@@ -1,0 +1,172 @@
+# Stage D: ML/MM Umbrella Sampling & Unbiased Snapshot Extraction
+
+End-to-end Stage D workflow (Proposal #33) for running restartable Amber `sander` + `emle-server` (MACE + EMLE) umbrella sampling in gas and OPC3 water, losslessly capturing the exact `sander`/`emle-server` QM geometries and MM point-charge fields, computing ML/MM PMF inputs (`pmf.py`), and exporting unbiased decorrelated frames with verified `snapshot_sha256` digests for Stage B2, Stage C, and Stage E.
+
+## Scripts
+
+- [`d_prepare.py`](d_prepare.py) — validates `system/rc.json` (same strict unit, temperature, and `k_amber == 0.5 * k_harmonic` checks as Stage E), checks the water box against `sander`'s `QM_CHECK_PERIODIC` limit, copies `rc.json` and `d_orca_capture.py` into `<outdir>/`, generates per-window inputs (`disang.rst`, `orc_job.tpl`, `min.in`, `eq.in`, `prod.in`, `prod_restart.in`, `emle_config.yaml`, `window_meta.json`), and writes the restartable runner `run_window.sh` and `run_manifest.json`.
+- [`d_orca_capture.py`](d_orca_capture.py) — minimal stdlib-only `orca` shim invoked by `sander`. On non-captured steps it increments an integer counter and `execv`s straight into `emle`'s real `orca` client. On selected production steps it losslessly copies `orc_job.inp`, `inpfile.xyz`, `ptchrg.xyz` (water), `orc_job.engrad`, `orc_job.pcgrad`, and writes `meta.json`. Also provides `mace_vacuum_backend(atoms)` as an `emle-server` `external_backend` callback for gas phase (see runtime notes below).
+- [`d_extract.py`](d_extract.py) — reads `<run_dir>` (`rc.json`, `run_manifest.json`, multi-part `rc_prod*.dat` `DUMPAVE` logs, and `snapshots/`), computes Sokal/Geyer IPS integrated autocorrelation times `tau` per window, writes `<phase>_ml_full.npz` and `<phase>_ml_decorr.npz` for `pmf.py`, runs a quick WHAM check with reactant-minimum edge detection, and performs unbiased uniform random subsampling (`spacing >= ceil(2 * tau)`, never padding sparse windows) to emit Stage B2/C/E-compatible `frames.extxyz`, `frames_pc.npz` (water), and `extraction_manifest.json`.
+- [`test_stage_d.py`](test_stage_d.py) — offline unit & integration test suite (numpy + scipy + stdlib only), including full round-trip verification against `b2_make_inputs.py`, `pmf.py`, and `make_stage_e_input.py --ensemble production --selection random`.
+
+---
+
+## 1. Prepare Umbrella Sampling Inputs
+
+```bash
+python3 scripts/d_prepare.py \
+  --rc-json system/rc.json \
+  --outdir runs/d1_prod \
+  --phase both \
+  --run-id d1_prod \
+  --mace-model models/stage-c.model \
+  --mace-commit <STAGE_C_MODEL_COMMIT> \
+  --device cuda \
+  --ensemble-md nvt \
+  --min-steps 200 \
+  --eq-steps 5000 \
+  --prod-steps 20000 \
+  --dumpave-stride 10 \
+  --capture-stride 50 \
+  --cut 10.0 \
+  --qmcut 12.0 \
+  --strict-box
+```
+
+Key defaults and options:
+- **Water MD ensemble**: defaults to `--ensemble-md nvt` (`ntb=1, ntp=0`) for clean constant-volume PMF sampling; pass `--ensemble-md npt` for Monte Carlo barostat (`ntb=2, ntp=1, barostat=2, pres0=1.0`). Water always uses `ntc=2, ntf=2, noshakemask=':AVE'` and `&qmmm qmshake=0, qmmm_int=1, adjust_q=0, qm_ewald=0 /`.
+- **Gas MD**: `ntb=0, igb=0, cut=999.0, ntc=1, ntf=1`, `&qmmm qmcut=999.0, qm_ewald=0 /`.
+- **Stage B1 seeding**: pass `--init-dir <dir>` containing per-window `<phase>/w<WW>/init.rst7` (or `<phase>/w<WW>.rst7`) files to seed each window from Stage B1 conformations.
+- **Periodic-box pre-flight check**: `d_prepare.py` computes the general triclinic minimum perpendicular height `min_height` (equal to `a * sqrt(2/3)` for a truncated octahedron) and verifies `max_solute_span + 2 * qmcut < min_height` (matching `sander`'s `QM_CHECK_PERIODIC`). Use `--strict-box` to fail fast instead of warning.
+
+---
+
+## 2. Run & Restart Windows (2-Hour HPC Slots)
+
+Each window can be launched and cleanly resumed across multiple short scheduler slots:
+
+```bash
+# Slot 1: runs min + eq (if eq.rst7 absent) + prod_part01
+runs/d1_prod/run_window.sh water w04 --parts-to-run 1
+
+# Slot 2: auto-detects prod_part01.rst7, skips min/eq, runs prod_part02 with distinct ig seed
+runs/d1_prod/run_window.sh water w04 --parts-to-run 1
+
+# Or invoke directly from inside the window directory:
+cd runs/d1_prod/water/w04 && ./run_window.sh --parts-to-run 2
+```
+
+Each production part `NN` writes isolated outputs (`prod_partNN.in`, `prod_partNN.out`, `prod_partNN.rst7`, `prod_partNN.nc`, `rc_prod_partNN.dat`, `snapshots/partNN/step_NNNNNN/`, and `partNN_done.json`).
+
+### Runtime Compatibility Notes (Empirically Verified on AmberTools 24 + `emle-engine 1.0.0`)
+
+1. **Short-path `orca` shim**: `sander`'s Fortran `qm2_extern_util_module` truncates `which orca` at ~80 characters. `run_window.sh` creates a temporary `/tmp/emle_orca_XXXXXX/orca` wrapper (cleaned up via `trap EXIT`) so deeply nested run directories never trigger truncation.
+2. **Server TCP port via `EMLE_PORT`**: `emle-server`'s `--port` CLI flag is string-typed in `argparse`, which causes `sock.bind()` to fail inside a bare `except:`. `run_window.sh` picks a free localhost port via `connect_ex` and passes it strictly through the `EMLE_PORT` environment variable (which `emle-server` casts to `int`).
+3. **Offline HPC nodes**: `run_window.sh` exports `EMLE_NO_RESOURCE_CHECK=1` so `emle` does not attempt a `git pull` on compute nodes without internet access, and `PYTHONUNBUFFERED=1` for reliable server readiness detection.
+4. **Gas phase (`len(xyz_mm) == 0`)**: `emle-engine 1.0.0+660` has an upstream bug at `emle/calculator.py:1378` (`xyz_mm.cpu().numpy()` missing `.detach()` when `dE_dxyz_mm is None` in the built-in `MACEEMLE` branch). Gas windows use `emle-server`'s official `external_backend: d_orca_capture.mace_vacuum_backend` callback (evaluated via Stage C's `MACECalculator`), which cleanly takes the `len(xyz_mm) == 0` vacuum path with zero embedding and works on both CPU and CUDA. Water windows use `backend: mace` (TorchScript `MACEEMLE`).
+
+---
+
+## 3. Extract ML/MM PMFs & Unbiased Snapshots for Stage B2 / C / E
+
+```bash
+# Unbiased random subset for production Stage E reweighting:
+python3 scripts/d_extract.py runs/d1_prod \
+  --phase water \
+  --outdir extracted/d1_water \
+  --ensemble production \
+  --selection random \
+  --equil-ps 2.0 \
+  --n-per-window 20 \
+  --seed 2026
+
+# Separate active-learning export (strictly isolated as active_frames.* / active_manifest.json):
+python3 scripts/d_extract.py runs/d1_prod \
+  --phase water \
+  --outdir extracted/d1_water \
+  --ensemble production \
+  --selection active \
+  --equil-ps 2.0 \
+  --n-per-window 10
+```
+
+Outputs in `--outdir`:
+- `<phase>_ml_full.npz` — all post-equilibration `DUMPAVE` frames (`pmf.py` central WHAM).
+- `<phase>_ml_decorr.npz` — decorrelated (`>= ceil(2 * tau)`) `DUMPAVE` subset (`pmf.py` bootstrap).
+- `frames.extxyz` (+ `frames_pc.npz` for water) — Stage B2-compatible frames with non-numeric `frame_id` (`<run_id>_<phase>_w<WW>_s<STEP>`), non-`b1*` `source_id`, and exact captured geometries/charges.
+- `extraction_manifest.json` — full provenance (`run_id`, `ensemble`, `selection`, `rc_json`, model commit/hashes, software versions, per-window `tau_ps`, `n_total`, `n_discarded`, `n_available`, `n_kept`, `unmatched_snapshot_steps`, `wham_check`, `reactant_edge_warning`, and per-frame `snapshot_sha256` computed strictly on the serialized disk files).
+
+Handoff to Stage B2, Stage C, and Stage E:
+```bash
+# 1. Stage B2 ORCA single points
+python3 scripts/b2_make_inputs.py extracted/d1_water/frames.extxyz \
+  --pc extracted/d1_water/frames_pc.npz \
+  --keywords-from system/orca/reactant.inp \
+  --outdir b2_jobs/d1_water
+
+# 2. Stage C evaluations on parsed B2 labels (data/d1_water.extxyz)
+python3 scripts/c_mace_eval.py --test data/d1_water.extxyz --charges extracted/d1_water/frames_pc.npz \
+  --model models/stage-c.model --out eval/d1_water
+python3 scripts/c_emle.py data/d1_water.extxyz --charges extracted/d1_water/frames_pc.npz \
+  --output eval/d1_water/emle_metrics.json
+
+# 3. Stage E production reweighting input
+python3 scripts/make_stage_e_input.py data/d1_water.extxyz \
+  --mace-csv eval/d1_water/mace_frames.csv \
+  --emle-json eval/d1_water/emle_metrics.json \
+  --pc extracted/d1_water/frames_pc.npz \
+  --rc-json runs/d1_prod/rc.json \
+  --ensemble production --run-id d1_prod --selection random \
+  --out eval/d1_water/stage_e_water.npz
+```
+
+---
+
+## 4. Local Smoke-Test & Verification Results
+
+Executed in an external scratch directory using a 5-epoch synthetic smoke `MACE` model (`32x0e + 32x1o`, `float32`) trained with `scripts/c_train.py --smoke`, AmberTools 24 `sander`, and `emle-engine 1.0.0` on a laptop 8-core CPU and laptop CUDA GPU (`dt = 1 fs`, window `w04`, `RC0 = -2.10 Å`, `k_amber = 50.0 kcal/(mol*Å^2)`).
+
+### Periodic Box vs `qmcut=12.0 Å` Pre-Flight Finding
+- Original 12 Å-buffer box (`758` waters, `a = 31.013 Å` truncated octahedron): inscribed diameter `min_height = a * sqrt(2/3) = 25.322 Å` (`R_sphere = 12.661 Å`). `sander` aborts with `QM_CHECK_PERIODIC` at `qmcut=12.0 Å` (`QM span 5.084 + 24.0 = 29.084 Å > 25.322 Å`; max safe `qmcut ~ 9.0–9.4 Å` across extended conformers).
+- Resized 18 Å-buffer OPC3 box (`2,043` waters, `6,143` atoms, `a = 44.086 Å`): inscribed diameter `min_height = 35.996 Å` (`R_sphere = 17.998 Å`), passing `QM_CHECK_PERIODIC` at `qmcut=12.0 Å` with `> 5.5 Å` margin.
+
+### Throughput Benchmarks (`w04`, `dt = 1 fs`, `qmcut = 12.0 Å`)
+
+| Phase | System Size | Device | Parts x Steps | Wall Time (s) | ms/step | Throughput (ps/day) |
+|---|---:|---|---|---:|---:|---:|
+| Gas | 14 atoms | Laptop GPU | Part 1 (`50`) | `4.85` | `96.97` | `891.0` |
+| Gas | 14 atoms | Laptop GPU | Part 2 restart (`50`) | `4.02` | `80.45` | `1,073.9` |
+| Gas | 14 atoms | Laptop CPU | Part 1 (`50`) | `4.08` | `81.59` | `1,059.0` |
+| Water (NVT, `qmcut=12 Å`) | 6,143 atoms | Laptop GPU | Part 1 (`50`) | `6.88` | `137.61` | `627.9` |
+| Water (NVT, `qmcut=12 Å`) | 6,143 atoms | Laptop GPU | Part 2 restart (`50`) | `6.98` | `139.54` | `619.2` |
+| Water (NVT, `qmcut=12 Å`) | 6,143 atoms | Laptop CPU | Part 1 (`50`) | `7.57` | `151.35` | `570.9` |
+
+*(For a 14-atom QM region, ~70–80 ms/step is `sander` + per-step Python socket client fork/exec overhead, so CPU and GPU throughputs are closely matched; 20 ps/window takes ~46 min on laptop GPU or ~50 min on laptop CPU, fitting comfortably inside a 2-hour HPC slot.)*
+
+### `sander` `ptchrg.xyz` Shell Audit vs Stage X1 Whole-Water Extraction
+
+Frame-by-frame audit of the 10 captured `qmcut = 12.0 Å` water snapshots (`step_000000`..`step_000090`):
+- **`sander` selects MM point charges atom-by-atom (`min_{j in QM} |r_i - r_j| <= 12.0 Å`), NOT whole water molecules.**
+- On `step_000000` (compared directly against `eq.rst7` after removing `sander`'s QM centering shift, residual `1.8e-15 Å`):
+  - `sander` `ptchrg.xyz`: **1,124 sites** (`333` intact 3-site waters + `80` partial boundary waters, `net_q = -3.133 e`).
+  - Wigner-Seitz atom-by-atom (`<= 12.0 Å`): **1,124 sites** (**1,124/1,124 exact match, 0 sander-only, 0 WS-atom-only**).
+  - Stage X1 Wigner-Seitz whole-water (`<= 12.0 Å`): **1,239 sites** (`413` intact waters, `net_q = 0.000 e`, 115 extra boundary sites).
+- Across the 10 captured steps, `sander`'s `ptchrg.xyz` net charge fluctuated between `-8.95 e` and `+6.71 e` (`1,111–1,129` sites).
+- **Implication**: Reconstructing whole-water shells offline from `.nc` trajectories would NOT match the point-charge field that `sander` + `emle-server` actually sampled. Lossless capture via `d_orca_capture.py` is mandatory so Stage B2, Stage C, and Stage E evaluate on the exact same `ptchrg.xyz` sites for exact embedding cancellation.
+
+### Offline MACE + EMLE Replay Verification
+
+Evaluated across 4 captured geometries each (`step_000000`, `step_000020`, `step_000050`, `step_000090`) against offline Stage C `MACECalculator` (`float32`) and `c_emle.default_emle` (`float64`, plus `float32` matching `emle-server`):
+- **Gas phase**:
+  - `max |E_tot - E_vac| = 0.000e+00 Eh` across all 110 `emle_energy.txt` steps (exact zero embedding).
+  - Offline MACE matches `orc_job.engrad` to `|dE| <= 9.1e-12 eV` and `max |dF| <= 3.9e-8 eV/Å`.
+- **Water phase (`MACEEMLE` TorchScript backend)**:
+  - `MACEEMLE` returns MACE's `"interaction_energy"` (omitting `Σ atomic_E0(C5H8O1) = -7358.92773438 eV`).
+  - `E_vac(server) + Σ atomic_E0(C5H8O1) - E_vac(offline MACE) = +4.883e-4 eV` (exact 1 float32 ULP at `-7359 eV`) with **`0.000e+00 eV` spread** across all 4 geometries.
+  - Embedding energy `E_tot(server) - E_vac(server)` matches offline EMLE within `8.4e-5 eV` (`0.0019 kcal/mol`) in `float32` and `1.6e-4 eV` (`0.0037 kcal/mol`) vs `c_emle.py` `float64`.
+  - Total QM forces (`orc_job.engrad` vs offline `MACE + EMLE` forces) match to `max |dF_QM| <= 9.1e-6 eV/Å`.
+
+### 3-Way Step Alignment (`DUMPAVE` ↔ `d_orca_capture.py` ↔ NetCDF) & Stage E Handoff
+- `DUMPAVE` and `d_orca_capture.py` align on local steps `0, stride, ..., nstlim - stride` (`0..49` in part 1, `50..99` in part 2 with `irest=1` restart): `max |RC(captured QM) - RC(DUMPAVE)| = 0.000415 Å` (gas) and `0.000432 Å` (water), within `DUMPAVE`'s 3-decimal rounding (`<= 0.002 Å`).
+- NetCDF (`prod_part01.nc`, `ntwx=10, nstlim=50`) writes frames at steps `10, 20, 30, 40, 50` (frame 4 = step 50 = first step of `part02`), matching the corresponding captured `inpfile.xyz` geometries to `9.1e-8 – 1.7e-6 Å` centered RMSD when joined by explicit MD step number.
+- `d_extract.py` (tagged `--run-id smoke_diag --ensemble diagnostic --selection random`) produced `frames.extxyz` and `frames_pc.npz` that passed both `b2_make_inputs.py` and `make_stage_e_input.py` (`rc=0`, `pc_check=passed`, `snapshot_check=passed (5/5)`).

@@ -1,0 +1,1185 @@
+#!/usr/bin/env python3
+"""Stage D: prepare ML/MM umbrella sampling inputs and restartable runner scripts.
+
+Reads Stage A's ``system/rc.json`` (validated with the same strict unit,
+temperature, and ``k_amber == 0.5 * k_harmonic`` checks as Stage E), copies it
+into ``<outdir>/rc.json``, generates per-window Amber ``sander`` + ``emle-server``
+inputs under ``<outdir>/<phase>/w<WW>/``, and writes a restartable
+``run_window.sh`` harness plus ``<outdir>/run_manifest.json``.
+
+Requires numpy and Python stdlib only (optionally inspects installed emle/torch
+versions if available in the active Python environment).
+"""
+
+import argparse
+import hashlib
+import json
+import math
+import os
+import platform
+import shutil
+import stat
+import sys
+from importlib import metadata
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import make_stage_e_input  # noqa: E402
+
+
+DEFAULT_RC_JSON = Path("system/rc.json")
+DEFAULT_GAS_PRMTOP = Path("system/gas.prmtop")
+DEFAULT_GAS_RST7 = Path("system/gas.rst7")
+DEFAULT_WATER_PRMTOP = Path("system/water.prmtop")
+DEFAULT_WATER_RST7 = Path("system/water.rst7")
+DEFAULT_MIN_SOLUTE_SPAN_A = 6.5  # Conservative span across folded/extended AVE conformers
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def load_and_validate_rc_json(path: Path):
+    """Validate rc.json using Stage E's checks plus Amber DISANG fields."""
+    centers, k_harmonic, temperature_k = make_stage_e_input.read_rc_json(str(path))
+    with path.open("r", encoding="utf-8") as fh:
+        raw = json.load(fh)
+    disang = raw.get("amber_disang")
+    if not isinstance(disang, dict):
+        raise make_stage_e_input.InputError("rc.json: missing amber_disang section")
+    iat = disang.get("iat")
+    rstwt = disang.get("rstwt")
+    if (
+        not isinstance(iat, list)
+        or len(iat) != 4
+        or not all(isinstance(x, int) and not isinstance(x, bool) and x > 0 for x in iat)
+    ):
+        raise make_stage_e_input.InputError(f"rc.json: amber_disang.iat must be 4 positive ints, got {iat!r}")
+    if (
+        not isinstance(rstwt, list)
+        or len(rstwt) != 2
+        or not all(isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(float(x)) for x in rstwt)
+    ):
+        raise make_stage_e_input.InputError(f"rc.json: amber_disang.rstwt must be 2 finite floats, got {rstwt!r}")
+    fc = raw["umbrella"]["force_constant"]
+    k_amber = float(fc["k_amber"]) if fc.get("k_amber") is not None else 0.5 * k_harmonic
+    residue_name = str(raw.get("residue_name", "AVE")).strip() or "AVE"
+    n_solute_atoms = int(raw.get("n_solute_atoms", 14))
+    return {
+        "raw": raw,
+        "centers": centers,
+        "k_harmonic": float(k_harmonic),
+        "k_amber": float(k_amber),
+        "temperature_K": float(temperature_k),
+        "iat": [int(x) for x in iat],
+        "rstwt": [float(x) for x in rstwt],
+        "residue_name": residue_name,
+        "n_solute_atoms": n_solute_atoms,
+    }
+
+
+def triclinic_min_height(box_lengths_angles) -> float:
+    """Minimum perpendicular distance between opposing faces of a triclinic cell (Angstrom).
+
+    For a truncated octahedron (a=b=c, alpha=beta=gamma=109.471219 deg), this equals
+    a * sqrt(2/3), matching sander's ``2 * radius of largest sphere inside unit cell``.
+    """
+    a, b, c, alpha_deg, beta_deg, gamma_deg = [float(x) for x in box_lengths_angles]
+    alpha = math.radians(alpha_deg)
+    beta = math.radians(beta_deg)
+    gamma = math.radians(gamma_deg)
+    ca, cb, cg = math.cos(alpha), math.cos(beta), math.cos(gamma)
+    sg = math.sin(gamma)
+    if sg <= 0:
+        raise ValueError(f"Invalid triclinic gamma angle: {gamma_deg}")
+    v_a = np.array([a, 0.0, 0.0])
+    v_b = np.array([b * cg, b * sg, 0.0])
+    cx = c * cb
+    cy = c * (ca - cb * cg) / sg
+    cz_sq = c * c - cx * cx - cy * cy
+    if cz_sq <= 0:
+        raise ValueError(f"Non-physical triclinic box parameters: {box_lengths_angles}")
+    v_c = np.array([cx, cy, math.sqrt(cz_sq)])
+    vol = abs(float(np.dot(v_a, np.cross(v_b, v_c))))
+    heights = [
+        vol / float(np.linalg.norm(np.cross(v_b, v_c))),
+        vol / float(np.linalg.norm(np.cross(v_c, v_a))),
+        vol / float(np.linalg.norm(np.cross(v_a, v_b))),
+    ]
+    return min(heights)
+
+
+def inspect_rst7_box_and_solute(rst7_path: Path, n_solute_atoms: int):
+    """Read solute coordinate span and optional periodic box line from an ASCII Amber .rst7."""
+    if not rst7_path or not rst7_path.is_file():
+        return None, None
+    lines = rst7_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    if len(lines) < 3:
+        return None, None
+    natoms = int(lines[1].split()[0])
+    coord_lines = (natoms + 1) // 2
+    vals = []
+    for line in lines[2 : 2 + coord_lines]:
+        for i in range(0, len(line), 12):
+            tok = line[i : i + 12].strip()
+            if tok:
+                vals.append(float(tok))
+    coords = np.asarray(vals[: 3 * natoms], float).reshape(natoms, 3)
+    solute = coords[: min(n_solute_atoms, natoms)]
+    span = float(np.max(solute.max(axis=0) - solute.min(axis=0)))
+    # Box line is the last non-empty line if there are extra lines beyond coords (+ optional velocities)
+    tail_idx = 2 + coord_lines
+    box = None
+    if len(lines) > tail_idx:
+        # Either coords + box (1 line) or coords + vel (coord_lines) + box (1 line)
+        last = lines[-1]
+        box_vals = [float(last[i : i + 12]) for i in range(0, min(len(last), 72), 12) if last[i : i + 12].strip()]
+        if len(box_vals) == 6 and all(x > 0 for x in box_vals[:3]):
+            box = box_vals
+    return span, box
+
+
+def check_water_box_qmcut(rc_info: dict, water_rst7: Path, qmcut: float, min_span_a: float = DEFAULT_MIN_SOLUTE_SPAN_A):
+    """Pre-flight check against sander's QM_CHECK_PERIODIC constraint."""
+    rst_span, rst_box = inspect_rst7_box_and_solute(water_rst7, rc_info["n_solute_atoms"])
+    box = rst_box
+    box_source = water_rst7.name if rst_box is not None else None
+    if box is None:
+        sb = rc_info["raw"].get("solvated_box", {})
+        if isinstance(sb, dict) and sb.get("equilibrated_box_angstrom_deg"):
+            box = [float(x) for x in sb["equilibrated_box_angstrom_deg"]]
+            box_source = "rc.json:solvated_box.equilibrated_box_angstrom_deg"
+    if box is None:
+        return {"checked": False, "passed": True, "reason": "no periodic box metadata available"}
+
+    min_height = triclinic_min_height(box)
+    inscribed_radius = 0.5 * min_height
+    solute_span = max(float(min_span_a), float(rst_span) if rst_span is not None else 0.0)
+    required_height = solute_span + 2.0 * float(qmcut)
+    passed = required_height < min_height
+    max_safe_qmcut = max(0.0, 0.5 * (min_height - solute_span))
+    return {
+        "checked": True,
+        "passed": passed,
+        "box_source": box_source,
+        "box_angstrom_deg": [round(x, 6) for x in box],
+        "min_box_height_A": round(min_height, 4),
+        "inscribed_sphere_radius_A": round(inscribed_radius, 4),
+        "observed_solute_span_A": round(rst_span, 4) if rst_span is not None else None,
+        "conservative_solute_span_A": round(solute_span, 4),
+        "qmcut_A": float(qmcut),
+        "required_height_A": round(required_height, 4),
+        "max_safe_qmcut_A": round(max_safe_qmcut, 4),
+    }
+
+
+def parse_window_selection(spec: str, n_windows: int):
+    """Parse --windows like 'all', '4', '0,4,20', or '0-5,10' into sorted unique 0-based indices."""
+    if not spec or spec.strip().lower() == "all":
+        return list(range(n_windows))
+    chosen = set()
+    for part in spec.split(","):
+        tok = part.strip()
+        if not tok:
+            continue
+        if "-" in tok:
+            lo_s, hi_s = tok.split("-", 1)
+            lo, hi = int(lo_s), int(hi_s)
+            if lo > hi:
+                raise ValueError(f"Invalid window range: {tok}")
+            for w in range(lo, hi + 1):
+                chosen.add(w)
+        else:
+            chosen.add(int(tok))
+    indices = sorted(chosen)
+    if not indices or indices[0] < 0 or indices[-1] >= n_windows:
+        raise ValueError(f"Window index out of range 0..{n_windows - 1}: {indices}")
+    return indices
+
+
+def format_disang(iat, rstwt, rc0: float, k_amber: float, wall_margin: float = 10.0) -> str:
+    r1 = rc0 - wall_margin
+    r4 = rc0 + wall_margin
+    iat_str = ",".join(str(int(x)) for x in iat)
+    wt_str = ",".join(f"{float(x):.6g}" for x in rstwt)
+    return (
+        "&rst\n"
+        f"  iat={iat_str},\n"
+        f"  rstwt={wt_str},\n"
+        f"  r1={r1:.4f}, r2={rc0:.4f}, r3={rc0:.4f}, r4={r4:.4f},\n"
+        f"  rk2={k_amber:.4f}, rk3={k_amber:.4f},\n"
+        "/\n"
+    )
+
+
+def _qmmm_block(phase: str, residue_name: str, qmcut: float) -> str:
+    if phase == "gas":
+        return (
+            " &qmmm\n"
+            f"  qmmask=':{residue_name}',\n"
+            "  qmcharge=0,\n"
+            "  qm_theory='EXTERN',\n"
+            "  qm_ewald=0,\n"
+            "  qmcut=999.0,\n"
+            " /\n"
+            " &orc\n"
+            "  use_template=1,\n"
+            " /\n"
+        )
+    return (
+        " &qmmm\n"
+        f"  qmmask=':{residue_name}',\n"
+        "  qmcharge=0,\n"
+        "  qm_theory='EXTERN',\n"
+        "  qm_ewald=0,\n"
+        f"  qmcut={qmcut:.2f},\n"
+        "  qmmm_int=1,\n"
+        "  adjust_q=0,\n"
+        "  qmshake=0,\n"
+        " /\n"
+        " &orc\n"
+        "  use_template=1,\n"
+        " /\n"
+    )
+
+
+def format_min_in(
+    phase: str,
+    residue_name: str,
+    min_steps: int,
+    cut: float,
+    qmcut: float,
+) -> str:
+    ncyc = max(1, min(min_steps // 2, 50)) if min_steps > 0 else 1
+    if phase == "gas":
+        cntrl = (
+            " &cntrl\n"
+            f"  imin=1, maxcyc={min_steps}, ncyc={ncyc},\n"
+            "  ntb=0, igb=0, cut=999.0,\n"
+            "  ntc=1, ntf=1,\n"
+            "  ntpr=10, ntwr=50, ntxo=1,\n"
+            "  ifqnt=1, nmropt=1,\n"
+            " /\n"
+        )
+    else:
+        cntrl = (
+            " &cntrl\n"
+            f"  imin=1, maxcyc={min_steps}, ncyc={ncyc},\n"
+            "  ntb=1, ntp=0,\n"
+            f"  ntc=2, ntf=2, noshakemask=':{residue_name}',\n"
+            f"  cut={cut:.2f}, iwrap=1,\n"
+            "  ntpr=10, ntwr=50, ntxo=1,\n"
+            "  ifqnt=1, nmropt=1,\n"
+            " /\n"
+        )
+    return (
+        f"Stage D {phase} ML/MM minimization\n"
+        + cntrl
+        + _qmmm_block(phase, residue_name, qmcut)
+        + " &wt type='END' /\n"
+        "DISANG=disang.rst\n"
+    )
+
+
+def format_md_in(
+    title: str,
+    phase: str,
+    residue_name: str,
+    nstlim: int,
+    dt_ps: float,
+    temperature_k: float,
+    gamma_ln: float,
+    ig: int,
+    dumpave_stride: int,
+    dumpave_file: str,
+    ntpr: int,
+    ntwr: int,
+    ntwx: int,
+    cut: float,
+    qmcut: float,
+    ensemble_md: str,
+    restart: bool,
+) -> str:
+    irest_line = "  imin=0, irest=1, ntx=5,\n" if restart else "  imin=0, irest=0, ntx=1,\n"
+    temp_line = (
+        f"  ntt=3, gamma_ln={gamma_ln:.2f}, temp0={temperature_k:.2f}, ig={ig},\n"
+        if restart
+        else f"  ntt=3, gamma_ln={gamma_ln:.2f}, temp0={temperature_k:.2f}, tempi={temperature_k:.2f}, ig={ig},\n"
+    )
+    if phase == "gas":
+        env_lines = (
+            "  ntb=0, igb=0, cut=999.0,\n"
+            "  ntc=1, ntf=1,\n"
+        )
+    else:
+        if ensemble_md == "npt":
+            pbc_line = "  ntb=2, ntp=1, barostat=2, pres0=1.0,\n"
+        else:
+            pbc_line = "  ntb=1, ntp=0,\n"
+        env_lines = (
+            pbc_line
+            + f"  ntc=2, ntf=2, noshakemask=':{residue_name}',\n"
+            + f"  cut={cut:.2f}, iwrap=1,\n"
+        )
+    cntrl = (
+        " &cntrl\n"
+        + irest_line
+        + f"  nstlim={nstlim}, dt={dt_ps:.6g},\n"
+        + env_lines
+        + temp_line
+        + f"  ntpr={ntpr}, ntwr={ntwr}, ntwx={ntwx}, ntxo=1,\n"
+        + "  ifqnt=1, nmropt=1,\n"
+        + " /\n"
+    )
+    return (
+        f"{title}\n"
+        + cntrl
+        + _qmmm_block(phase, residue_name, qmcut)
+        + f" &wt type='DUMPFREQ', istep1={dumpave_stride} /\n"
+        + " &wt type='END' /\n"
+        + "DISANG=disang.rst\n"
+        + f"DUMPAVE={dumpave_file}\n"
+    )
+
+
+def format_emle_config(
+    mace_model_ref: str,
+    device: str,
+    phase: str = "water",
+    emle_model_ref=None,
+    energy_frequency: int = 1,
+    energy_file: str = "emle_energy.txt",
+) -> str:
+    if phase == "gas":
+        # Use emle-server's external_backend for gas phase (len(xyz_mm)==0) to avoid an
+        # upstream missing .detach() in emle/calculator.py for built-in MACEEMLE.
+        # Do not pass mace_model here because EMLECalculator expects _mace_model only
+        # when using the internal mace backend; mace_model is read from window_meta.json
+        # / EMLE_GAS_MACE_MODEL.
+        lines = [
+            "external_backend: d_orca_capture.mace_vacuum_backend",
+            "plugin_path: ../..",
+            "method: electrostatic",
+        ]
+    else:
+        lines = [
+            "backend: mace",
+            f"mace_model: {mace_model_ref}",
+            "method: electrostatic",
+        ]
+    if emle_model_ref:
+        lines.append(f"model: {emle_model_ref}")
+    lines.extend(
+        [
+            f"device: {device}",
+            f"energy_frequency: {int(energy_frequency)}",
+            f"energy_file: {energy_file}",
+        ]
+    )
+    return "\n".join(lines) + "\n"
+
+
+def _portable_label(path_str):
+    """Return a repo-relative POSIX path if inside this repo, otherwise basename only (no absolute path leaks)."""
+    if not path_str:
+        return None
+    p = Path(path_str)
+    if not p.is_absolute():
+        return p.as_posix()
+    repo_root = Path(__file__).resolve().parents[1]
+    try:
+        return p.resolve().relative_to(repo_root).as_posix()
+    except ValueError:
+        return p.name
+
+
+def _resolve_emle_model_info(emle_model_arg):
+    if emle_model_arg:
+        p = Path(emle_model_arg)
+        return {
+            "name": _portable_label(emle_model_arg),
+            "sha256": sha256_file(p) if p.is_file() else None,
+            "is_default": False,
+        }
+    try:
+        os.environ.setdefault("EMLE_NO_RESOURCE_CHECK", "1")
+        import emle  # type: ignore
+
+        default_mat = Path(emle.__file__).resolve().parent / "resources" / "emle_qm7_aev.mat"
+        if default_mat.is_file():
+            return {
+                "name": "default:emle_qm7_aev.mat",
+                "sha256": sha256_file(default_mat),
+                "is_default": True,
+            }
+    except Exception:
+        pass
+    return {
+        "name": "default:emle_qm7_aev.mat",
+        "sha256": None,
+        "is_default": True,
+    }
+
+
+def _collect_software_versions():
+    pkgs = {}
+    for pkg in ("emle-engine", "mace-torch", "torch", "ase", "numpy", "scipy", "PyYAML"):
+        try:
+            pkgs[pkg] = metadata.version(pkg)
+        except metadata.PackageNotFoundError:
+            pkgs[pkg] = None
+    return {"python": platform.python_version(), "packages": pkgs}
+
+
+RUN_WINDOW_SH = r'''#!/usr/bin/env bash
+# Stage D restartable ML/MM umbrella window runner (sander + emle-server + lossless capture).
+#
+# Usage:
+#   ./run_window.sh <phase> <window_dir_or_index> [options]
+#
+# Options:
+#   --part N                 Run explicit 1-based production part N (default: auto-detect next)
+#   --parts-to-run N         Number of sequential production parts to execute (default: 1)
+#   --skip-min               Skip minimization even if min.rst7 is absent
+#   --skip-eq                Skip equilibration even if eq.rst7 is absent
+#   --device cpu|cuda        Override emle-server device from emle_config.yaml
+#   --mace-model PATH        Override mace_model path for emle-server
+#   --emle-model PATH        Override custom EMLE .mat model path
+#   --prmtop PATH            Override Amber .prmtop path
+#   --init-rst7 PATH         Override initial .rst7 coordinate file
+#   --sander BIN             Path to sander executable (default: sander on PATH)
+#   --emle-server BIN        Path to emle-server executable (default: emle-server on PATH)
+#   --real-orca BIN          Path to emle's real orca client (default: resolved from PATH)
+#   --capture-script PATH    Path to scripts/d_orca_capture.py
+#   --python BIN             Python 3 interpreter for capture shim and helper utilities
+#   --port PORT              Explicit localhost TCP port for emle-server (default: auto free port)
+#   --startup-timeout SEC    Max seconds to wait for emle-server readiness (default: 180)
+#   --no-capture             Disable snapshot capture during production
+set -euo pipefail
+
+if [ "$#" -lt 2 ]; then
+  echo "Usage: $0 <gas|water> <wXX|index> [options]" >&2
+  exit 2
+fi
+
+PHASE="$1"
+WIN_ARG="$2"
+shift 2
+
+if [[ "$WIN_ARG" =~ ^[0-9]+$ ]]; then
+  WIN_DIR=$(printf "w%02d" "$WIN_ARG")
+else
+  WIN_DIR="$WIN_ARG"
+fi
+
+RUN_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ORIG_PWD="$(pwd)"
+WDIR="$RUN_ROOT/$PHASE/$WIN_DIR"
+if [ ! -d "$WDIR" ]; then
+  echo "ERROR: window directory not found: $WDIR" >&2
+  exit 1
+fi
+
+PART_ARG=""
+PARTS_TO_RUN=1
+SKIP_MIN=0
+SKIP_EQ=0
+DEVICE_OVR=""
+MACE_MODEL_OVR=""
+EMLE_MODEL_OVR=""
+PRMTOP_OVR=""
+INIT_RST7_OVR=""
+SANDER_BIN="${SANDER_BIN:-sander}"
+EMLE_SERVER_BIN="${EMLE_SERVER_BIN:-emle-server}"
+REAL_ORCA_BIN="${EMLE_REAL_ORCA:-}"
+CAPTURE_SCRIPT="${STAGE_D_CAPTURE_SCRIPT:-}"
+PYTHON_BIN="${PYTHON_BIN:-python3}"
+PORT_OVR="${EMLE_PORT:-}"
+STARTUP_TIMEOUT=180
+NO_CAPTURE=0
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --part) PART_ARG="$2"; shift 2 ;;
+    --parts-to-run) PARTS_TO_RUN="$2"; shift 2 ;;
+    --skip-min) SKIP_MIN=1; shift ;;
+    --skip-eq) SKIP_EQ=1; shift ;;
+    --device) DEVICE_OVR="$2"; shift 2 ;;
+    --mace-model) MACE_MODEL_OVR="$2"; shift 2 ;;
+    --emle-model) EMLE_MODEL_OVR="$2"; shift 2 ;;
+    --prmtop) PRMTOP_OVR="$2"; shift 2 ;;
+    --init-rst7) INIT_RST7_OVR="$2"; shift 2 ;;
+    --sander) SANDER_BIN="$2"; shift 2 ;;
+    --emle-server) EMLE_SERVER_BIN="$2"; shift 2 ;;
+    --real-orca) REAL_ORCA_BIN="$2"; shift 2 ;;
+    --capture-script) CAPTURE_SCRIPT="$2"; shift 2 ;;
+    --python) PYTHON_BIN="$2"; shift 2 ;;
+    --port) PORT_OVR="$2"; shift 2 ;;
+    --startup-timeout) STARTUP_TIMEOUT="$2"; shift 2 ;;
+    --no-capture) NO_CAPTURE=1; shift ;;
+    *) echo "ERROR: unknown argument: $1" >&2; exit 2 ;;
+  esac
+done
+
+# Resolve real emle orca client before modifying PATH.
+if [ -z "$REAL_ORCA_BIN" ]; then
+  EMLE_SRV_DIR="$(dirname "$(command -v "$EMLE_SERVER_BIN")")"
+  if [ -x "$EMLE_SRV_DIR/orca" ]; then
+    REAL_ORCA_BIN="$EMLE_SRV_DIR/orca"
+  else
+    REAL_ORCA_BIN="$(command -v orca)"
+  fi
+fi
+if [ ! -x "$REAL_ORCA_BIN" ]; then
+  echo "ERROR: real emle orca client not executable: $REAL_ORCA_BIN" >&2
+  exit 1
+fi
+
+# Resolve capture script.
+if [ -z "$CAPTURE_SCRIPT" ]; then
+  if [ -f "$RUN_ROOT/d_orca_capture.py" ]; then
+    CAPTURE_SCRIPT="$RUN_ROOT/d_orca_capture.py"
+  elif [ -f "$(pwd)/scripts/d_orca_capture.py" ]; then
+    CAPTURE_SCRIPT="$(pwd)/scripts/d_orca_capture.py"
+  else
+    echo "ERROR: cannot locate d_orca_capture.py; pass --capture-script PATH" >&2
+    exit 1
+  fi
+fi
+CAPTURE_SCRIPT="$(cd "$(dirname "$CAPTURE_SCRIPT")" && pwd)/$(basename "$CAPTURE_SCRIPT")"
+
+# Resolve paths relative to original CWD if overridden before cd into WDIR.
+resolve_path() {
+  local p="$1"
+  if [[ "$p" = /* ]]; then
+    echo "$p"
+  else
+    echo "$(pwd)/$p"
+  fi
+}
+
+[ -n "$MACE_MODEL_OVR" ] && MACE_MODEL_OVR="$(resolve_path "$MACE_MODEL_OVR")"
+[ -n "$EMLE_MODEL_OVR" ] && EMLE_MODEL_OVR="$(resolve_path "$EMLE_MODEL_OVR")"
+[ -n "$PRMTOP_OVR" ] && PRMTOP_OVR="$(resolve_path "$PRMTOP_OVR")"
+[ -n "$INIT_RST7_OVR" ] && INIT_RST7_OVR="$(resolve_path "$INIT_RST7_OVR")"
+
+cd "$WDIR"
+
+# Load window metadata via Python stdlib.
+eval "$("$PYTHON_BIN" - <<'PY'
+import json, shlex
+with open("window_meta.json") as fh:
+    m = json.load(fh)
+for k in ("window_id", "min_steps", "eq_steps", "prod_steps", "dumpave_stride",
+          "capture_stride", "dt_ps", "base_seed", "prmtop", "init_rst7",
+          "mace_model", "device", "dtype"):
+    v = m.get(k, "")
+    print(f"META_{k.upper()}={shlex.quote(str(v))}")
+PY
+)"
+
+find_file() {
+  local p="$1"
+  if [ -f "$p" ]; then
+    echo "$p"
+  elif [ -f "$RUN_ROOT/$p" ]; then
+    echo "$RUN_ROOT/$p"
+  elif [ -f "$ORIG_PWD/$p" ]; then
+    echo "$ORIG_PWD/$p"
+  else
+    echo "$p"
+  fi
+}
+
+PRMTOP="$(find_file "${PRMTOP_OVR:-$META_PRMTOP}")"
+INIT_RST7="$(find_file "${INIT_RST7_OVR:-$META_INIT_RST7}")"
+if [ ! -f "$PRMTOP" ]; then
+  echo "ERROR: prmtop not found: $PRMTOP" >&2
+  exit 1
+fi
+if [ ! -f "$INIT_RST7" ]; then
+  echo "ERROR: initial rst7 not found: $INIT_RST7" >&2
+  exit 1
+fi
+
+# Pick a free TCP port without binding/TIME_WAIT collision.
+if [ -n "$PORT_OVR" ]; then
+  PORT="$PORT_OVR"
+else
+  PORT="$("$PYTHON_BIN" - <<'PY'
+import random, socket
+for _ in range(200):
+    cand = random.randint(20000, 59000)
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        if s.connect_ex(("127.0.0.1", cand)) != 0:
+            print(cand)
+            break
+else:
+    raise SystemExit("no free TCP port found")
+PY
+)"
+fi
+
+# Create a short /tmp shim dir so sander's ~80-char Fortran executable buffer never truncates `which orca`.
+TMP_BIN="$(mktemp -d /tmp/emle_orca_XXXXXX)"
+EMLE_PID=""
+cleanup() {
+  if [ -n "$EMLE_PID" ] && kill -0 "$EMLE_PID" 2>/dev/null; then
+    kill "$EMLE_PID" 2>/dev/null || true
+    wait "$EMLE_PID" 2>/dev/null || true
+  fi
+  rm -rf "$TMP_BIN"
+}
+trap cleanup EXIT INT TERM
+
+cat > "$TMP_BIN/orca" <<EOF
+#!/usr/bin/env bash
+exec "$PYTHON_BIN" "$CAPTURE_SCRIPT" "\$@"
+EOF
+chmod +x "$TMP_BIN/orca"
+
+# Remove stale port/pid files from any prior aborted run.
+rm -f emle_port.txt emle_pid.txt
+
+# Build effective emle config if runtime overrides or relative path resolution are needed.
+if [ -z "$MACE_MODEL_OVR" ]; then
+  CFG_MACE="$("$PYTHON_BIN" -c '
+for line in open("emle_config.yaml", encoding="utf-8"):
+    if line.startswith("mace_model:"):
+        print(line.split(":", 1)[1].strip())
+        break
+')"
+  if [ -n "$CFG_MACE" ] && [ ! -f "$CFG_MACE" ]; then
+    RESOLVED_MACE="$(find_file "$CFG_MACE")"
+    [ -f "$RESOLVED_MACE" ] && MACE_MODEL_OVR="$RESOLVED_MACE"
+  fi
+fi
+
+EMLE_CFG="emle_config.yaml"
+if [ -n "$DEVICE_OVR" ] || [ -n "$MACE_MODEL_OVR" ] || [ -n "$EMLE_MODEL_OVR" ]; then
+  EMLE_CFG="emle_config_runtime.yaml"
+  "$PYTHON_BIN" - "$DEVICE_OVR" "$MACE_MODEL_OVR" "$EMLE_MODEL_OVR" <<'PY'
+import sys
+dev_ovr, mace_ovr, emle_ovr = sys.argv[1:4]
+out = []
+seen_model = False
+for line in open("emle_config.yaml", encoding="utf-8"):
+    if dev_ovr and line.startswith("device:"):
+        out.append(f"device: {dev_ovr}\n")
+    elif mace_ovr and line.startswith("mace_model:"):
+        out.append(f"mace_model: {mace_ovr}\n")
+    elif emle_ovr and line.startswith("model:"):
+        out.append(f"model: {emle_ovr}\n")
+        seen_model = True
+    else:
+        out.append(line)
+if emle_ovr and not seen_model:
+    out.append(f"model: {emle_ovr}\n")
+open("emle_config_runtime.yaml", "w", encoding="utf-8").writelines(out)
+PY
+fi
+
+export EMLE_NO_RESOURCE_CHECK=1
+export PYTHONUNBUFFERED=1
+export EMLE_PORT="$PORT"
+export EMLE_REAL_ORCA="$REAL_ORCA_BIN"
+export EMLE_GAS_MACE_MODEL="$(find_file "${MACE_MODEL_OVR:-$META_MACE_MODEL}")"
+export EMLE_GAS_DEVICE="${DEVICE_OVR:-$META_DEVICE}"
+export EMLE_GAS_DTYPE="${META_DTYPE:-float32}"
+export PATH="$TMP_BIN:$PATH"
+
+# Pass port strictly via EMLE_PORT env var (emle-server --port CLI flag is str-typed).
+"$EMLE_SERVER_BIN" --config "$EMLE_CFG" > emle_server.log 2>&1 &
+EMLE_PID=$!
+
+# Wait until emle-server is listening.
+READY=0
+for ((i = 0; i < STARTUP_TIMEOUT * 4; i++)); do
+  if ! kill -0 "$EMLE_PID" 2>/dev/null; then
+    echo "ERROR: emle-server exited prematurely; log:" >&2
+    cat emle_server.log >&2
+    exit 1
+  fi
+  if [ -f emle_port.txt ] && grep -q "Waiting for a connection" emle_server.log 2>/dev/null; then
+    READY=1
+    break
+  fi
+  sleep 0.25
+done
+if [ "$READY" -ne 1 ]; then
+  echo "ERROR: emle-server did not become ready within ${STARTUP_TIMEOUT}s; log:" >&2
+  tail -n 40 emle_server.log >&2
+  exit 1
+fi
+
+export EMLE_CAPTURE_ACTIVE=0
+
+# Stage 1: Minimization (only if eq.rst7 and min.rst7 do not exist and min_steps > 0).
+if [ "$SKIP_MIN" -eq 0 ] && [ "$META_MIN_STEPS" -gt 0 ] && [ ! -f eq.rst7 ] && [ ! -f min.rst7 ]; then
+  "$SANDER_BIN" -O -i min.in -o min.out -p "$PRMTOP" -c "$INIT_RST7" -r min.rst7
+fi
+
+# Stage 2: Equilibration (only if eq.rst7 does not exist and eq_steps > 0).
+if [ "$SKIP_EQ" -eq 0 ] && [ "$META_EQ_STEPS" -gt 0 ] && [ ! -f eq.rst7 ]; then
+  EQ_INPCRD="$INIT_RST7"
+  [ -f min.rst7 ] && EQ_INPCRD="min.rst7"
+  "$SANDER_BIN" -O -i eq.in -o eq.out -p "$PRMTOP" -c "$EQ_INPCRD" -r eq.rst7
+fi
+
+# Determine starting production part number.
+if [ -n "$PART_ARG" ]; then
+  START_PART="$PART_ARG"
+else
+  LAST_PART=0
+  shopt -s nullglob
+  for f in prod_part*.rst7; do
+    num="${f#prod_part}"
+    num="${num%.rst7}"
+    if [[ "$num" =~ ^[0-9]+$ ]] && [ "$((10#$num))" -gt "$LAST_PART" ]; then
+      LAST_PART="$((10#$num))"
+    fi
+  done
+  shopt -u nullglob
+  START_PART=$((LAST_PART + 1))
+fi
+
+# Run requested production part(s).
+for ((offset = 0; offset < PARTS_TO_RUN; offset++)); do
+  PART=$((START_PART + offset))
+  PART_TAG=$(printf "%02d" "$PART")
+  STEP_OFFSET=$(( (PART - 1) * META_PROD_STEPS ))
+  PART_IG=$(( META_BASE_SEED + META_WINDOW_ID * 1000 + PART * 17 ))
+
+  if [ "$PART" -eq 1 ]; then
+    if [ -f eq.rst7 ]; then
+      INPCRD="eq.rst7"
+      USE_RESTART=1
+    elif [ -f min.rst7 ]; then
+      INPCRD="min.rst7"
+      USE_RESTART=0
+    else
+      INPCRD="$INIT_RST7"
+      # Check if initial rst7 has velocities (lines > 2 + ceil(natoms/2) + 1)
+      USE_RESTART=$("$PYTHON_BIN" - "$INPCRD" <<'PY'
+import sys
+lines = open(sys.argv[1]).read().splitlines()
+nat = int(lines[1].split()[0])
+cl = (nat + 1) // 2
+print(1 if len(lines) >= 2 + 2 * cl else 0)
+PY
+)
+    fi
+  else
+    PREV_TAG=$(printf "%02d" $((PART - 1)))
+    INPCRD="prod_part${PREV_TAG}.rst7"
+    if [ ! -f "$INPCRD" ]; then
+      echo "ERROR: missing previous restart file: $INPCRD" >&2
+      exit 1
+    fi
+    USE_RESTART=1
+  fi
+
+  TEMPLATE_IN="prod.in"
+  SKIP_FIRST=1
+  if [ "$USE_RESTART" -eq 1 ]; then
+    TEMPLATE_IN="prod_restart.in"
+    SKIP_FIRST=0
+  fi
+
+  PART_IN="prod_part${PART_TAG}.in"
+  "$PYTHON_BIN" - "$TEMPLATE_IN" "$PART_IN" "$PART_TAG" "$PART_IG" <<'PY'
+import re, sys
+src, dst, tag, ig = sys.argv[1:5]
+txt = open(src, encoding="utf-8").read()
+txt = re.sub(r"ig\s*=\s*-?\d+", f"ig={ig}", txt)
+txt = re.sub(r"DUMPAVE\s*=\s*\S+", f"DUMPAVE=rc_prod_part{tag}.dat", txt)
+open(dst, "w", encoding="utf-8").write(txt)
+PY
+
+  STATE_FILE="capture_state_part${PART_TAG}.txt"
+  echo "0" > "$STATE_FILE"
+  if [ "$NO_CAPTURE" -eq 1 ]; then
+    export EMLE_CAPTURE_ACTIVE=0
+  else
+    export EMLE_CAPTURE_ACTIVE=1
+  fi
+  export EMLE_CAPTURE_STATE="$WDIR/$STATE_FILE"
+  export EMLE_CAPTURE_DIR="$WDIR/snapshots/part${PART_TAG}"
+  export EMLE_CAPTURE_STRIDE="$META_CAPTURE_STRIDE"
+  export EMLE_CAPTURE_SKIP_FIRST="$SKIP_FIRST"
+  export EMLE_CAPTURE_STEP_OFFSET="$STEP_OFFSET"
+  export EMLE_CAPTURE_DT_PS="$META_DT_PS"
+  export EMLE_CAPTURE_PART="$PART"
+
+  T0=$("$PYTHON_BIN" -c "import time; print(time.monotonic())")
+  "$SANDER_BIN" -O \
+    -i "$PART_IN" \
+    -o "prod_part${PART_TAG}.out" \
+    -p "$PRMTOP" \
+    -c "$INPCRD" \
+    -r "prod_part${PART_TAG}.rst7" \
+    -x "prod_part${PART_TAG}.nc"
+  T1=$("$PYTHON_BIN" -c "import time; print(time.monotonic())")
+
+  "$PYTHON_BIN" - "$PART" "$PART_TAG" "$STEP_OFFSET" "$META_PROD_STEPS" "$META_DT_PS" "$PART_IG" "$USE_RESTART" "$T0" "$T1" <<'PY'
+import json, sys
+part = int(sys.argv[1])
+tag = sys.argv[2]
+step_offset = int(sys.argv[3])
+nstlim = int(sys.argv[4])
+dt_ps = float(sys.argv[5])
+ig = int(sys.argv[6])
+irest = int(sys.argv[7])
+wall_s = max(1e-9, float(sys.argv[9]) - float(sys.argv[8]))
+ms_per_step = 1000.0 * wall_s / max(1, nstlim)
+ps_per_day = (nstlim * dt_ps) / (wall_s / 86400.0)
+rec = {
+    "part": part,
+    "part_tag": tag,
+    "step_offset": step_offset,
+    "nstlim": nstlim,
+    "dt_ps": dt_ps,
+    "ig": ig,
+    "irest": irest,
+    "wall_seconds": round(wall_s, 4),
+    "ms_per_step": round(ms_per_step, 4),
+    "ps_per_day": round(ps_per_day, 2),
+}
+open(f"part{tag}_done.json", "w", encoding="utf-8").write(json.dumps(rec, indent=2, sort_keys=True) + "\n")
+print(f"part{tag}: {nstlim} steps in {wall_s:.2f}s ({ms_per_step:.2f} ms/step, {ps_per_day:.1f} ps/day)")
+PY
+done
+'''
+
+
+def _window_launcher_sh(phase: str, win_tag: str) -> str:
+    return (
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        'HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"\n'
+        f'exec "$HERE/../../run_window.sh" "{phase}" "{win_tag}" "$@"\n'
+    )
+
+
+def _write_executable(path: Path, text: str):
+    path.write_text(text, encoding="utf-8")
+    mode = path.stat().st_mode
+    path.chmod(mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+
+def _relative_or_given(target: Path, base_dir: Path) -> str:
+    """Return a clean relative path if target and base_dir share the repo root, else target as given."""
+    repo_root = Path(__file__).resolve().parents[1]
+    try:
+        t_res = target.resolve()
+        b_res = base_dir.resolve()
+        t_res.relative_to(repo_root)
+        b_res.relative_to(repo_root)
+        return os.path.relpath(t_res, b_res).replace(os.sep, "/")
+    except ValueError:
+        return str(target)
+
+
+def prepare(args):
+    rc_path = Path(args.rc_json)
+    rc_info = load_and_validate_rc_json(rc_path)
+    centers = rc_info["centers"]
+    n_windows = len(centers)
+    win_indices = parse_window_selection(args.windows, n_windows)
+    phases = ["gas", "water"] if args.phase == "both" else [args.phase]
+
+    outdir = Path(args.outdir)
+    outdir.mkdir(parents=True, exist_ok=True)
+
+    # Copy rc.json verbatim into <outdir>/rc.json
+    dst_rc = outdir / "rc.json"
+    if rc_path.resolve() != dst_rc.resolve():
+        shutil.copy2(rc_path, dst_rc)
+    rc_sha256 = sha256_file(dst_rc)
+
+    # Copy d_orca_capture.py into <outdir>/d_orca_capture.py for self-contained portability
+    src_capture = Path(__file__).resolve().parent / "d_orca_capture.py"
+    dst_capture = outdir / "d_orca_capture.py"
+    if src_capture.is_file() and src_capture.resolve() != dst_capture.resolve():
+        shutil.copy2(src_capture, dst_capture)
+        dst_capture.chmod(dst_capture.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+    # Periodic-box vs qmcut pre-flight check for water
+    box_check = None
+    if "water" in phases:
+        box_check = check_water_box_qmcut(rc_info, Path(args.water_rst7), args.qmcut)
+        if box_check["checked"] and not box_check["passed"]:
+            msg = (
+                f"Periodic water box ({box_check['box_source']}) has min height "
+                f"{box_check['min_box_height_A']:.3f} A (inscribed radius "
+                f"{box_check['inscribed_sphere_radius_A']:.3f} A), which is too small for "
+                f"sander QM_CHECK_PERIODIC with qmcut={args.qmcut:.2f} A and solute span "
+                f"{box_check['conservative_solute_span_A']:.2f} A "
+                f"(required > {box_check['required_height_A']:.3f} A; max safe qmcut "
+                f"~ {box_check['max_safe_qmcut_A']:.2f} A). "
+                "Use a larger solvated box (e.g. >= 18 A buffer) or pass a smaller --qmcut."
+            )
+            if args.strict_box:
+                raise ValueError(msg)
+            sys.stderr.write(f"WARNING: {msg}\n")
+
+    # Resolve model hashes
+    mace_model_path = Path(args.mace_model)
+    mace_sha256 = sha256_file(mace_model_path) if mace_model_path.is_file() else None
+    emle_info = _resolve_emle_model_info(args.emle_model)
+
+    # Write shared runner script
+    _write_executable(outdir / "run_window.sh", RUN_WINDOW_SH)
+
+    init_dir = Path(args.init_dir) if args.init_dir else None
+    ntpr = args.ntpr if args.ntpr is not None else max(1, min(100, args.prod_steps))
+    ntwr = args.ntwr if args.ntwr is not None else max(1, min(1000, args.prod_steps))
+
+    for phase in phases:
+        prmtop_src = Path(args.gas_prmtop if phase == "gas" else args.water_prmtop)
+        default_rst7 = Path(args.gas_rst7 if phase == "gas" else args.water_rst7)
+
+        for w in win_indices:
+            win_tag = f"w{w:02d}"
+            wdir = outdir / phase / win_tag
+            wdir.mkdir(parents=True, exist_ok=True)
+            rc0 = float(centers[w])
+
+            # Per-window B1 seed .rst7 lookup if --init-dir is supplied
+            rst7_src = default_rst7
+            if init_dir is not None:
+                for cand in (
+                    init_dir / phase / win_tag / "init.rst7",
+                    init_dir / phase / f"{win_tag}.rst7",
+                    init_dir / win_tag / "init.rst7",
+                    init_dir / f"{win_tag}.rst7",
+                ):
+                    if cand.is_file():
+                        rst7_src = cand
+                        break
+
+            (wdir / "disang.rst").write_text(
+                format_disang(rc_info["iat"], rc_info["rstwt"], rc0, rc_info["k_amber"]),
+                encoding="utf-8",
+            )
+            (wdir / "orc_job.tpl").write_text("! EnGrad\n", encoding="utf-8")
+            (wdir / "min.in").write_text(
+                format_min_in(phase, rc_info["residue_name"], args.min_steps, args.cut, args.qmcut),
+                encoding="utf-8",
+            )
+            eq_seed = args.seed + w * 1000 + 1
+            prod_seed = args.seed + w * 1000 + 17
+            (wdir / "eq.in").write_text(
+                format_md_in(
+                    title=f"Stage D {phase} {win_tag} equilibration (RC0={rc0:.2f} A)",
+                    phase=phase,
+                    residue_name=rc_info["residue_name"],
+                    nstlim=args.eq_steps,
+                    dt_ps=args.dt,
+                    temperature_k=rc_info["temperature_K"],
+                    gamma_ln=args.gamma_ln,
+                    ig=eq_seed,
+                    dumpave_stride=args.dumpave_stride,
+                    dumpave_file="rc_eq.dat",
+                    ntpr=min(ntpr, max(1, args.eq_steps)) if args.eq_steps > 0 else 10,
+                    ntwr=min(ntwr, max(1, args.eq_steps)) if args.eq_steps > 0 else 10,
+                    ntwx=0,
+                    cut=args.cut,
+                    qmcut=args.qmcut,
+                    ensemble_md=args.ensemble_md,
+                    restart=False,
+                ),
+                encoding="utf-8",
+            )
+            (wdir / "prod.in").write_text(
+                format_md_in(
+                    title=f"Stage D {phase} {win_tag} production (RC0={rc0:.2f} A)",
+                    phase=phase,
+                    residue_name=rc_info["residue_name"],
+                    nstlim=args.prod_steps,
+                    dt_ps=args.dt,
+                    temperature_k=rc_info["temperature_K"],
+                    gamma_ln=args.gamma_ln,
+                    ig=prod_seed,
+                    dumpave_stride=args.dumpave_stride,
+                    dumpave_file="rc_prod.dat",
+                    ntpr=ntpr,
+                    ntwr=ntwr,
+                    ntwx=args.ntwx,
+                    cut=args.cut,
+                    qmcut=args.qmcut,
+                    ensemble_md=args.ensemble_md,
+                    restart=False,
+                ),
+                encoding="utf-8",
+            )
+            (wdir / "prod_restart.in").write_text(
+                format_md_in(
+                    title=f"Stage D {phase} {win_tag} production restart (RC0={rc0:.2f} A)",
+                    phase=phase,
+                    residue_name=rc_info["residue_name"],
+                    nstlim=args.prod_steps,
+                    dt_ps=args.dt,
+                    temperature_k=rc_info["temperature_K"],
+                    gamma_ln=args.gamma_ln,
+                    ig=prod_seed,
+                    dumpave_stride=args.dumpave_stride,
+                    dumpave_file="rc_prod.dat",
+                    ntpr=ntpr,
+                    ntwr=ntwr,
+                    ntwx=args.ntwx,
+                    cut=args.cut,
+                    qmcut=args.qmcut,
+                    ensemble_md=args.ensemble_md,
+                    restart=True,
+                ),
+                encoding="utf-8",
+            )
+
+            mace_ref = _relative_or_given(mace_model_path, wdir)
+            emle_ref = _relative_or_given(Path(args.emle_model), wdir) if args.emle_model else None
+            (wdir / "emle_config.yaml").write_text(
+                format_emle_config(
+                    mace_model_ref=mace_ref,
+                    device=args.device,
+                    phase=phase,
+                    emle_model_ref=emle_ref,
+                    energy_frequency=args.energy_frequency,
+                ),
+                encoding="utf-8",
+            )
+            _write_executable(wdir / "run_window.sh", _window_launcher_sh(phase, win_tag))
+
+            wmeta = {
+                "run_id": args.run_id,
+                "phase": phase,
+                "window_id": w,
+                "window_tag": win_tag,
+                "rc0_A": rc0,
+                "k_amber": rc_info["k_amber"],
+                "k_harmonic": rc_info["k_harmonic"],
+                "temperature_K": rc_info["temperature_K"],
+                "dt_ps": args.dt,
+                "min_steps": args.min_steps,
+                "eq_steps": args.eq_steps,
+                "prod_steps": args.prod_steps,
+                "dumpave_stride": args.dumpave_stride,
+                "capture_stride": args.capture_stride,
+                "ntwx": args.ntwx,
+                "ensemble_md": args.ensemble_md if phase == "water" else "nvt_gas",
+                "base_seed": args.seed,
+                "mace_model": mace_ref,
+                "device": args.device,
+                "dtype": args.dtype,
+                "prmtop": _relative_or_given(prmtop_src, wdir),
+                "init_rst7": _relative_or_given(rst7_src, wdir),
+            }
+            (wdir / "window_meta.json").write_text(
+                json.dumps(wmeta, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+            )
+
+    manifest = {
+        "schema": "stage_d_run_manifest_v1",
+        "run_id": args.run_id,
+        "phase": args.phase,
+        "phases": phases,
+        "rc_json": "rc.json",
+        "rc_json_sha256": rc_sha256,
+        "temperature_K": rc_info["temperature_K"],
+        "k_amber": rc_info["k_amber"],
+        "k_harmonic": rc_info["k_harmonic"],
+        "amber_disang": {"iat": rc_info["iat"], "rstwt": rc_info["rstwt"]},
+        "n_windows_total": n_windows,
+        "windows_prepared": win_indices,
+        "mace_model": _portable_label(args.mace_model),
+        "mace_model_commit": args.mace_commit,
+        "mace_model_sha256": mace_sha256,
+        "emle_model": emle_info["name"],
+        "emle_model_sha256": emle_info["sha256"],
+        "device": args.device,
+        "dtype": args.dtype,
+        "ensemble_md": args.ensemble_md,
+        "md_settings": {
+            "dt_ps": args.dt,
+            "gamma_ln_ps_inv": args.gamma_ln,
+            "cut_A": args.cut,
+            "qmcut_A": args.qmcut,
+            "min_steps": args.min_steps,
+            "eq_steps": args.eq_steps,
+            "prod_steps": args.prod_steps,
+            "dumpave_stride": args.dumpave_stride,
+            "capture_stride": args.capture_stride,
+            "ntwx": args.ntwx,
+            "seed": args.seed,
+        },
+        "box_qmcut_check": box_check,
+        "software_versions": _collect_software_versions(),
+    }
+    (outdir / "run_manifest.json").write_text(
+        json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    return manifest
+
+
+def parse_args(argv=None):
+    p = argparse.ArgumentParser(description="Prepare Stage D ML/MM umbrella sampling inputs.")
+    p.add_argument("--rc-json", default=str(DEFAULT_RC_JSON), help="Path to Stage A system/rc.json")
+    p.add_argument("--outdir", required=True, help="Output run directory")
+    p.add_argument("--phase", choices=("gas", "water", "both"), default="both")
+    p.add_argument("--windows", default="all", help="0-based window subset (e.g. 'all', '4', '0-5,20')")
+    p.add_argument("--run-id", required=True, help="Stage D run identifier (e.g. 'd1_prod')")
+    p.add_argument("--mace-model", default="models/stage-c.model", help="MACE model path for emle-server")
+    p.add_argument("--mace-commit", default="unknown", help="Git commit SHA of the MACE model")
+    p.add_argument("--emle-model", default=None, help="Optional custom EMLE .mat model path")
+    p.add_argument("--device", choices=("cpu", "cuda"), default="cuda")
+    p.add_argument("--dtype", choices=("float32", "float64"), default="float32",
+                   help="Recorded inference dtype (note: emle-server MACEEMLE runs in float32)")
+    p.add_argument("--ensemble-md", choices=("nvt", "npt"), default="nvt",
+                   help="Water MD ensemble: nvt (default) or npt (Monte Carlo barostat)")
+    p.add_argument("--min-steps", type=int, default=200)
+    p.add_argument("--eq-steps", type=int, default=5000)
+    p.add_argument("--prod-steps", type=int, default=20000)
+    p.add_argument("--dt", type=float, default=0.001, help="MD timestep in ps (default 0.001 = 1 fs)")
+    p.add_argument("--gamma-ln", type=float, default=2.0, help="Langevin collision frequency in ps^-1")
+    p.add_argument("--cut", type=float, default=10.0, help="Water MM nonbonded cutoff in A")
+    p.add_argument("--qmcut", type=float, default=12.0, help="Water QM/MM electrostatic cutoff in A")
+    p.add_argument("--dumpave-stride", type=int, default=10, help="DUMPAVE output stride in steps")
+    p.add_argument("--capture-stride", type=int, default=50, help="Lossless snapshot capture stride in steps")
+    p.add_argument("--ntwx", type=int, default=100, help="NetCDF trajectory write stride in steps")
+    p.add_argument("--ntpr", type=int, default=None, help="Energy log stride in steps")
+    p.add_argument("--ntwr", type=int, default=None, help="Restart write stride in steps")
+    p.add_argument("--energy-frequency", type=int, default=1, help="emle-server energy_frequency")
+    p.add_argument("--seed", type=int, default=2026, help="Base RNG seed for deterministic per-window ig")
+    p.add_argument("--gas-prmtop", default=str(DEFAULT_GAS_PRMTOP))
+    p.add_argument("--gas-rst7", default=str(DEFAULT_GAS_RST7))
+    p.add_argument("--water-prmtop", default=str(DEFAULT_WATER_PRMTOP))
+    p.add_argument("--water-rst7", default=str(DEFAULT_WATER_RST7))
+    p.add_argument("--init-dir", default=None, help="Optional per-window Stage B1 .rst7 seed directory")
+    p.add_argument("--strict-box", action="store_true",
+                   help="Fail instead of warning if water box violates sander QM_CHECK_PERIODIC")
+    return p.parse_args(argv)
+
+
+def main(argv=None) -> int:
+    args = parse_args(argv)
+    try:
+        manifest = prepare(args)
+    except (ValueError, make_stage_e_input.InputError, FileNotFoundError) as exc:
+        sys.stderr.write(f"ERROR: {exc}\n")
+        return 1
+    print(
+        f"Prepared Stage D run '{manifest['run_id']}' ({manifest['phase']}): "
+        f"{len(manifest['windows_prepared'])} window(s), T={manifest['temperature_K']} K, "
+        f"k_amber={manifest['k_amber']} kcal/(mol*A^2)"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
