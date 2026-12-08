@@ -147,7 +147,7 @@ def main(argv=None):
     rc = bc.load_rc(a.rc_json)
     k, temp = rc["k_amber"], rc["temperature_K"]
     all_centers = bc.phase_windows(rc, a.phase)  # {id: centre}: base grid + this phase's extension
-    ids = sorted({int(x) for x in a.windows.split(",")}) if a.windows else sorted(all_centers)
+    ids = sorted({int(x) for x in a.windows.split(",") if x.strip()}) if a.windows else sorted(all_centers)
     bad = [i for i in ids if i not in all_centers]
     if bad:
         sys.exit(f"--windows {bad} not in the {a.phase} grid of rc.json (ids {sorted(all_centers)})")
