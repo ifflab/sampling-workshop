@@ -341,5 +341,33 @@ with tempfile.TemporaryDirectory() as d:
           o["n_excluded_h_topology"] == 1 and "t-w46-00005" not in ids and o["per_window"] == {"46": 2, "47": 2})
     check("diverse subset: ids unique and n = 4", len(set(ids)) == 4 == o["n"])
 
+# 15. water point-charge selection: atomwise (stage D sander/sire field, #99) vs whole molecule
+sol1 = np.zeros((1, 3))
+wat = np.array([[11.5, 0, 0], [12.4, 0, 0], [11.0, 0.9, 0]])        # O inside 12 A, one H outside
+far = np.array([[20.0, 0, 0], [20.9, 0, 0], [19.5, 0.9, 0]])
+mm_pos = np.vstack([wat, far])
+dm = np.array([np.linalg.norm(wat, axis=1).min(), np.linalg.norm(far, axis=1).min()])
+ms = np.array([0, 3])
+check("pc atomwise keeps the sites within the cut-off only (splits the boundary water)",
+      sf.pc_keep(mm_pos, dm, ms, sol1, 12.0, "atomwise").tolist() == [True, False, True, False, False, False])
+check("pc molecule keeps the whole boundary water",
+      sf.pc_keep(mm_pos, dm, ms, sol1, 12.0, "molecule").tolist() == [True, True, True, False, False, False])
+seed21 = os.path.join(ROOT, "data", "b1", "water_seeds", "w21.rst7")
+if os.path.exists(seed21):
+    from scipy.io import netcdf_file as _nc
+    with _nc(seed21, "r", mmap=False) as nc:
+        x21 = nc.variables["coordinates"][:].astype(float)
+        L21 = sf.lattice(nc.variables["cell_lengths"][:].copy(), nc.variables["cell_angles"][:].copy())
+    top = bc.read_prmtop(os.path.join(ROOT, "system", "water.prmtop"))
+    res = np.array(bc.residue_of_atoms(top))
+    sol, mmi = np.flatnonzero(res == 0), np.flatnonzero(res != 0)
+    ms21 = np.flatnonzero(np.r_[True, np.diff(res[mmi]) != 0])
+    p21, d21 = sf.image_near_solute(x21[mmi], ms21, x21[sol], L21)
+    check("w21 water seed: atomwise 12 A = 1,088 sites, as sander and sire.qm.emle (#99)",
+          int(sf.pc_keep(p21, d21, ms21, x21[sol], 12.0, "atomwise").sum()) == 1088)
+    check("w21 water seed: whole-molecule 12 A is neutral",
+          abs(float((np.array(top["CHARGE"]) / bc.AMBER_CHARGE_UNIT)[mmi][
+              sf.pc_keep(p21, d21, ms21, x21[sol], 12.0, "molecule")].sum())) < 1e-6)
+
 print("ALL PASSED" if ok else "SOME CHECKS FAILED")
 sys.exit(0 if ok else 1)
