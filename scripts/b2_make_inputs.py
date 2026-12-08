@@ -7,16 +7,22 @@ Input
     frames_pc.npz   (water frames only, optional) point charges per frame, see b2_io.save_pc.
 
 Output (in --outdir)
-    <frame_id>/vac.inp                 vacuum single point (energy + gradient)
-    <frame_id>/emb.inp, emb.pc         water frames: same, in the field of the point charges
+    <frame_id>/<version>/vac.inp       vacuum single point (energy + gradient)
+    <frame_id>/<version>/emb.inp, emb.pc   water frames: same, in the field of the point charges
+                                       <version> = first 12 hex digits of a hash of all inputs of the
+                                       frame. If any input changes (e.g. other charges), the frame gets
+                                       a NEW folder, so results of earlier inputs can never be paired
+                                       with the new ones. Old folders are left in place.
     manifest.json                      frame_id, source_id, window_id, rc, phase, selected,
                                        sha256 of every input file, status
     jobs.txt                           inputs still to run (relative paths), one per line
 
-Run each input from its own directory, e.g.  cd <frame_id> && orca vac.inp > vac.out
+Run each input from its own directory, e.g.  cd <frame_id>/<version> && orca vac.inp > vac.out
 The ORCA keyword line should be the one used for the stage A optimisations, so the labels
 share the reference level: pass --keywords-from system/orca/<file>.inp. Opt/Freq-type
-keywords are dropped and EnGrad is added.
+keywords are dropped and EnGrad is added. The keywords must contain r2SCAN-3c and must not
+contain DoEQ (point-charge self-interaction would change the embedding energy); anything
+else is rejected, because the data are stamped with the r2SCAN-3c reference level.
 
 Re-running is safe: frames already marked "done" in an existing manifest with unchanged
 inputs are kept and left out of jobs.txt. Only relative paths are written.
@@ -44,6 +50,17 @@ def engrad_keywords(bang_lines):
         toks += line.lstrip("!").split()
     keep = [t for t in toks if t.lower() not in DROP]
     return " ".join(keep + ["EnGrad"])
+
+
+def validate_keywords(keywords):
+    """Reject settings that would not give the r2SCAN-3c reference labels."""
+    toks = {t.lower() for t in keywords.split()}
+    if "r2scan-3c" not in toks:
+        raise ValueError(f"keywords must contain r2SCAN-3c, got: {keywords!r}")
+    if "doeq" in toks:
+        raise ValueError("DoEQ (charge-charge interaction) is not allowed: the embedding labels "
+                         "are QM-charge interaction only")
+    return keywords
 
 
 def keywords_from_file(path):
@@ -78,6 +95,7 @@ def sha256(text):
 
 def build(frames, pcs, outdir, keywords, nprocs=1, charge=0, mult=1):
     """Write inputs, manifest and jobs list. Returns the manifest dict."""
+    validate_keywords(keywords)
     manifest_path = os.path.join(outdir, "manifest.json")
     previous = {}
     if os.path.exists(manifest_path):
@@ -113,18 +131,29 @@ def build(frames, pcs, outdir, keywords, nprocs=1, charge=0, mult=1):
             texts["emb.pc"] = pc_file_text(q, pos)
             texts["emb.inp"] = orca_input(keywords, fr["symbols"], fr["pos"], nprocs, charge, mult,
                                           pc_name="emb.pc")
-        os.makedirs(os.path.join(outdir, fid), exist_ok=True)
+        hashes = {name: sha256(text) for name, text in texts.items()}
+        version = sha256(json.dumps(hashes, sort_keys=True))[:12]
+        entry["jobdir"] = f"{fid}/{version}"
+        jobdir = os.path.join(outdir, fid, version)
+        os.makedirs(jobdir, exist_ok=True)
         for name, text in texts.items():
-            with open(os.path.join(outdir, fid, name), "w") as fh:
+            path = os.path.join(jobdir, name)
+            if os.path.exists(path):
+                with open(path) as fh:
+                    if fh.read() != text:   # never restore a hand-edited input over its results
+                        raise ValueError(f"{fid}/{version}/{name} was changed by hand; "
+                                         "move that folder away before regenerating")
+                continue
+            with open(path, "w") as fh:
                 fh.write(text)
-            entry["inputs"][name] = sha256(text)
+        entry["inputs"] = hashes
 
         old = previous.get(fid)
         if old and old.get("status") == "done" and old.get("inputs") == entry["inputs"]:
             entry["status"] = "done"
         else:
             entry["status"] = "pending"
-            jobs += [f"{fid}/{n}" for n in sorted(texts) if n.endswith(".inp")]
+            jobs += [f"{entry['jobdir']}/{n}" for n in sorted(texts) if n.endswith(".inp")]
         entries.append(entry)
 
     manifest = {"level": b2_io.LEVEL, "keywords": keywords, "frames": entries}
@@ -152,6 +181,7 @@ def parse_args(argv=None):
 def main(argv=None):
     a = parse_args(argv)
     keywords = keywords_from_file(a.keywords_from) if a.keywords_from else a.keywords
+    validate_keywords(keywords)
     frames = b2_io.read_extxyz(a.frames)
     pcs = b2_io.load_pc(a.pc) if a.pc else {}
     os.makedirs(a.outdir, exist_ok=True)
