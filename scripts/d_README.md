@@ -4,9 +4,9 @@ End-to-end Stage D workflow (Proposal #33) for running restartable Amber `sander
 
 ## Scripts
 
-- [`d_prepare.py`](d_prepare.py) — validates `system/rc.json` (same strict unit, temperature, and `k_amber == 0.5 * k_harmonic` checks as Stage E), checks the water box against `sander`'s `QM_CHECK_PERIODIC` limit, copies `rc.json` and `d_orca_capture.py` into `<outdir>/`, generates per-window inputs (`disang.rst`, `orc_job.tpl`, `min.in`, `eq.in`, `prod.in`, `prod_restart.in`, `emle_config.yaml`, `window_meta.json`), and writes the restartable runner `run_window.sh` and `run_manifest.json`.
-- [`d_orca_capture.py`](d_orca_capture.py) — minimal stdlib-only `orca` shim invoked by `sander`. On non-captured steps it increments an integer counter and `execv`s straight into `emle`'s real `orca` client. On selected production steps it losslessly copies `orc_job.inp`, `inpfile.xyz`, `ptchrg.xyz` (water), `orc_job.engrad`, `orc_job.pcgrad`, and writes `meta.json`. Also provides `mace_vacuum_backend(atoms)` as an `emle-server` `external_backend` callback for gas phase (see runtime notes below).
-- [`d_extract.py`](d_extract.py) — reads `<run_dir>` (`rc.json`, `run_manifest.json`, multi-part `rc_prod*.dat` `DUMPAVE` logs, and `snapshots/`), computes Sokal/Geyer IPS integrated autocorrelation times `tau` per window, writes `<phase>_ml_full.npz` and `<phase>_ml_decorr.npz` for `pmf.py`, runs a quick WHAM check with reactant-minimum edge detection, and performs unbiased uniform random subsampling (`spacing >= ceil(2 * tau)`, never padding sparse windows) to emit Stage B2/C/E-compatible `frames.extxyz`, `frames_pc.npz` (water), and `extraction_manifest.json`.
+- [`d_prepare.py`](d_prepare.py) — validates `system/rc.json` (same strict unit, temperature, and `k_amber == 0.5 * k_harmonic` checks as Stage E), enforces the periodic water box `QM_CHECK_PERIODIC` check by default (`--allow-small-box` opt-out for legacy 12 Å boxes), resolves Stage B1 `--init-dir` per-window restarts with fail-fast on missing windows, enforces NVT-only water MD, copies `rc.json` and `d_orca_capture.py` into `<outdir>/`, generates per-window inputs (`disang.rst`, `orc_job.tpl`, `min.in`, `eq.in`, `prod.in`, `prod_restart.in`, `emle_config.yaml`, `window_meta.json`), and writes the restartable runner `run_window.sh` and `run_manifest.json`.
+- [`d_orca_capture.py`](d_orca_capture.py) — minimal stdlib-only `orca` shim invoked by `sander`. On non-captured steps it increments an integer counter and `execv`s straight into `emle`'s real `orca` client. On selected production steps it atomically stages `orc_job.inp`, `inpfile.xyz`, `ptchrg.xyz` (water), `orc_job.engrad`, `orc_job.pcgrad`, and `meta.json` (`"status": "ok"`) in `step_NNNNNN.tmp` and renames to `step_NNNNNN` only after the client exits 0 with a finite energy in `orc_job.engrad`. Also provides `mace_vacuum_backend(atoms)` as an `emle-server` `external_backend` callback for gas phase (see runtime notes below).
+- [`d_extract.py`](d_extract.py) — reads `<run_dir>` (`rc.json`, `run_manifest.json`, multi-part `rc_prod_partNN.dat` `DUMPAVE` logs, `partNN_done.json` completion/provenance markers, and `snapshots/`), enforces contiguous completed parts, per-part Hamiltonian & `rc.json` SHA-256 consistency, pre-selection `(part, local_step)` + `|ΔRC| <= rc_tol` matching, and complete window coverage in `--ensemble production` (unless `--allow-missing-windows` is passed), computes Sokal/Geyer IPS integrated autocorrelation times `tau` per window, writes `<phase>_ml_full.npz` and `<phase>_ml_decorr.npz` for `pmf.py`, runs a quick WHAM check with reactant-minimum edge detection, and performs unbiased uniform random subsampling (`spacing >= ceil(2 * tau)`, never padding sparse windows) to emit Stage B2/C/E-compatible `frames.extxyz`, `frames_pc.npz` (water), and `extraction_manifest.json`.
 - [`test_stage_d.py`](test_stage_d.py) — offline unit & integration test suite (numpy + scipy + stdlib only), including full round-trip verification against `b2_make_inputs.py`, `pmf.py`, and `make_stage_e_input.py --ensemble production --selection random`.
 
 ---
@@ -34,10 +34,11 @@ python3 scripts/d_prepare.py \
 ```
 
 Key defaults and options:
-- **Water MD ensemble**: defaults to `--ensemble-md nvt` (`ntb=1, ntp=0`) for clean constant-volume PMF sampling; pass `--ensemble-md npt` for Monte Carlo barostat (`ntb=2, ntp=1, barostat=2, pres0=1.0`). Water always uses `ntc=2, ntf=2, noshakemask=':AVE'` and `&qmmm qmshake=0, qmmm_int=1, adjust_q=0, qm_ewald=0 /`.
+- **Water MD ensemble (NVT-only)**: water ML/MM umbrella sampling strictly uses NVT (`ntb=1, ntp=0`), `ntc=2, ntf=2, noshakemask=':AVE'`, and `&qmmm qmshake=0, qmmm_int=1, adjust_q=0, qm_ewald=0 /`. Passing `--ensemble-md npt` is explicitly rejected because Amber `sander`'s Monte Carlo barostat (`barostat=2`) issues extra `EXTERN` energy calls per volume trial (different `ptchrg.xyz` shells at the same MD step), breaking call-index-to-step alignment and overcounting trials in `DUMPAVE`.
 - **Gas MD**: `ntb=0, igb=0, cut=999.0, ntc=1, ntf=1`, `&qmmm qmcut=999.0, qm_ewald=0 /`.
-- **Stage B1 seeding**: pass `--init-dir <dir>` containing per-window `<phase>/w<WW>/init.rst7` (or `<phase>/w<WW>.rst7`) files to seed each window from Stage B1 conformations.
-- **Periodic-box pre-flight check**: `d_prepare.py` computes the general triclinic minimum perpendicular height `min_height` (equal to `a * sqrt(2/3)` for a truncated octahedron) and verifies `max_solute_span + 2 * qmcut < min_height` (matching `sander`'s `QM_CHECK_PERIODIC`). Use `--strict-box` to fail fast instead of warning.
+- **Stage B1 seeding**: pass `--init-dir <dir>` to seed each window from Stage B1 restarts (searches `<phase>/wXX/{prod,eq,seed}.rst7`, `win_<phase>/wXX/{prod,eq,seed}.rst7`, `wXX/{prod,eq,seed}.rst7`, and legacy `init.rst7` / `wXX.rst7`). Fails fast listing all missing window IDs if any requested window has no seed (never silently falls back to the shared reactant).
+- **Periodic-box pre-flight check (strict by default)**: `d_prepare.py` computes the general triclinic minimum perpendicular height `min_height` (equal to `a * sqrt(2/3)` for a truncated octahedron) and fails fast if `max_solute_span + 2 * qmcut >= min_height` (matching `sander`'s `QM_CHECK_PERIODIC`). Use `--allow-small-box` only for explicit testing against the legacy 12 Å box.
+- **Collision-free RNG seeds**: `ig = base_seed + 10000 * part + window_id` (`part=0` for equilibration, `part >= 1` for production), avoiding seed collisions across all windows and hundreds of restart parts.
 
 ---
 
@@ -46,17 +47,17 @@ Key defaults and options:
 Each window can be launched and cleanly resumed across multiple short scheduler slots:
 
 ```bash
-# Slot 1: runs min + eq (if eq.rst7 absent) + prod_part01
+# Slot 1: runs min + eq (writes eq_done.json after Amber normal exit) + prod_part01
 runs/d1_prod/run_window.sh water w04 --parts-to-run 1
 
-# Slot 2: auto-detects prod_part01.rst7, skips min/eq, runs prod_part02 with distinct ig seed
+# Slot 2: verifies part01_done.json + prod_part01.rst7, skips min/eq, runs prod_part02 with distinct ig seed
 runs/d1_prod/run_window.sh water w04 --parts-to-run 1
 
 # Or invoke directly from inside the window directory:
 cd runs/d1_prod/water/w04 && ./run_window.sh --parts-to-run 2
 ```
 
-Each production part `NN` writes isolated outputs (`prod_partNN.in`, `prod_partNN.out`, `prod_partNN.rst7`, `prod_partNN.nc`, `rc_prod_partNN.dat`, `snapshots/partNN/step_NNNNNN/`, and `partNN_done.json`).
+Each production part `NN` writes isolated outputs (`prod_partNN.in`, `prod_partNN.out`, `prod_partNN.rst7`, `prod_partNN.nc`, `rc_prod_partNN.dat`, `snapshots/partNN/step_NNNNNN/`, and `partNN_done.json`). `run_window.sh` only marks `eq` or `partNN` completed after verifying `Total wall time` and final `NSTEP == expected_nsteps` in Amber's `.out` file plus a non-empty `.rst7`, and records runtime SHA-256 digests of the effective `rc.json`, MACE model, and EMLE parameter file into `eq_done.json` and `partNN_done.json`. Interrupted parts lacking a valid `partNN_done.json` are cleanly purged and rerun from the previous completed part rather than advancing. `run_window.sh` also refuses to fall back to `PATH`'s `orca` and verifies that the target client contains `emle._socket` / `EMLE client` so real ORCA can never be invoked accidentally.
 
 ### Runtime Compatibility Notes (Empirically Verified on AmberTools 24 + `emle-engine 1.0.0`)
 
@@ -94,7 +95,7 @@ Outputs in `--outdir`:
 - `<phase>_ml_full.npz` — all post-equilibration `DUMPAVE` frames (`pmf.py` central WHAM).
 - `<phase>_ml_decorr.npz` — decorrelated (`>= ceil(2 * tau)`) `DUMPAVE` subset (`pmf.py` bootstrap).
 - `frames.extxyz` (+ `frames_pc.npz` for water) — Stage B2-compatible frames with non-numeric `frame_id` (`<run_id>_<phase>_w<WW>_s<STEP>`), non-`b1*` `source_id`, and exact captured geometries/charges.
-- `extraction_manifest.json` — full provenance (`run_id`, `ensemble`, `selection`, `rc_json`, model commit/hashes, software versions, per-window `tau_ps`, `n_total`, `n_discarded`, `n_available`, `n_kept`, `unmatched_snapshot_steps`, `wham_check`, `reactant_edge_warning`, and per-frame `snapshot_sha256` computed strictly on the serialized disk files).
+- `extraction_manifest.json` — full provenance (`run_id`, `ensemble`, `selection`, `rc_json`, verified per-part `hamiltonian_provenance`, `missing_windows`, `empty_windows`, `incomplete_parts`, `incomplete_captures`, model commit/hashes, software versions, per-window `tau_ps`, `n_total`, `n_discarded`, `n_available`, `n_kept`, `unmatched_snapshot_steps`, `wham_check`, `reactant_edge_warning`, and per-frame `snapshot_sha256` computed strictly on the serialized disk files). In `--ensemble production`, missing/empty windows are refused unless `--allow-missing-windows` is explicitly passed.
 
 Handoff to Stage B2, Stage C, and Stage E:
 ```bash

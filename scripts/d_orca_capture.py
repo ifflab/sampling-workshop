@@ -26,6 +26,7 @@ Stdlib only.
 """
 
 import json
+import math
 import os
 import re
 import shutil
@@ -146,7 +147,8 @@ def _parse_engrad_energy(engrad_path: Path):
                 s = lines[j].strip()
                 if s and not s.startswith("#"):
                     try:
-                        return float(s)
+                        val = float(s)
+                        return val if math.isfinite(val) else None
                     except ValueError:
                         return None
     return None
@@ -196,62 +198,82 @@ def main(argv=None) -> int:
     inp_path = Path(args[0])
     workdir = inp_path.parent
     stem = inp_path.stem
-    step_dir = Path(capture_dir_env) / f"step_{md_step:06d}"
-    step_dir.mkdir(parents=True, exist_ok=True)
+    capture_root = Path(capture_dir_env)
+    capture_root.mkdir(parents=True, exist_ok=True)
+    step_dir = capture_root / f"step_{md_step:06d}"
+    tmp_dir = capture_root / f"step_{md_step:06d}.tmp"
+    if tmp_dir.exists():
+        shutil.rmtree(tmp_dir)
+    tmp_dir.mkdir(parents=True, exist_ok=True)
 
-    captured_files = []
-    if inp_path.is_file():
-        shutil.copy2(inp_path, step_dir / inp_path.name)
-        captured_files.append(inp_path.name)
+    try:
+        captured_files = []
+        if inp_path.is_file():
+            shutil.copy2(inp_path, tmp_dir / inp_path.name)
+            captured_files.append(inp_path.name)
 
-    xyz_name, pc_name = _referenced_input_files(inp_path)
-    if xyz_name:
-        xyz_src = workdir / xyz_name
-        if xyz_src.is_file():
-            shutil.copy2(xyz_src, step_dir / Path(xyz_name).name)
-            captured_files.append(Path(xyz_name).name)
-    else:
-        default_xyz = workdir / "inpfile.xyz"
-        if default_xyz.is_file():
-            shutil.copy2(default_xyz, step_dir / "inpfile.xyz")
-            captured_files.append("inpfile.xyz")
+        xyz_name, pc_name = _referenced_input_files(inp_path)
+        if xyz_name:
+            xyz_src = workdir / xyz_name
+            if xyz_src.is_file():
+                shutil.copy2(xyz_src, tmp_dir / Path(xyz_name).name)
+                captured_files.append(Path(xyz_name).name)
+        else:
+            default_xyz = workdir / "inpfile.xyz"
+            if default_xyz.is_file():
+                shutil.copy2(default_xyz, tmp_dir / "inpfile.xyz")
+                captured_files.append("inpfile.xyz")
 
-    pc_candidate = workdir / (pc_name if pc_name else "ptchrg.xyz")
-    n_mm_sites = 0
-    if pc_candidate.is_file():
-        pc_dst_name = Path(pc_candidate.name).name
-        shutil.copy2(pc_candidate, step_dir / pc_dst_name)
-        captured_files.append(pc_dst_name)
-        n_mm_sites = _count_mm_sites(pc_candidate)
+        pc_candidate = workdir / (pc_name if pc_name else "ptchrg.xyz")
+        n_mm_sites = 0
+        if pc_candidate.is_file():
+            pc_dst_name = Path(pc_candidate.name).name
+            shutil.copy2(pc_candidate, tmp_dir / pc_dst_name)
+            captured_files.append(pc_dst_name)
+            n_mm_sites = _count_mm_sites(pc_candidate)
 
-    proc = subprocess.run([real_orca] + args)
-    if proc.returncode != 0:
-        return proc.returncode
+        proc = subprocess.run([real_orca] + args)
+        if proc.returncode != 0:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            return proc.returncode
 
-    engrad_src = workdir / f"{stem}.engrad"
-    pcgrad_src = workdir / f"{stem}.pcgrad"
-    server_energy_eh = None
-    if engrad_src.is_file():
-        shutil.copy2(engrad_src, step_dir / engrad_src.name)
-        captured_files.append(engrad_src.name)
+        engrad_src = workdir / f"{stem}.engrad"
+        pcgrad_src = workdir / f"{stem}.pcgrad"
         server_energy_eh = _parse_engrad_energy(engrad_src)
-    if pcgrad_src.is_file():
-        shutil.copy2(pcgrad_src, step_dir / pcgrad_src.name)
-        captured_files.append(pcgrad_src.name)
+        if not engrad_src.is_file() or server_energy_eh is None or not math.isfinite(server_energy_eh):
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            sys.stderr.write(
+                f"ERROR: capture aborted for step {md_step}: "
+                f"missing or non-finite server_energy_Eh in {engrad_src.name}\n"
+            )
+            return 1
 
-    meta = {
-        "call_index": call_index,
-        "local_step": local_step,
-        "md_step": md_step,
-        "time_ps": round(md_step * dt_ps, 9),
-        "part": part,
-        "n_mm_sites": n_mm_sites,
-        "server_energy_Eh": server_energy_eh,
-        "files": captured_files,
-    }
-    (step_dir / "meta.json").write_text(
-        json.dumps(meta, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-    )
+        shutil.copy2(engrad_src, tmp_dir / engrad_src.name)
+        captured_files.append(engrad_src.name)
+        if pcgrad_src.is_file():
+            shutil.copy2(pcgrad_src, tmp_dir / pcgrad_src.name)
+            captured_files.append(pcgrad_src.name)
+
+        meta = {
+            "status": "ok",
+            "call_index": call_index,
+            "local_step": local_step,
+            "md_step": md_step,
+            "time_ps": round(md_step * dt_ps, 9),
+            "part": part,
+            "n_mm_sites": n_mm_sites,
+            "server_energy_Eh": server_energy_eh,
+            "files": captured_files,
+        }
+        (tmp_dir / "meta.json").write_text(
+            json.dumps(meta, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
+        if step_dir.exists():
+            shutil.rmtree(step_dir)
+        os.rename(tmp_dir, step_dir)
+    except Exception:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise
     return 0
 
 

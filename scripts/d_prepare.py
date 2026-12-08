@@ -306,6 +306,13 @@ def format_md_in(
     ensemble_md: str,
     restart: bool,
 ) -> str:
+    if phase == "water" and ensemble_md != "nvt":
+        raise ValueError(
+            f"Unsupported water MD ensemble {ensemble_md!r}: Stage D water ML/MM umbrella "
+            "sampling is NVT-only (ntb=1, ntp=0). Amber sander's MC barostat (barostat=2) "
+            "performs extra EXTERN energy evaluations per volume trial, breaking call-index-to-step "
+            "alignment and DUMPAVE step counting."
+        )
     irest_line = "  imin=0, irest=1, ntx=5,\n" if restart else "  imin=0, irest=0, ntx=1,\n"
     temp_line = (
         f"  ntt=3, gamma_ln={gamma_ln:.2f}, temp0={temperature_k:.2f}, ig={ig},\n"
@@ -318,10 +325,7 @@ def format_md_in(
             "  ntc=1, ntf=1,\n"
         )
     else:
-        if ensemble_md == "npt":
-            pbc_line = "  ntb=2, ntp=1, barostat=2, pres0=1.0,\n"
-        else:
-            pbc_line = "  ntb=1, ntp=0,\n"
+        pbc_line = "  ntb=1, ntp=0,\n"
         env_lines = (
             pbc_line
             + f"  ntc=2, ntf=2, noshakemask=':{residue_name}',\n"
@@ -527,40 +531,13 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-# Resolve real emle orca client before modifying PATH.
-if [ -z "$REAL_ORCA_BIN" ]; then
-  EMLE_SRV_DIR="$(dirname "$(command -v "$EMLE_SERVER_BIN")")"
-  if [ -x "$EMLE_SRV_DIR/orca" ]; then
-    REAL_ORCA_BIN="$EMLE_SRV_DIR/orca"
-  else
-    REAL_ORCA_BIN="$(command -v orca)"
-  fi
-fi
-if [ ! -x "$REAL_ORCA_BIN" ]; then
-  echo "ERROR: real emle orca client not executable: $REAL_ORCA_BIN" >&2
-  exit 1
-fi
-
-# Resolve capture script.
-if [ -z "$CAPTURE_SCRIPT" ]; then
-  if [ -f "$RUN_ROOT/d_orca_capture.py" ]; then
-    CAPTURE_SCRIPT="$RUN_ROOT/d_orca_capture.py"
-  elif [ -f "$(pwd)/scripts/d_orca_capture.py" ]; then
-    CAPTURE_SCRIPT="$(pwd)/scripts/d_orca_capture.py"
-  else
-    echo "ERROR: cannot locate d_orca_capture.py; pass --capture-script PATH" >&2
-    exit 1
-  fi
-fi
-CAPTURE_SCRIPT="$(cd "$(dirname "$CAPTURE_SCRIPT")" && pwd)/$(basename "$CAPTURE_SCRIPT")"
-
 # Resolve paths relative to original CWD if overridden before cd into WDIR.
 resolve_path() {
   local p="$1"
   if [[ "$p" = /* ]]; then
     echo "$p"
   else
-    echo "$(pwd)/$p"
+    echo "$ORIG_PWD/$p"
   fi
 }
 
@@ -568,6 +545,59 @@ resolve_path() {
 [ -n "$EMLE_MODEL_OVR" ] && EMLE_MODEL_OVR="$(resolve_path "$EMLE_MODEL_OVR")"
 [ -n "$PRMTOP_OVR" ] && PRMTOP_OVR="$(resolve_path "$PRMTOP_OVR")"
 [ -n "$INIT_RST7_OVR" ] && INIT_RST7_OVR="$(resolve_path "$INIT_RST7_OVR")"
+[[ "$SANDER_BIN" == */* ]] && SANDER_BIN="$(resolve_path "$SANDER_BIN")"
+[[ "$EMLE_SERVER_BIN" == */* ]] && EMLE_SERVER_BIN="$(resolve_path "$EMLE_SERVER_BIN")"
+[ -n "$REAL_ORCA_BIN" ] && [[ "$REAL_ORCA_BIN" == */* ]] && REAL_ORCA_BIN="$(resolve_path "$REAL_ORCA_BIN")"
+
+# Resolve real emle orca client strictly from emle-server's directory (never unsafe PATH fallback).
+if [ -z "$REAL_ORCA_BIN" ]; then
+  EMLE_SRV_PATH="$(command -v "$EMLE_SERVER_BIN" || true)"
+  if [ -z "$EMLE_SRV_PATH" ]; then
+    echo "ERROR: emle-server executable not found: $EMLE_SERVER_BIN" >&2
+    exit 1
+  fi
+  EMLE_SRV_DIR="$(dirname "$EMLE_SRV_PATH")"
+  if [ -x "$EMLE_SRV_DIR/orca" ]; then
+    REAL_ORCA_BIN="$EMLE_SRV_DIR/orca"
+  else
+    echo "ERROR: emle 'orca' client not found next to $EMLE_SERVER_BIN ($EMLE_SRV_DIR/orca); refusing unsafe fallback to PATH 'orca'. Pass --real-orca or set EMLE_REAL_ORCA." >&2
+    exit 1
+  fi
+fi
+if [ ! -x "$REAL_ORCA_BIN" ]; then
+  echo "ERROR: real emle orca client not executable: $REAL_ORCA_BIN" >&2
+  exit 1
+fi
+# Verify REAL_ORCA_BIN is emle's socket client and NOT a real ORCA binary/wrapper.
+"$PYTHON_BIN" - "$REAL_ORCA_BIN" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+try:
+    data = p.read_bytes()
+except OSError as exc:
+    sys.stderr.write(f"ERROR: cannot read {p}: {exc}\n")
+    sys.exit(1)
+if b"emle._socket" not in data and b"EMLE client" not in data:
+    sys.stderr.write(
+        f"ERROR: refusing {p}: does not appear to be emle's socket client "
+        "(missing 'emle._socket' / 'EMLE client' marker). "
+        "Point --real-orca / EMLE_REAL_ORCA to emle's orca client, not real ORCA.\n"
+    )
+    sys.exit(1)
+PY
+
+# Resolve capture script.
+if [ -z "$CAPTURE_SCRIPT" ]; then
+  if [ -f "$RUN_ROOT/d_orca_capture.py" ]; then
+    CAPTURE_SCRIPT="$RUN_ROOT/d_orca_capture.py"
+  elif [ -f "$ORIG_PWD/scripts/d_orca_capture.py" ]; then
+    CAPTURE_SCRIPT="$ORIG_PWD/scripts/d_orca_capture.py"
+  else
+    echo "ERROR: cannot locate d_orca_capture.py; pass --capture-script PATH" >&2
+    exit 1
+  fi
+fi
+CAPTURE_SCRIPT="$(cd "$(dirname "$CAPTURE_SCRIPT")" && pwd)/$(basename "$CAPTURE_SCRIPT")"
 
 cd "$WDIR"
 
@@ -660,6 +690,18 @@ for line in open("emle_config.yaml", encoding="utf-8"):
     [ -f "$RESOLVED_MACE" ] && MACE_MODEL_OVR="$RESOLVED_MACE"
   fi
 fi
+if [ -z "$EMLE_MODEL_OVR" ]; then
+  CFG_EMLE="$("$PYTHON_BIN" -c '
+for line in open("emle_config.yaml", encoding="utf-8"):
+    if line.startswith("model:"):
+        print(line.split(":", 1)[1].strip())
+        break
+')"
+  if [ -n "$CFG_EMLE" ] && [ ! -f "$CFG_EMLE" ]; then
+    RESOLVED_EMLE="$(find_file "$CFG_EMLE")"
+    [ -f "$RESOLVED_EMLE" ] && EMLE_MODEL_OVR="$RESOLVED_EMLE"
+  fi
+fi
 
 EMLE_CFG="emle_config.yaml"
 if [ -n "$DEVICE_OVR" ] || [ -n "$MACE_MODEL_OVR" ] || [ -n "$EMLE_MODEL_OVR" ]; then
@@ -694,6 +736,98 @@ export EMLE_GAS_DEVICE="${DEVICE_OVR:-$META_DEVICE}"
 export EMLE_GAS_DTYPE="${META_DTYPE:-float32}"
 export PATH="$TMP_BIN:$PATH"
 
+# Compute exact runtime provenance (SHA-256 of effective rc.json, MACE model, and EMLE model).
+eval "$("$PYTHON_BIN" - "$RUN_ROOT" "$ORIG_PWD" "$EMLE_CFG" "$EMLE_GAS_MACE_MODEL" "$EMLE_SERVER_BIN" <<'PY'
+import hashlib, os, pathlib, shlex, shutil, subprocess, sys
+
+run_root = pathlib.Path(sys.argv[1])
+orig_pwd = pathlib.Path(sys.argv[2])
+emle_cfg = pathlib.Path(sys.argv[3])
+gas_mace = sys.argv[4]
+emle_srv_bin = sys.argv[5]
+
+def sha256_file(p: pathlib.Path):
+    if not p or not p.is_file():
+        return ""
+    h = hashlib.sha256()
+    with p.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+def locate(raw: str):
+    if not raw:
+        return None
+    for cand in (pathlib.Path(raw), run_root / raw, orig_pwd / raw):
+        if cand.is_file():
+            return cand
+    return None
+
+cfg = {}
+for line in emle_cfg.read_text(encoding="utf-8").splitlines():
+    s = line.strip()
+    if ":" in s and not s.startswith("#"):
+        k, v = s.split(":", 1)
+        cfg[k.strip()] = v.strip().strip('"').strip("'")
+
+rc_path = run_root / "rc.json"
+if not rc_path.is_file():
+    sys.stderr.write(f"ERROR: rc.json not found at {rc_path}\n")
+    sys.exit(1)
+rc_sha = sha256_file(rc_path)
+
+mace_raw = cfg.get("mace_model") or gas_mace
+mace_path = locate(mace_raw)
+mace_sha = sha256_file(mace_path)
+
+emle_raw = cfg.get("model", "")
+emle_sha = ""
+if emle_raw:
+    emle_path = locate(emle_raw)
+    emle_sha = sha256_file(emle_path)
+else:
+    # Resolve default emle parameter file from installed emle package resources
+    os.environ["EMLE_NO_RESOURCE_CHECK"] = "1"
+    default_mat = None
+    try:
+        import emle  # type: ignore
+        cand = pathlib.Path(emle.__file__).resolve().parent / "resources" / "emle_qm7_aev.mat"
+        if cand.is_file():
+            default_mat = cand
+    except Exception:
+        pass
+    if default_mat is None:
+        srv_path = shutil.which(emle_srv_bin) if "/" not in emle_srv_bin else emle_srv_bin
+        if srv_path and pathlib.Path(srv_path).is_file():
+            try:
+                first_line = pathlib.Path(srv_path).read_bytes().splitlines()[0].decode("utf-8", errors="ignore")
+                if first_line.startswith("#!") and "python" in first_line:
+                    py_cmd = first_line[2:].strip().split()
+                    out = subprocess.check_output(
+                        py_cmd + ["-c", "import os, pathlib; os.environ['EMLE_NO_RESOURCE_CHECK']='1'; import emle; print(pathlib.Path(emle.__file__).resolve().parent / 'resources' / 'emle_qm7_aev.mat')"],
+                        stderr=subprocess.DEVNULL,
+                        text=True,
+                    ).strip()
+                    if out and pathlib.Path(out).is_file():
+                        default_mat = pathlib.Path(out)
+            except Exception:
+                pass
+    emle_sha = sha256_file(default_mat)
+
+backend = cfg.get("backend") or cfg.get("external_backend") or "unknown"
+method = cfg.get("method") or "electrostatic"
+
+for k, v in (
+    ("RUNTIME_RC_SHA256", rc_sha),
+    ("RUNTIME_MACE_SHA256", mace_sha),
+    ("RUNTIME_EMLE_SHA256", emle_sha),
+    ("RUNTIME_BACKEND", backend),
+    ("RUNTIME_METHOD", method),
+):
+    print(f"{k}={shlex.quote(str(v))}")
+PY
+)"
+
 # Pass port strictly via EMLE_PORT env var (emle-server --port CLI flag is str-typed).
 "$EMLE_SERVER_BIN" --config "$EMLE_CFG" > emle_server.log 2>&1 &
 EMLE_PID=$!
@@ -720,44 +854,163 @@ fi
 
 export EMLE_CAPTURE_ACTIVE=0
 
-# Stage 1: Minimization (only if eq.rst7 and min.rst7 do not exist and min_steps > 0).
-if [ "$SKIP_MIN" -eq 0 ] && [ "$META_MIN_STEPS" -gt 0 ] && [ ! -f eq.rst7 ] && [ ! -f min.rst7 ]; then
+# Helper: check whether eq is genuinely completed (valid eq_done.json AND non-empty eq.rst7).
+EQ_COMPLETED="$("$PYTHON_BIN" - <<'PY'
+import json, pathlib
+done_p = pathlib.Path("eq_done.json")
+rst_p = pathlib.Path("eq.rst7")
+ok = False
+if done_p.is_file() and rst_p.is_file() and rst_p.stat().st_size > 0:
+    try:
+        d = json.loads(done_p.read_text(encoding="utf-8"))
+        ok = isinstance(d, dict) and d.get("status") == "completed"
+    except Exception:
+        ok = False
+print(1 if ok else 0)
+PY
+)"
+
+MIN_COMPLETED="$("$PYTHON_BIN" - <<'PY'
+import json, pathlib
+done_p = pathlib.Path("min_done.json")
+rst_p = pathlib.Path("min.rst7")
+ok = False
+if done_p.is_file() and rst_p.is_file() and rst_p.stat().st_size > 0:
+    try:
+        d = json.loads(done_p.read_text(encoding="utf-8"))
+        ok = isinstance(d, dict) and d.get("status") == "completed"
+    except Exception:
+        ok = False
+print(1 if ok else 0)
+PY
+)"
+
+# Stage 1: Minimization (skip only if eq is completed or min_done.json + min.rst7 exist).
+if [ "$SKIP_MIN" -eq 0 ] && [ "$META_MIN_STEPS" -gt 0 ] && [ "$EQ_COMPLETED" -eq 0 ] && [ "$MIN_COMPLETED" -eq 0 ]; then
+  rm -f min.rst7 min_done.json
   "$SANDER_BIN" -O -i min.in -o min.out -p "$PRMTOP" -c "$INIT_RST7" -r min.rst7
+  "$PYTHON_BIN" - "$META_MIN_STEPS" "$RUNTIME_RC_SHA256" "$RUNTIME_MACE_SHA256" "$RUNTIME_EMLE_SHA256" "$RUNTIME_BACKEND" "$RUNTIME_METHOD" <<'PY'
+import json, os, pathlib, sys
+nsteps = int(sys.argv[1])
+rc_sha, mace_sha, emle_sha, backend, method = sys.argv[2:7]
+out_p = pathlib.Path("min.out")
+rst_p = pathlib.Path("min.rst7")
+if not rst_p.is_file() or rst_p.stat().st_size == 0:
+    sys.stderr.write("ERROR: minimization did not produce non-empty min.rst7\n")
+    sys.exit(1)
+out_txt = out_p.read_text(encoding="utf-8", errors="replace") if out_p.is_file() else ""
+if "Total wall time" not in out_txt:
+    sys.stderr.write("ERROR: min.out does not show normal Amber termination ('Total wall time')\n")
+    sys.exit(1)
+rec = {
+    "status": "completed",
+    "nsteps": nsteps,
+    "rc_json_sha256": rc_sha or None,
+    "mace_model_sha256": mace_sha or None,
+    "emle_model_sha256": emle_sha or None,
+    "backend": backend,
+    "method": method,
+}
+tmp = pathlib.Path("min_done.json.tmp")
+tmp.write_text(json.dumps(rec, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+os.replace(tmp, "min_done.json")
+PY
+  MIN_COMPLETED=1
 fi
 
-# Stage 2: Equilibration (only if eq.rst7 does not exist and eq_steps > 0).
-if [ "$SKIP_EQ" -eq 0 ] && [ "$META_EQ_STEPS" -gt 0 ] && [ ! -f eq.rst7 ]; then
+# Stage 2: Equilibration (skip ONLY if eq_done.json AND eq.rst7 exist; rerun cleanly if eq.rst7 lacks eq_done.json).
+if [ "$SKIP_EQ" -eq 0 ] && [ "$META_EQ_STEPS" -gt 0 ] && [ "$EQ_COMPLETED" -eq 0 ]; then
+  rm -f eq.rst7 eq_done.json
   EQ_INPCRD="$INIT_RST7"
-  [ -f min.rst7 ] && EQ_INPCRD="min.rst7"
+  if [ "$MIN_COMPLETED" -eq 1 ] && [ -f min.rst7 ]; then
+    EQ_INPCRD="min.rst7"
+  elif [ "$SKIP_MIN" -eq 1 ] && [ -f min.rst7 ]; then
+    EQ_INPCRD="min.rst7"
+  fi
   "$SANDER_BIN" -O -i eq.in -o eq.out -p "$PRMTOP" -c "$EQ_INPCRD" -r eq.rst7
+  "$PYTHON_BIN" - "$META_EQ_STEPS" "$META_DT_PS" "$RUNTIME_RC_SHA256" "$RUNTIME_MACE_SHA256" "$RUNTIME_EMLE_SHA256" "$RUNTIME_BACKEND" "$RUNTIME_METHOD" <<'PY'
+import json, os, pathlib, re, sys
+expected_nsteps = int(sys.argv[1])
+dt_ps = float(sys.argv[2])
+rc_sha, mace_sha, emle_sha, backend, method = sys.argv[3:8]
+out_p = pathlib.Path("eq.out")
+rst_p = pathlib.Path("eq.rst7")
+if not rst_p.is_file() or rst_p.stat().st_size == 0:
+    sys.stderr.write("ERROR: equilibration did not produce non-empty eq.rst7\n")
+    sys.exit(1)
+out_txt = out_p.read_text(encoding="utf-8", errors="replace") if out_p.is_file() else ""
+if "Total wall time" not in out_txt:
+    sys.stderr.write("ERROR: eq.out does not show normal Amber termination ('Total wall time')\n")
+    sys.exit(1)
+step_re = re.compile(r"\bNSTEP\s*=\s*(\d+)\s+TIME\(PS\)\s*=\s*([-+]?\d+(?:\.\d+)?)")
+final_nstep = None
+for line in out_txt.splitlines():
+    if "R M S  F L U C T U A T I O N S" in line:
+        break
+    m = step_re.search(line)
+    if m:
+        st = int(m.group(1))
+        if final_nstep is None or st >= final_nstep:
+            final_nstep = st
+if final_nstep is not None and final_nstep != expected_nsteps:
+    sys.stderr.write(
+        f"ERROR: eq.out final NSTEP={final_nstep} != expected eq_steps={expected_nsteps}\n"
+    )
+    sys.exit(1)
+rec = {
+    "status": "completed",
+    "nsteps": expected_nsteps,
+    "final_nstep": expected_nsteps if final_nstep is None else final_nstep,
+    "dt_ps": dt_ps,
+    "rc_json_sha256": rc_sha or None,
+    "mace_model_sha256": mace_sha or None,
+    "emle_model_sha256": emle_sha or None,
+    "backend": backend,
+    "method": method,
+}
+tmp = pathlib.Path("eq_done.json.tmp")
+tmp.write_text(json.dumps(rec, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+os.replace(tmp, "eq_done.json")
+PY
+  EQ_COMPLETED=1
 fi
 
-# Determine starting production part number.
+# Determine starting production part number strictly from completed partNN_done.json + prod_partNN.rst7.
 if [ -n "$PART_ARG" ]; then
   START_PART="$PART_ARG"
 else
-  LAST_PART=0
-  shopt -s nullglob
-  for f in prod_part*.rst7; do
-    num="${f#prod_part}"
-    num="${num%.rst7}"
-    if [[ "$num" =~ ^[0-9]+$ ]] && [ "$((10#$num))" -gt "$LAST_PART" ]; then
-      LAST_PART="$((10#$num))"
-    fi
-  done
-  shopt -u nullglob
-  START_PART=$((LAST_PART + 1))
+  START_PART="$("$PYTHON_BIN" - <<'PY'
+import json, pathlib
+part = 1
+while True:
+    tag = f"{part:02d}"
+    done_p = pathlib.Path(f"part{tag}_done.json")
+    rst_p = pathlib.Path(f"prod_part{tag}.rst7")
+    if not (done_p.is_file() and rst_p.is_file() and rst_p.stat().st_size > 0):
+        break
+    try:
+        d = json.loads(done_p.read_text(encoding="utf-8"))
+        exp = d.get("expected_nsteps")
+        fin = d.get("final_nstep")
+        if d.get("status") != "completed" or not isinstance(exp, int) or exp <= 0 or fin != exp:
+            break
+    except Exception:
+        break
+    part += 1
+print(part)
+PY
+)"
 fi
 
 # Run requested production part(s).
 for ((offset = 0; offset < PARTS_TO_RUN; offset++)); do
   PART=$((START_PART + offset))
   PART_TAG=$(printf "%02d" "$PART")
-  STEP_OFFSET=$(( (PART - 1) * META_PROD_STEPS ))
-  PART_IG=$(( META_BASE_SEED + META_WINDOW_ID * 1000 + PART * 17 ))
+  PART_IG=$(( META_BASE_SEED + 10000 * PART + META_WINDOW_ID ))
 
   if [ "$PART" -eq 1 ]; then
-    if [ -f eq.rst7 ]; then
+    STEP_OFFSET=0
+    if [ "$EQ_COMPLETED" -eq 1 ] && [ -f eq.rst7 ]; then
       INPCRD="eq.rst7"
       USE_RESTART=1
     elif [ -f min.rst7 ]; then
@@ -778,12 +1031,32 @@ PY
   else
     PREV_TAG=$(printf "%02d" $((PART - 1)))
     INPCRD="prod_part${PREV_TAG}.rst7"
-    if [ ! -f "$INPCRD" ]; then
-      echo "ERROR: missing previous restart file: $INPCRD" >&2
-      exit 1
-    fi
+    STEP_OFFSET="$("$PYTHON_BIN" - "$PREV_TAG" <<'PY'
+import json, pathlib, sys
+prev_tag = sys.argv[1]
+done_p = pathlib.Path(f"part{prev_tag}_done.json")
+rst_p = pathlib.Path(f"prod_part{prev_tag}.rst7")
+if not rst_p.is_file() or rst_p.stat().st_size == 0:
+    sys.stderr.write(f"ERROR: missing previous restart file: {rst_p}\n")
+    sys.exit(1)
+if not done_p.is_file():
+    sys.stderr.write(f"ERROR: missing completed marker for previous part: {done_p}\n")
+    sys.exit(1)
+d = json.loads(done_p.read_text(encoding="utf-8"))
+if d.get("status") != "completed" or d.get("final_nstep") != d.get("expected_nsteps"):
+    sys.stderr.write(f"ERROR: previous part {prev_tag} is not cleanly completed ({done_p})\n")
+    sys.exit(1)
+print(int(d["end_step"]))
+PY
+)"
     USE_RESTART=1
   fi
+
+  # Clean any partial/interrupted artifacts for this part before running.
+  rm -rf "snapshots/part${PART_TAG}" "rc_prod_part${PART_TAG}.dat" \
+    "prod_part${PART_TAG}.rst7" "prod_part${PART_TAG}.nc" \
+    "prod_part${PART_TAG}.out" "part${PART_TAG}_done.json" \
+    "capture_state_part${PART_TAG}.txt"
 
   TEMPLATE_IN="prod.in"
   SKIP_FIRST=1
@@ -827,32 +1100,83 @@ PY
     -x "prod_part${PART_TAG}.nc"
   T1=$("$PYTHON_BIN" -c "import time; print(time.monotonic())")
 
-  "$PYTHON_BIN" - "$PART" "$PART_TAG" "$STEP_OFFSET" "$META_PROD_STEPS" "$META_DT_PS" "$PART_IG" "$USE_RESTART" "$T0" "$T1" <<'PY'
-import json, sys
+  "$PYTHON_BIN" - "$PART" "$PART_TAG" "$STEP_OFFSET" "$META_PROD_STEPS" "$META_DT_PS" "$PART_IG" "$USE_RESTART" "$T0" "$T1" "$RUNTIME_RC_SHA256" "$RUNTIME_MACE_SHA256" "$RUNTIME_EMLE_SHA256" "$RUNTIME_BACKEND" "$RUNTIME_METHOD" <<'PY'
+import json, os, pathlib, re, sys
 part = int(sys.argv[1])
 tag = sys.argv[2]
-step_offset = int(sys.argv[3])
-nstlim = int(sys.argv[4])
+start_step = int(sys.argv[3])
+expected_nsteps = int(sys.argv[4])
 dt_ps = float(sys.argv[5])
 ig = int(sys.argv[6])
 irest = int(sys.argv[7])
 wall_s = max(1e-9, float(sys.argv[9]) - float(sys.argv[8]))
-ms_per_step = 1000.0 * wall_s / max(1, nstlim)
-ps_per_day = (nstlim * dt_ps) / (wall_s / 86400.0)
+rc_sha, mace_sha, emle_sha, backend, method = sys.argv[10:15]
+
+out_p = pathlib.Path(f"prod_part{tag}.out")
+rst_p = pathlib.Path(f"prod_part{tag}.rst7")
+if not rst_p.is_file() or rst_p.stat().st_size == 0:
+    sys.stderr.write(f"ERROR: part{tag} did not produce non-empty {rst_p}\n")
+    sys.exit(1)
+out_txt = out_p.read_text(encoding="utf-8", errors="replace") if out_p.is_file() else ""
+if "Total wall time" not in out_txt:
+    sys.stderr.write(f"ERROR: {out_p} does not show normal Amber termination ('Total wall time')\n")
+    sys.exit(1)
+
+step_re = re.compile(r"\bNSTEP\s*=\s*(\d+)\s+TIME\(PS\)\s*=\s*([-+]?\d+(?:\.\d+)?)")
+final_nstep = None
+sander_end_time_ps = None
+for line in out_txt.splitlines():
+    if "R M S  F L U C T U A T I O N S" in line:
+        break
+    m = step_re.search(line)
+    if m:
+        st = int(m.group(1))
+        tm = float(m.group(2))
+        if final_nstep is None or st >= final_nstep:
+            final_nstep = st
+            sander_end_time_ps = tm
+
+if final_nstep != expected_nsteps:
+    sys.stderr.write(
+        f"ERROR: {out_p} final NSTEP={final_nstep} != expected_nsteps={expected_nsteps}; "
+        f"refusing to mark part{tag} as completed.\n"
+    )
+    sys.exit(1)
+
+end_step = start_step + final_nstep
+start_time_ps = round(start_step * dt_ps, 9)
+end_time_ps = round(end_step * dt_ps, 9)
+ms_per_step = 1000.0 * wall_s / max(1, final_nstep)
+ps_per_day = (final_nstep * dt_ps) / (wall_s / 86400.0)
 rec = {
     "part": part,
     "part_tag": tag,
-    "step_offset": step_offset,
-    "nstlim": nstlim,
+    "status": "completed",
+    "start_step": start_step,
+    "step_offset": start_step,
+    "expected_nsteps": expected_nsteps,
+    "nstlim": expected_nsteps,
+    "final_nstep": final_nstep,
+    "end_step": end_step,
     "dt_ps": dt_ps,
+    "start_time_ps": start_time_ps,
+    "end_time_ps": end_time_ps,
+    "sander_end_time_ps": sander_end_time_ps,
     "ig": ig,
     "irest": irest,
+    "rc_json_sha256": rc_sha or None,
+    "mace_model_sha256": mace_sha or None,
+    "emle_model_sha256": emle_sha or None,
+    "backend": backend,
+    "method": method,
     "wall_seconds": round(wall_s, 4),
     "ms_per_step": round(ms_per_step, 4),
     "ps_per_day": round(ps_per_day, 2),
 }
-open(f"part{tag}_done.json", "w", encoding="utf-8").write(json.dumps(rec, indent=2, sort_keys=True) + "\n")
-print(f"part{tag}: {nstlim} steps in {wall_s:.2f}s ({ms_per_step:.2f} ms/step, {ps_per_day:.1f} ps/day)")
+tmp = pathlib.Path(f"part{tag}_done.json.tmp")
+tmp.write_text(json.dumps(rec, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+os.replace(tmp, f"part{tag}_done.json")
+print(f"part{tag}: {final_nstep} steps in {wall_s:.2f}s ({ms_per_step:.2f} ms/step, {ps_per_day:.1f} ps/day)")
 PY
 done
 '''
@@ -886,13 +1210,107 @@ def _relative_or_given(target: Path, base_dir: Path) -> str:
         return str(target)
 
 
+def resolve_init_rst7(init_dir: Path, phase: str, win_tag: str):
+    """Locate a per-window Stage B1 seed .rst7 under init_dir, or return None.
+
+    Checks the merged Stage B1 layout first (prod.rst7 -> eq.rst7 -> seed.rst7
+    under <phase>/wXX, win_<phase>/wXX, and wXX), then legacy init.rst7 / wXX.rst7.
+    """
+    candidates = (
+        init_dir / phase / win_tag / "prod.rst7",
+        init_dir / phase / win_tag / "eq.rst7",
+        init_dir / phase / win_tag / "seed.rst7",
+        init_dir / f"win_{phase}" / win_tag / "prod.rst7",
+        init_dir / f"win_{phase}" / win_tag / "eq.rst7",
+        init_dir / f"win_{phase}" / win_tag / "seed.rst7",
+        init_dir / win_tag / "prod.rst7",
+        init_dir / win_tag / "eq.rst7",
+        init_dir / win_tag / "seed.rst7",
+        init_dir / phase / win_tag / "init.rst7",
+        init_dir / f"win_{phase}" / win_tag / "init.rst7",
+        init_dir / win_tag / "init.rst7",
+        init_dir / phase / f"{win_tag}.rst7",
+        init_dir / f"win_{phase}" / f"{win_tag}.rst7",
+        init_dir / f"{win_tag}.rst7",
+    )
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    return None
+
+
 def prepare(args):
+    if args.ensemble_md != "nvt":
+        raise ValueError(
+            f"Unsupported --ensemble-md {args.ensemble_md!r}: Stage D water ML/MM umbrella "
+            "sampling is NVT-only (ntb=1, ntp=0). Amber sander's MC barostat (barostat=2) "
+            "performs extra EXTERN energy evaluations per volume trial, breaking call-index-to-step "
+            "alignment and DUMPAVE step counting."
+        )
+    if args.seed < 1:
+        raise ValueError(f"--seed must be >= 1 for deterministic Amber ig seeds, got {args.seed}")
+
     rc_path = Path(args.rc_json)
     rc_info = load_and_validate_rc_json(rc_path)
     centers = rc_info["centers"]
     n_windows = len(centers)
     win_indices = parse_window_selection(args.windows, n_windows)
     phases = ["gas", "water"] if args.phase == "both" else [args.phase]
+
+    # Resolve --init-dir per-window restarts up front and FAIL FAST if ANY requested window is missing
+    init_dir = Path(args.init_dir) if args.init_dir else None
+    init_rst7_map = {}
+    if init_dir is not None:
+        if not init_dir.is_dir():
+            raise FileNotFoundError(f"--init-dir does not exist or is not a directory: {init_dir}")
+        missing_by_phase = {}
+        for phase in phases:
+            missing = []
+            for w in win_indices:
+                win_tag = f"w{w:02d}"
+                found = resolve_init_rst7(init_dir, phase, win_tag)
+                if found is None:
+                    missing.append(w)
+                else:
+                    init_rst7_map[(phase, w)] = found
+            if missing:
+                missing_by_phase[phase] = missing
+        if missing_by_phase:
+            details = "; ".join(
+                f"{ph}: " + ", ".join(f"w{w:02d} ({w})" for w in ws)
+                for ph, ws in missing_by_phase.items()
+            )
+            raise FileNotFoundError(
+                f"--init-dir {init_dir} is missing per-window .rst7 seed(s) for requested windows "
+                f"[{details}] (refusing to silently fall back to the shared reactant structure; "
+                "searched prod.rst7, eq.rst7, seed.rst7, init.rst7, wXX.rst7)."
+            )
+
+    # Periodic-box vs qmcut pre-flight check for water (strict by default; opt out via --allow-small-box)
+    box_check = None
+    if "water" in phases:
+        water_box_rst7 = Path(args.water_rst7)
+        if init_dir is not None and ("water", win_indices[0]) in init_rst7_map:
+            cand_rst = init_rst7_map[("water", win_indices[0])]
+            _, cand_box = inspect_rst7_box_and_solute(cand_rst, rc_info["n_solute_atoms"])
+            if cand_box is not None or not water_box_rst7.is_file():
+                water_box_rst7 = cand_rst
+        box_check = check_water_box_qmcut(rc_info, water_box_rst7, args.qmcut)
+        if box_check["checked"] and not box_check["passed"]:
+            msg = (
+                f"Periodic water box ({box_check['box_source']}) has min height "
+                f"{box_check['min_box_height_A']:.3f} A (inscribed radius "
+                f"{box_check['inscribed_sphere_radius_A']:.3f} A), which is too small for "
+                f"sander QM_CHECK_PERIODIC with qmcut={args.qmcut:.2f} A and solute span "
+                f"{box_check['conservative_solute_span_A']:.2f} A "
+                f"(required > {box_check['required_height_A']:.3f} A; max safe qmcut "
+                f"~ {box_check['max_safe_qmcut_A']:.2f} A). "
+                "Use a larger solvated box (e.g. >= 18 A buffer), pass a smaller --qmcut, "
+                "or pass --allow-small-box for legacy 12 A box testing."
+            )
+            if not args.allow_small_box:
+                raise ValueError(msg)
+            sys.stderr.write(f"WARNING: {msg}\n")
 
     outdir = Path(args.outdir)
     outdir.mkdir(parents=True, exist_ok=True)
@@ -910,25 +1328,6 @@ def prepare(args):
         shutil.copy2(src_capture, dst_capture)
         dst_capture.chmod(dst_capture.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
-    # Periodic-box vs qmcut pre-flight check for water
-    box_check = None
-    if "water" in phases:
-        box_check = check_water_box_qmcut(rc_info, Path(args.water_rst7), args.qmcut)
-        if box_check["checked"] and not box_check["passed"]:
-            msg = (
-                f"Periodic water box ({box_check['box_source']}) has min height "
-                f"{box_check['min_box_height_A']:.3f} A (inscribed radius "
-                f"{box_check['inscribed_sphere_radius_A']:.3f} A), which is too small for "
-                f"sander QM_CHECK_PERIODIC with qmcut={args.qmcut:.2f} A and solute span "
-                f"{box_check['conservative_solute_span_A']:.2f} A "
-                f"(required > {box_check['required_height_A']:.3f} A; max safe qmcut "
-                f"~ {box_check['max_safe_qmcut_A']:.2f} A). "
-                "Use a larger solvated box (e.g. >= 18 A buffer) or pass a smaller --qmcut."
-            )
-            if args.strict_box:
-                raise ValueError(msg)
-            sys.stderr.write(f"WARNING: {msg}\n")
-
     # Resolve model hashes
     mace_model_path = Path(args.mace_model)
     mace_sha256 = sha256_file(mace_model_path) if mace_model_path.is_file() else None
@@ -937,7 +1336,6 @@ def prepare(args):
     # Write shared runner script
     _write_executable(outdir / "run_window.sh", RUN_WINDOW_SH)
 
-    init_dir = Path(args.init_dir) if args.init_dir else None
     ntpr = args.ntpr if args.ntpr is not None else max(1, min(100, args.prod_steps))
     ntwr = args.ntwr if args.ntwr is not None else max(1, min(1000, args.prod_steps))
 
@@ -951,18 +1349,7 @@ def prepare(args):
             wdir.mkdir(parents=True, exist_ok=True)
             rc0 = float(centers[w])
 
-            # Per-window B1 seed .rst7 lookup if --init-dir is supplied
-            rst7_src = default_rst7
-            if init_dir is not None:
-                for cand in (
-                    init_dir / phase / win_tag / "init.rst7",
-                    init_dir / phase / f"{win_tag}.rst7",
-                    init_dir / win_tag / "init.rst7",
-                    init_dir / f"{win_tag}.rst7",
-                ):
-                    if cand.is_file():
-                        rst7_src = cand
-                        break
+            rst7_src = init_rst7_map[(phase, w)] if init_dir is not None else default_rst7
 
             (wdir / "disang.rst").write_text(
                 format_disang(rc_info["iat"], rc_info["rstwt"], rc0, rc_info["k_amber"]),
@@ -973,8 +1360,9 @@ def prepare(args):
                 format_min_in(phase, rc_info["residue_name"], args.min_steps, args.cut, args.qmcut),
                 encoding="utf-8",
             )
-            eq_seed = args.seed + w * 1000 + 1
-            prod_seed = args.seed + w * 1000 + 17
+            # Collision-free seeds: base + 10000 * part + window_id (part=0 for eq, part>=1 for prod)
+            eq_seed = args.seed + w
+            prod_seed = args.seed + 10000 + w
             (wdir / "eq.in").write_text(
                 format_md_in(
                     title=f"Stage D {phase} {win_tag} equilibration (RC0={rc0:.2f} A)",
@@ -1141,7 +1529,7 @@ def parse_args(argv=None):
     p.add_argument("--dtype", choices=("float32", "float64"), default="float32",
                    help="Recorded inference dtype (note: emle-server MACEEMLE runs in float32)")
     p.add_argument("--ensemble-md", choices=("nvt", "npt"), default="nvt",
-                   help="Water MD ensemble: nvt (default) or npt (Monte Carlo barostat)")
+                   help="Water MD ensemble: NVT only (ntb=1, ntp=0); 'npt' is explicitly rejected due to Amber MC barostat EXTERN calls")
     p.add_argument("--min-steps", type=int, default=200)
     p.add_argument("--eq-steps", type=int, default=5000)
     p.add_argument("--prod-steps", type=int, default=20000)
@@ -1162,7 +1550,9 @@ def parse_args(argv=None):
     p.add_argument("--water-rst7", default=str(DEFAULT_WATER_RST7))
     p.add_argument("--init-dir", default=None, help="Optional per-window Stage B1 .rst7 seed directory")
     p.add_argument("--strict-box", action="store_true",
-                   help="Fail instead of warning if water box violates sander QM_CHECK_PERIODIC")
+                   help="Enforce periodic-box qmcut check (enabled by default; retained for CLI compatibility)")
+    p.add_argument("--allow-small-box", action="store_true",
+                   help="Warn instead of failing if water box violates sander QM_CHECK_PERIODIC (for legacy 12 A box tests only)")
     return p.parse_args(argv)
 
 

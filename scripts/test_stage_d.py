@@ -65,7 +65,7 @@ def _geom_with_rc(base_pos: np.ndarray, target_rc: float) -> np.ndarray:
 
 
 def _write_snapshot(step_dir: Path, symbols, pos, part: int, md_step: int, dt_ps: float,
-                    phase: str, energy_eh: float = -0.123456789012):
+                    phase: str, energy_eh: float = -0.123456789012, local_step=None, status: str = "ok"):
     step_dir.mkdir(parents=True, exist_ok=True)
     xyz_lines = [f"{len(symbols):5d}", ""] + [
         f"{s:<2s} {x:20.16f} {y:20.16f} {z:20.16f}" for s, (x, y, z) in zip(symbols, pos)
@@ -102,9 +102,11 @@ def _write_snapshot(step_dir: Path, symbols, pos, part: int, md_step: int, dt_ps
     ] + [f"{0.0:16.10f}" for _ in range(3 * len(symbols))]
     (step_dir / "orc_job.engrad").write_text("\n".join(engrad_lines) + "\n", encoding="utf-8")
 
+    lstep = md_step if local_step is None else int(local_step)
     meta = {
-        "call_index": md_step,
-        "local_step": md_step,
+        "status": status,
+        "call_index": lstep,
+        "local_step": lstep,
         "md_step": md_step,
         "time_ps": round(md_step * dt_ps, 9),
         "part": part,
@@ -185,6 +187,23 @@ class TestStageDPrepare(unittest.TestCase):
     def test_prepare_real_rc_json_and_hygiene(self):
         with tempfile.TemporaryDirectory() as td:
             outdir = Path(td) / "run_d1"
+            # Strict box check is enabled by default: qmcut=12.0 on legacy 12 A water box fails fast
+            with self.assertRaises(ValueError) as ctx:
+                d_prepare.prepare(d_prepare.parse_args([
+                    "--rc-json", str(REAL_RC_JSON),
+                    "--outdir", str(outdir),
+                    "--phase", "both",
+                    "--run-id", "d1_unit",
+                    "--mace-model", "models/stage-c.model",
+                    "--mace-commit", "deadbeef1234",
+                    "--device", "cuda",
+                    "--prod-steps", "1000",
+                    "--dumpave-stride", "5",
+                    "--capture-stride", "25",
+                ]))
+            self.assertIn("QM_CHECK_PERIODIC", str(ctx.exception))
+
+            # Explicit --allow-small-box opt-out warns and succeeds for legacy box testing
             args = d_prepare.parse_args([
                 "--rc-json", str(REAL_RC_JSON),
                 "--outdir", str(outdir),
@@ -196,6 +215,7 @@ class TestStageDPrepare(unittest.TestCase):
                 "--prod-steps", "1000",
                 "--dumpave-stride", "5",
                 "--capture-stride", "25",
+                "--allow-small-box",
             ])
             manifest = d_prepare.prepare(args)
             self.assertEqual(manifest["n_windows_total"], 46)
@@ -213,7 +233,7 @@ class TestStageDPrepare(unittest.TestCase):
                 dirs = sorted((outdir / phase).glob("w*"))
                 self.assertEqual(len(dirs), 46)
 
-            # Check w04 (RC0 = -2.1) disang and mdin details
+            # Check w04 (RC0 = -2.1) disang, mdin details, and collision-free ig seeds
             w04_gas = outdir / "gas" / "w04"
             disang = (w04_gas / "disang.rst").read_text(encoding="utf-8")
             self.assertIn("iat=3,4,1,6,", disang)
@@ -221,12 +241,19 @@ class TestStageDPrepare(unittest.TestCase):
             self.assertIn("r1=-12.1000, r2=-2.1000, r3=-2.1000, r4=7.9000,", disang)
             self.assertIn("rk2=50.0000, rk3=50.0000,", disang)
 
+            gas_eq = (w04_gas / "eq.in").read_text(encoding="utf-8")
+            self.assertIn("ig=2030,", gas_eq)  # base 2026 + w=4
             gas_prod = (w04_gas / "prod.in").read_text(encoding="utf-8")
+            self.assertIn("ig=12030,", gas_prod)  # base 2026 + 10000*1 + w=4
             self.assertIn("ntb=0, igb=0, cut=999.0,", gas_prod)
             self.assertIn("ntc=1, ntf=1,", gas_prod)
             self.assertIn("qmcut=999.0,", gas_prod)
             self.assertIn("DUMPAVE=rc_prod.dat", gas_prod)
             self.assertIn("irest=0, ntx=1,", gas_prod)
+
+            # Verify zero ig collisions across 46 windows x 200 parts (including eq part=0)
+            seeds = {2026 + 10000 * part + w for part in range(201) for w in range(46)}
+            self.assertEqual(len(seeds), 201 * 46)
 
             gas_rst = (w04_gas / "prod_restart.in").read_text(encoding="utf-8")
             self.assertIn("irest=1, ntx=5,", gas_rst)
@@ -234,29 +261,38 @@ class TestStageDPrepare(unittest.TestCase):
 
             w04_wat = outdir / "water" / "w04"
             wat_prod = (w04_wat / "prod.in").read_text(encoding="utf-8")
-            self.assertIn("ntb=1, ntp=0,", wat_prod)  # NVT default
+            self.assertIn("ntb=1, ntp=0,", wat_prod)  # NVT-only
             self.assertIn("ntc=2, ntf=2, noshakemask=':AVE',", wat_prod)
             self.assertIn("qmcut=12.00,", wat_prod)
             self.assertIn("qmmm_int=1,", wat_prod)
             self.assertIn("adjust_q=0,", wat_prod)
             self.assertIn("qmshake=0,", wat_prod)
 
-            # Check NPT option
+            # Verify --ensemble-md npt is explicitly refused (MC barostat extra EXTERN calls)
             outdir_npt = Path(td) / "run_npt"
+            with self.assertRaises(ValueError) as npt_ctx:
+                d_prepare.prepare(d_prepare.parse_args([
+                    "--rc-json", str(REAL_RC_JSON),
+                    "--outdir", str(outdir_npt),
+                    "--phase", "water",
+                    "--windows", "4",
+                    "--run-id", "d1_npt",
+                    "--ensemble-md", "npt",
+                    "--qmcut", "9.0",
+                ]))
+            self.assertIn("NVT-only", str(npt_ctx.exception))
+
+            # Verify qmcut=9.0 passes strict box check by default without --allow-small-box
+            outdir_q9 = Path(td) / "run_q9"
             d_prepare.prepare(d_prepare.parse_args([
                 "--rc-json", str(REAL_RC_JSON),
-                "--outdir", str(outdir_npt),
+                "--outdir", str(outdir_q9),
                 "--phase", "water",
                 "--windows", "4",
-                "--run-id", "d1_npt",
-                "--ensemble-md", "npt",
+                "--run-id", "d1_q9",
                 "--qmcut", "9.0",
-                "--strict-box",
             ]))
-            npt_prod = (outdir_npt / "water" / "w04" / "prod_restart.in").read_text(encoding="utf-8")
-            self.assertIn("ntb=2, ntp=1, barostat=2, pres0=1.0,", npt_prod)
-            npt_min = (outdir_npt / "water" / "w04" / "min.in").read_text(encoding="utf-8")
-            self.assertIn("ntb=1, ntp=0,", npt_min)
+            self.assertTrue((outdir_q9 / "water" / "w04" / "prod.in").is_file())
 
             # Hygiene check: zero usernames or absolute user-home prefixes in generated files
             user = getpass.getuser()
@@ -267,6 +303,54 @@ class TestStageDPrepare(unittest.TestCase):
                     txt = fpath.read_text(encoding="utf-8", errors="ignore")
                     for bad_tok in forbidden:
                         self.assertNotIn(bad_tok, txt, f"Leaked {bad_tok!r} in {fpath}")
+
+    def test_init_dir_b1_layout_and_fail_fast(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            init_root = td_path / "b1_seeds"
+            # Window 4 has prod.rst7 + seed.rst7 (prod.rst7 must take precedence)
+            (init_root / "gas" / "w04").mkdir(parents=True)
+            (init_root / "gas" / "w04" / "prod.rst7").write_text("p4\n1\n0 0 0\n", encoding="utf-8")
+            (init_root / "gas" / "w04" / "seed.rst7").write_text("s4\n1\n0 0 0\n", encoding="utf-8")
+            # Window 5 has eq.rst7 + seed.rst7 (eq.rst7 must take precedence)
+            (init_root / "gas" / "w05").mkdir(parents=True)
+            (init_root / "gas" / "w05" / "eq.rst7").write_text("e5\n1\n0 0 0\n", encoding="utf-8")
+            (init_root / "gas" / "w05" / "seed.rst7").write_text("s5\n1\n0 0 0\n", encoding="utf-8")
+            # Window 6 has win_gas/w06/seed.rst7
+            (init_root / "win_gas" / "w06").mkdir(parents=True)
+            (init_root / "win_gas" / "w06" / "seed.rst7").write_text("s6\n1\n0 0 0\n", encoding="utf-8")
+
+            outdir = td_path / "run_b1_ok"
+            d_prepare.prepare(d_prepare.parse_args([
+                "--rc-json", str(REAL_RC_JSON),
+                "--outdir", str(outdir),
+                "--phase", "gas",
+                "--windows", "4-6",
+                "--run-id", "d1_seeded",
+                "--init-dir", str(init_root),
+            ]))
+            m4 = json.loads((outdir / "gas" / "w04" / "window_meta.json").read_text(encoding="utf-8"))
+            m5 = json.loads((outdir / "gas" / "w05" / "window_meta.json").read_text(encoding="utf-8"))
+            m6 = json.loads((outdir / "gas" / "w06" / "window_meta.json").read_text(encoding="utf-8"))
+            self.assertTrue(m4["init_rst7"].endswith("gas/w04/prod.rst7"))
+            self.assertTrue(m5["init_rst7"].endswith("gas/w05/eq.rst7"))
+            self.assertTrue(m6["init_rst7"].endswith("win_gas/w06/seed.rst7"))
+
+            # Requesting windows 4-8 when 7 and 8 are missing MUST fail fast listing missing IDs
+            outdir_bad = td_path / "run_b1_missing"
+            with self.assertRaises(FileNotFoundError) as ctx:
+                d_prepare.prepare(d_prepare.parse_args([
+                    "--rc-json", str(REAL_RC_JSON),
+                    "--outdir", str(outdir_bad),
+                    "--phase", "gas",
+                    "--windows", "4-8",
+                    "--run-id", "d1_missing",
+                    "--init-dir", str(init_root),
+                ]))
+            msg = str(ctx.exception)
+            self.assertIn("w07", msg)
+            self.assertIn("w08", msg)
+            self.assertFalse(outdir_bad.exists())
 
 
 class TestStageDOrcaCapture(unittest.TestCase):
@@ -324,6 +408,7 @@ class TestStageDOrcaCapture(unittest.TestCase):
             captured = sorted(p.name for p in cap_dir1.iterdir())
             self.assertEqual(captured, ["step_000000", "step_000002"])
             meta0 = json.loads((cap_dir1 / "step_000000" / "meta.json").read_text(encoding="utf-8"))
+            self.assertEqual(meta0["status"], "ok")
             self.assertEqual(meta0["call_index"], 1)
             self.assertEqual(meta0["md_step"], 0)
             self.assertEqual(meta0["n_mm_sites"], 2)
@@ -349,6 +434,58 @@ class TestStageDOrcaCapture(unittest.TestCase):
             captured2 = sorted(p.name for p in cap_dir2.iterdir())
             self.assertEqual(captured2, ["step_000100", "step_000102"])
 
+    def test_atomic_capture_rejects_failed_client_and_missing_engrad(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            workdir = td_path / "work"
+            workdir.mkdir()
+            (workdir / "orc_job.inp").write_text("! EnGrad\n*xyzfile 0 1 inpfile.xyz\n", encoding="utf-8")
+            (workdir / "inpfile.xyz").write_text("2\n\nH 0.0 0.0 0.0\nH 0.0 0.0 0.74\n", encoding="utf-8")
+
+            # Failing client (non-zero exit): must NOT leave step_000000 or .tmp behind
+            fail_orca = td_path / "fail_orca"
+            fail_orca.write_text("#!/usr/bin/env python3\nimport sys\nsys.exit(3)\n", encoding="utf-8")
+            fail_orca.chmod(fail_orca.stat().st_mode | stat.S_IXUSR)
+
+            cap_fail = td_path / "cap_fail"
+            env = os.environ.copy()
+            env.update({
+                "EMLE_REAL_ORCA": str(fail_orca),
+                "EMLE_CAPTURE_ACTIVE": "1",
+                "EMLE_CAPTURE_STATE": str(td_path / "st_fail.txt"),
+                "EMLE_CAPTURE_DIR": str(cap_fail),
+                "EMLE_CAPTURE_STRIDE": "1",
+                "EMLE_CAPTURE_SKIP_FIRST": "0",
+            })
+            res = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "d_orca_capture.py"), "orc_job.inp"],
+                cwd=workdir, env=env,
+            )
+            self.assertEqual(res.returncode, 3)
+            self.assertEqual(list(cap_fail.iterdir()), [])
+
+            # Client exits 0 but writes NaN engrad: must abort and leave NO step dir behind
+            nan_orca = td_path / "nan_orca"
+            nan_orca.write_text(
+                "#!/usr/bin/env python3\n"
+                "from pathlib import Path\n"
+                "Path('orc_job.engrad').write_text('# The current total energy in Eh\\n#\\n nan\\n')\n",
+                encoding="utf-8",
+            )
+            nan_orca.chmod(nan_orca.stat().st_mode | stat.S_IXUSR)
+            cap_nan = td_path / "cap_nan"
+            env.update({
+                "EMLE_REAL_ORCA": str(nan_orca),
+                "EMLE_CAPTURE_STATE": str(td_path / "st_nan.txt"),
+                "EMLE_CAPTURE_DIR": str(cap_nan),
+            })
+            res2 = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "d_orca_capture.py"), "orc_job.inp"],
+                cwd=workdir, env=env, capture_output=True, text=True,
+            )
+            self.assertNotEqual(res2.returncode, 0)
+            self.assertEqual(list(cap_nan.iterdir()), [])
+
 
 class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
     def test_autocorrelation_estimator(self):
@@ -369,23 +506,36 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
         self.assertLess(tau_ar, 16.0)
 
     def _build_synthetic_run(self, root: Path, phase: str, run_id: str, windows,
-                             tilted_left: bool = False, sparse_window=None):
+                             tilted_left: bool = False, sparse_window=None, n_part: int = 400):
         syms, base_pos = _load_reactant_geom()
         centers, k_harm, _ = make_stage_e_input.read_rc_json(str(REAL_RC_JSON))
 
-        d_prepare.prepare(d_prepare.parse_args([
+        # Create real dummy model files so run_manifest.json and partNN_done.json record exact SHA-256 hashes
+        model_dir = root.parent / f"models_{run_id}_{phase}"
+        model_dir.mkdir(parents=True, exist_ok=True)
+        mace_file = model_dir / "stage_c_model.pt"
+        mace_file.write_bytes(b"synthetic-mace-model-v1\n")
+        emle_file = model_dir / "emle_params.mat"
+        emle_file.write_bytes(b"synthetic-emle-params-v1\n")
+
+        manifest = d_prepare.prepare(d_prepare.parse_args([
             "--rc-json", str(REAL_RC_JSON),
             "--outdir", str(root),
             "--phase", phase,
             "--windows", ",".join(str(w) for w in windows),
             "--run-id", run_id,
-            "--mace-model", "models/stage-c.model",
+            "--mace-model", str(mace_file),
             "--mace-commit", "abc123def",
-            "--prod-steps", "400",
+            "--emle-model", str(emle_file),
+            "--prod-steps", str(n_part),
             "--dumpave-stride", "1",
             "--capture-stride", "10",
             "--qmcut", "9.0",
         ]))
+        rc_sha = manifest["rc_json_sha256"]
+        mace_sha = manifest["mace_model_sha256"]
+        emle_sha = manifest["emle_model_sha256"]
+        backend = "mace" if phase == "water" else "d_orca_capture.mace_vacuum_backend"
 
         rng = np.random.default_rng(77)
         for w in windows:
@@ -393,8 +543,7 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
             rc0 = float(centers[w])
             # Bias shift if testing reactant-minimum edge warning
             mean_shift = -0.05 if (tilted_left and rc0 < -0.5) else 0.0
-            # Generate 2 parts x 400 steps with mild correlation (phi=0.6)
-            n_part = 400
+            # Generate 2 parts x n_part steps with mild correlation (phi=0.6)
             series = np.zeros(2 * n_part)
             series[0] = rng.normal(0.0, 0.04)
             for i in range(1, len(series)):
@@ -406,8 +555,28 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
                 f"{st:8d} {rc_vals[st]:10.3f}" for st in range(n_part)
             ]
             (wdir / "rc_prod_part01.dat").write_text("\n".join(p1_lines) + "\n", encoding="utf-8")
+            (wdir / "prod_part01.rst7").write_text("part01\n1\n0.0 0.0 0.0\n", encoding="utf-8")
             (wdir / "part01_done.json").write_text(
-                json.dumps({"part": 1, "step_offset": 0, "nstlim": n_part}), encoding="utf-8"
+                json.dumps({
+                    "part": 1,
+                    "status": "completed",
+                    "start_step": 0,
+                    "step_offset": 0,
+                    "expected_nsteps": n_part,
+                    "nstlim": n_part,
+                    "final_nstep": n_part,
+                    "end_step": n_part,
+                    "dt_ps": 0.001,
+                    "start_time_ps": 0.0,
+                    "end_time_ps": round(n_part * 0.001, 9),
+                    "ig": 2026 + 10000 * 1 + w,
+                    "rc_json_sha256": rc_sha,
+                    "mace_model_sha256": mace_sha,
+                    "emle_model_sha256": emle_sha,
+                    "backend": backend,
+                    "method": "electrostatic",
+                }, indent=2) + "\n",
+                encoding="utf-8",
             )
 
             # Part 2 (restart, no duplicate step-0 row)
@@ -415,17 +584,42 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
                 f"{st:8d} {rc_vals[n_part + st]:10.3f}" for st in range(n_part)
             ]
             (wdir / "rc_prod_part02.dat").write_text("\n".join(p2_lines) + "\n", encoding="utf-8")
+            (wdir / "prod_part02.rst7").write_text("part02\n1\n0.0 0.0 0.0\n", encoding="utf-8")
             (wdir / "part02_done.json").write_text(
-                json.dumps({"part": 2, "step_offset": n_part, "nstlim": n_part}), encoding="utf-8"
+                json.dumps({
+                    "part": 2,
+                    "status": "completed",
+                    "start_step": n_part,
+                    "step_offset": n_part,
+                    "expected_nsteps": n_part,
+                    "nstlim": n_part,
+                    "final_nstep": n_part,
+                    "end_step": 2 * n_part,
+                    "dt_ps": 0.001,
+                    "start_time_ps": round(n_part * 0.001, 9),
+                    "end_time_ps": round(2 * n_part * 0.001, 9),
+                    "ig": 2026 + 10000 * 2 + w,
+                    "rc_json_sha256": rc_sha,
+                    "mace_model_sha256": mace_sha,
+                    "emle_model_sha256": emle_sha,
+                    "backend": backend,
+                    "method": "electrostatic",
+                }, indent=2) + "\n",
+                encoding="utf-8",
             )
 
             # Write captured snapshots every 10 steps (or only 3 for sparse_window)
             snap_steps = [200, 400, 600] if (sparse_window is not None and w == sparse_window) else list(range(0, 2 * n_part, 10))
             for gstep in snap_steps:
                 part = 1 if gstep < n_part else 2
+                lstep = gstep if part == 1 else gstep - n_part
                 sdir = wdir / "snapshots" / f"part{part:02d}" / f"step_{gstep:06d}"
                 pos = _geom_with_rc(base_pos, float(rc_vals[gstep]))
-                _write_snapshot(sdir, syms, pos, part=part, md_step=gstep, dt_ps=0.001, phase=phase)
+                _write_snapshot(
+                    sdir, syms, pos, part=part, md_step=gstep, local_step=lstep,
+                    dt_ps=0.001, phase=phase,
+                )
+        return manifest
 
     def test_extract_sparse_active_and_stage_e_roundtrip(self):
         for phase in ("gas", "water"):
@@ -445,7 +639,11 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
                     "--equil-ps", "0.1",
                     "--n-per-window", "10",
                     "--seed", "2026",
+                    "--allow-missing-windows",
                 ]))
+                self.assertTrue(manifest["hamiltonian_provenance"]["verified"])
+                self.assertEqual(manifest["hamiltonian_provenance"]["n_parts_checked"], 6)
+                self.assertEqual(len(manifest["missing_windows"]), 43)
                 # Verify sparse window w10 kept <= 3 without padding
                 pw = {r["window_id"]: r for r in manifest["per_window"]}
                 self.assertEqual(pw[10]["n_kept"], 3)
@@ -480,6 +678,7 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
                     "--selection", "active",
                     "--equil-ps", "0.1",
                     "--n-per-window", "5",
+                    "--allow-missing-windows",
                 ]))
                 self.assertEqual(act_manifest["selection"], "active")
                 self.assertTrue((out_act / "active_frames.extxyz").is_file())
@@ -607,19 +806,420 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
             with self.assertRaises(ValueError):
                 d_extract.extract(d_extract.parse_args([
                     str(run_dir), "--phase", "gas", "--outdir", str(td_path / "out_b1"),
-                    "--run-id", "b1_seed", "--ensemble", "production",
+                    "--run-id", "b1_seed", "--ensemble", "production", "--allow-missing-windows",
                 ]))
 
             # Perturb one captured snapshot's inpfile.xyz so RC mismatches DUMPAVE by > 0.002 A
+            # Even with --n-per-window 1, pre-selection validation catches the mismatch immediately
             syms, base_pos = _load_reactant_geom()
             sdir = run_dir / "gas" / "w04" / "snapshots" / "part01" / "step_000200"
             bad_pos = _geom_with_rc(base_pos, 0.5)
-            _write_snapshot(sdir, syms, bad_pos, part=1, md_step=200, dt_ps=0.001, phase="gas")
-            with self.assertRaises(ValueError):
+            _write_snapshot(sdir, syms, bad_pos, part=1, md_step=200, local_step=200, dt_ps=0.001, phase="gas")
+            with self.assertRaises(ValueError) as ctx:
                 d_extract.extract(d_extract.parse_args([
                     str(run_dir), "--phase", "gas", "--outdir", str(td_path / "out_badrc"),
-                    "--ensemble", "production", "--n-per-window", "100",
+                    "--ensemble", "production", "--n-per-window", "1", "--allow-missing-windows",
                 ]))
+            self.assertIn("RC mismatch", str(ctx.exception))
+
+    def test_interrupted_part_rejection_in_extract(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            run_dir = td_path / "run_interrupted"
+            self._build_synthetic_run(run_dir, "gas", "d1_inter", [4, 5], n_part=400)
+
+            # Case 1: 1,000 / 20,000-step interrupted part03 (partial rst7 + DUMPAVE without part03_done.json)
+            w4 = run_dir / "gas" / "w04"
+            (w4 / "prod_part03.rst7").write_text("partial\n1\n0 0 0\n", encoding="utf-8")
+            p3_lines = [f"{st:8d} {-2.100:10.3f}" for st in range(0, 1000, 10)]
+            (w4 / "rc_prod_part03.dat").write_text("\n".join(p3_lines) + "\n", encoding="utf-8")
+
+            with self.assertRaises(ValueError) as ctx:
+                d_extract.extract(d_extract.parse_args([
+                    str(run_dir), "--phase", "gas", "--outdir", str(td_path / "out_prod_inter"),
+                    "--ensemble", "production", "--allow-missing-windows",
+                ]))
+            self.assertIn("part03", str(ctx.exception))
+
+            # Diagnostic mode skips interrupted part03 cleanly and records it in incomplete_parts
+            diag = d_extract.extract(d_extract.parse_args([
+                str(run_dir), "--phase", "gas", "--outdir", str(td_path / "out_diag_inter"),
+                "--ensemble", "diagnostic",
+            ]))
+            self.assertIn("w04", diag["incomplete_parts"])
+            self.assertEqual(diag["incomplete_parts"]["w04"][0]["part"], 3)
+
+            # Case 2: Forged part03_done.json claiming 20,000 steps while DUMPAVE stops at step 990
+            done1 = json.loads((w4 / "part01_done.json").read_text(encoding="utf-8"))
+            (w4 / "part03_done.json").write_text(
+                json.dumps({
+                    **done1,
+                    "part": 3,
+                    "start_step": 800,
+                    "expected_nsteps": 20000,
+                    "final_nstep": 20000,
+                    "end_step": 20800,
+                }),
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError) as ctx2:
+                d_extract.extract(d_extract.parse_args([
+                    str(run_dir), "--phase", "gas", "--outdir", str(td_path / "out_short_dump"),
+                    "--ensemble", "production", "--allow-missing-windows",
+                ]))
+            self.assertIn("short of", str(ctx2.exception))
+
+            # Clean up part03 and break step chain on part02 -> must raise ValueError in production
+            for name in ("prod_part03.rst7", "rc_prod_part03.dat", "part03_done.json"):
+                (w4 / name).unlink()
+            done2 = json.loads((w4 / "part02_done.json").read_text(encoding="utf-8"))
+            done2["start_step"] = 450
+            done2["end_step"] = 850
+            (w4 / "part02_done.json").write_text(json.dumps(done2), encoding="utf-8")
+            with self.assertRaises(ValueError) as ctx3:
+                d_extract.extract(d_extract.parse_args([
+                    str(run_dir), "--phase", "gas", "--outdir", str(td_path / "out_chain"),
+                    "--ensemble", "production", "--allow-missing-windows",
+                ]))
+            self.assertIn("non-contiguous step chain", str(ctx3.exception))
+
+    def test_incomplete_and_unmatched_captures_excluded_before_selection(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            run_dir = td_path / "run_caps"
+            self._build_synthetic_run(run_dir, "water", "d1_caps", [4], n_part=400)
+
+            w4 = run_dir / "water" / "w04"
+            syms, base_pos = _load_reactant_geom()
+
+            # 1. Input-only capture directory (no meta.json, no orc_job.engrad)
+            input_only = w4 / "snapshots" / "part01" / "step_000105"
+            input_only.mkdir(parents=True)
+            (input_only / "orc_job.inp").write_text("! EnGrad\n*xyzfile 0 1 inpfile.xyz\n", encoding="utf-8")
+            (input_only / "inpfile.xyz").write_text("2\n\nH 0 0 0\nH 0 0 0.74\n", encoding="utf-8")
+
+            # 2. Failed-status capture directory
+            failed_dir = w4 / "snapshots" / "part01" / "step_000115"
+            _write_snapshot(
+                failed_dir, syms, _geom_with_rc(base_pos, -2.1),
+                part=1, md_step=115, local_step=115, dt_ps=0.001, phase="water", status="failed",
+            )
+
+            # 3. Orphaned atomic staging .tmp directory
+            tmp_dir = w4 / "snapshots" / "part01" / "step_000125.tmp"
+            tmp_dir.mkdir(parents=True)
+            (tmp_dir / "orc_job.inp").write_text("! EnGrad\n", encoding="utf-8")
+
+            # 4. Unmatched-step capture (valid status='ok' + engrad, but local_step=9999 not in DUMPAVE)
+            unmatched_dir = w4 / "snapshots" / "part02" / "step_009999"
+            _write_snapshot(
+                unmatched_dir, syms, _geom_with_rc(base_pos, -2.1),
+                part=2, md_step=9999, local_step=9599, dt_ps=0.001, phase="water", status="ok",
+            )
+
+            out_dir = td_path / "ext_caps"
+            manifest = d_extract.extract(d_extract.parse_args([
+                str(run_dir), "--phase", "water", "--outdir", str(out_dir),
+                "--ensemble", "production", "--n-per-window", "200", "--allow-missing-windows",
+            ]))
+            exported_steps = {f["step"] for f in manifest["frames"]}
+            for bad_step in (105, 115, 125, 9999):
+                self.assertNotIn(bad_step, exported_steps)
+            self.assertTrue(all(f["dumpave_matched"] for f in manifest["frames"]))
+
+            # Verify extxyz frames never include any of those bad steps with selected=1
+            disk_frames = b2_io.read_extxyz(str(out_dir / "frames.extxyz"))
+            disk_steps = {int(fr["info"]["step"]) for fr in disk_frames}
+            for bad_step in (105, 115, 125, 9999):
+                self.assertNotIn(bad_step, disk_steps)
+
+            self.assertIn("w04", manifest["incomplete_captures"])
+            self.assertGreaterEqual(len(manifest["incomplete_captures"]["w04"]), 3)
+            self.assertIn(9999, manifest["per_window"][0]["unmatched_snapshot_steps"])
+
+    def test_hamiltonian_and_rc_json_provenance_guards(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            run_dir = td_path / "run_prov"
+            self._build_synthetic_run(run_dir, "water", "d1_prov", [4], n_part=400)
+
+            # 1. Mismatched --rc-json override must be refused in production
+            alt_rc = td_path / "alt_rc.json"
+            rc_data = json.loads(REAL_RC_JSON.read_text(encoding="utf-8"))
+            rc_data["description"] = "modified copy with different sha256"
+            alt_rc.write_text(json.dumps(rc_data, indent=2), encoding="utf-8")
+            with self.assertRaises(ValueError) as ctx_rc:
+                d_extract.extract(d_extract.parse_args([
+                    str(run_dir), "--phase", "water", "--outdir", str(td_path / "out_bad_rc"),
+                    "--rc-json", str(alt_rc), "--ensemble", "production", "--allow-missing-windows",
+                ]))
+            self.assertIn("rc.json SHA-256 mismatch", str(ctx_rc.exception))
+
+            # 2. Per-part MACE model mismatch (part01 model A vs part02 model B) -> refused in production
+            p2_path = run_dir / "water" / "w04" / "part02_done.json"
+            orig_p2 = json.loads(p2_path.read_text(encoding="utf-8"))
+            bad_mace_p2 = dict(orig_p2, mace_model_sha256="f" * 64)
+            p2_path.write_text(json.dumps(bad_mace_p2), encoding="utf-8")
+            with self.assertRaises(ValueError) as ctx_mace:
+                d_extract.extract(d_extract.parse_args([
+                    str(run_dir), "--phase", "water", "--outdir", str(td_path / "out_bad_mace"),
+                    "--ensemble", "production", "--allow-missing-windows",
+                ]))
+            self.assertIn("mace_model_sha256", str(ctx_mace.exception))
+
+            # 3. Per-part EMLE model mismatch -> refused in production
+            bad_emle_p2 = dict(orig_p2, emle_model_sha256="e" * 64)
+            p2_path.write_text(json.dumps(bad_emle_p2), encoding="utf-8")
+            with self.assertRaises(ValueError) as ctx_emle:
+                d_extract.extract(d_extract.parse_args([
+                    str(run_dir), "--phase", "water", "--outdir", str(td_path / "out_bad_emle"),
+                    "--ensemble", "production", "--allow-missing-windows",
+                ]))
+            self.assertIn("emle_model_sha256", str(ctx_emle.exception))
+
+    def test_missing_and_empty_windows_guard(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            run_dir = td_path / "run_cov"
+            self._build_synthetic_run(run_dir, "gas", "d1_cov", [4, 10], n_part=400)
+
+            # Missing windows refused in production unless --allow-missing-windows is passed
+            with self.assertRaises(ValueError) as ctx:
+                d_extract.extract(d_extract.parse_args([
+                    str(run_dir), "--phase", "gas", "--outdir", str(td_path / "out_fail"),
+                    "--ensemble", "production",
+                ]))
+            self.assertIn("missing window", str(ctx.exception).lower())
+            self.assertIn("--allow-missing-windows", str(ctx.exception))
+
+            # Succeeds when --allow-missing-windows is passed, recording missing_windows
+            m_ok = d_extract.extract(d_extract.parse_args([
+                str(run_dir), "--phase", "gas", "--outdir", str(td_path / "out_ok"),
+                "--ensemble", "production", "--allow-missing-windows",
+            ]))
+            self.assertEqual(len(m_ok["missing_windows"]), 44)
+            self.assertEqual(m_ok["empty_windows"], [])
+
+            # Diagnostic mode warns and continues without --allow-missing-windows
+            m_diag = d_extract.extract(d_extract.parse_args([
+                str(run_dir), "--phase", "gas", "--outdir", str(td_path / "out_diag"),
+                "--ensemble", "diagnostic",
+            ]))
+            self.assertEqual(len(m_diag["missing_windows"]), 44)
+
+            # Empty post-equilibration windows (e.g. equil-ps exceeds trajectory length) refused
+            with self.assertRaises(ValueError) as ctx_empty:
+                d_extract.extract(d_extract.parse_args([
+                    str(run_dir), "--phase", "gas", "--outdir", str(td_path / "out_empty"),
+                    "--ensemble", "production", "--equil-ps", "10.0",
+                ]))
+            self.assertIn("empty", str(ctx_empty.exception).lower())
+
+    def test_run_window_sh_orca_verification_and_interrupted_resume(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            model_a = td_path / "model_a.pt"
+            model_a.write_bytes(b"mace-model-A-content\n")
+            model_b = td_path / "model_b.pt"
+            model_b.write_bytes(b"mace-model-B-content\n")
+            emle_mat = td_path / "emle_custom.mat"
+            emle_mat.write_bytes(b"emle-mat-content\n")
+
+            run_dir = td_path / "run_shell"
+            manifest = d_prepare.prepare(d_prepare.parse_args([
+                "--rc-json", str(REAL_RC_JSON),
+                "--outdir", str(run_dir),
+                "--phase", "gas",
+                "--windows", "4",
+                "--run-id", "d1_shell",
+                "--mace-model", str(model_a),
+                "--emle-model", str(emle_mat),
+                "--min-steps", "0",
+                "--eq-steps", "20",
+                "--prod-steps", "30",
+                "--dumpave-stride", "10",
+                "--capture-stride", "10",
+            ]))
+            w4 = run_dir / "gas" / "w04"
+            runner = run_dir / "run_window.sh"
+
+            # Create mock bin directory with mock emle-server, mock sander, and mock emle orca client
+            bin_dir = td_path / "mock_bin"
+            bin_dir.mkdir()
+
+            mock_srv = bin_dir / "emle-server"
+            mock_srv.write_text(
+                "#!/usr/bin/env python3\n"
+                "import os, pathlib, signal, time\n"
+                "pathlib.Path('emle_port.txt').write_text(os.environ.get('EMLE_PORT', '12345') + '\\n')\n"
+                "print('Waiting for a connection', flush=True)\n"
+                "signal.signal(signal.SIGTERM, lambda *a: (_ for _ in ()).throw(SystemExit(0)))\n"
+                "while True:\n"
+                "    time.sleep(0.1)\n",
+                encoding="utf-8",
+            )
+            mock_srv.chmod(mock_srv.stat().st_mode | stat.S_IXUSR)
+
+            # Non-EMLE fake orca (simulates a cluster real-ORCA binary on PATH)
+            fake_real_orca = td_path / "cluster_orca_bin"
+            fake_real_orca.write_text("#!/usr/bin/env bash\necho REAL ORCA\n", encoding="utf-8")
+            fake_real_orca.chmod(fake_real_orca.stat().st_mode | stat.S_IXUSR)
+
+            mock_sander = bin_dir / "sander"
+            mock_sander.write_text(
+                "#!/usr/bin/env python3\n"
+                "import os, pathlib, re, sys\n"
+                "args = sys.argv[1:]\n"
+                "def arg_val(flag):\n"
+                "    return args[args.index(flag) + 1]\n"
+                "in_f, out_f, c_f, r_f = arg_val('-i'), arg_val('-o'), arg_val('-c'), arg_val('-r')\n"
+                "txt = pathlib.Path(in_f).read_text(encoding='utf-8')\n"
+                "m = re.search(r'nstlim\\s*=\\s*(\\d+)', txt)\n"
+                "nstlim = int(m.group(1)) if m else 10\n"
+                "m_d = re.search(r'DUMPAVE\\s*=\\s*(\\S+)', txt)\n"
+                "dump_f = m_d.group(1) if m_d else None\n"
+                "pathlib.Path('sander_calls.log').open('a', encoding='utf-8').write(f'{in_f}|{c_f}|{r_f}\\n')\n"
+                "if os.environ.get('MOCK_TRUNCATE_PART') == '1' and in_f.startswith('prod_part'):\n"
+                "    pathlib.Path(out_f).write_text(' NSTEP =       10   TIME(PS) =       0.010\\n')\n"
+                "    pathlib.Path(r_f).write_text('trunc\\n1\\n0.0 0.0 0.0\\n')\n"
+                "    sys.exit(0)\n"
+                "pathlib.Path(out_f).write_text(\n"
+                "    f' NSTEP = {nstlim:8d}   TIME(PS) = {nstlim * 0.001:10.3f}\\n'\n"
+                "    '|  Total wall time:        0.05 seconds\\n'\n"
+                ")\n"
+                "pathlib.Path(r_f).write_text('rst\\n1\\n0.0 0.0 0.0\\n0.0 0.0 0.0\\n')\n"
+                "if dump_f:\n"
+                "    pathlib.Path(dump_f).write_text('\\n'.join(f'{s:8d} -2.100' for s in range(0, nstlim, 10)) + '\\n')\n",
+                encoding="utf-8",
+            )
+            mock_sander.chmod(mock_sander.stat().st_mode | stat.S_IXUSR)
+
+            # 1. Refuse when emle-server's dir has NO orca even if another 'orca' is on PATH
+            other_bin = td_path / "other_bin"
+            other_bin.mkdir()
+            (other_bin / "orca").write_text("#!/usr/bin/env bash\necho WRONG ORCA\n", encoding="utf-8")
+            (other_bin / "orca").chmod(0o755)
+            env_no_orca = os.environ.copy()
+            env_no_orca["PATH"] = f"{other_bin}:{env_no_orca['PATH']}"
+            res_missing = subprocess.run(
+                [str(runner), "gas", "w04", "--sander", str(mock_sander), "--emle-server", str(mock_srv)],
+                env=env_no_orca, capture_output=True, text=True,
+            )
+            self.assertNotEqual(res_missing.returncode, 0)
+            self.assertIn("refusing unsafe fallback", res_missing.stderr)
+
+            # 2. Refuse explicit --real-orca pointing to non-EMLE orca binary
+            res_bad_orca = subprocess.run(
+                [
+                    str(runner), "gas", "w04",
+                    "--sander", str(mock_sander),
+                    "--emle-server", str(mock_srv),
+                    "--real-orca", str(fake_real_orca),
+                ],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(res_bad_orca.returncode, 0)
+            self.assertIn("emle._socket", res_bad_orca.stderr)
+
+            # Now place valid mock EMLE socket client next to emle-server
+            emle_orca = bin_dir / "orca"
+            emle_orca.write_text(
+                "#!/usr/bin/env python3\n"
+                "# EMLE client (from emle._socket import main)\n"
+                "import sys\n"
+                "sys.exit(0)\n",
+                encoding="utf-8",
+            )
+            emle_orca.chmod(emle_orca.stat().st_mode | stat.S_IXUSR)
+
+            # 3. Plant interrupted eq.rst7 (NO eq_done.json) AND interrupted part01 artifacts (NO part01_done.json)
+            (w4 / "eq.rst7").write_text("stale_eq\n1\n0 0 0\n", encoding="utf-8")
+            (w4 / "prod_part01.rst7").write_text("stale_p1\n1\n0 0 0\n", encoding="utf-8")
+            (w4 / "rc_prod_part01.dat").write_text("0 -9.999\n", encoding="utf-8")
+            stale_snap = w4 / "snapshots" / "part01" / "step_000000"
+            stale_snap.mkdir(parents=True)
+            (stale_snap / "stale.txt").write_text("stale\n", encoding="utf-8")
+
+            res1 = subprocess.run(
+                [
+                    str(runner), "gas", "w04",
+                    "--parts-to-run", "1",
+                    "--sander", str(mock_sander),
+                    "--emle-server", str(mock_srv),
+                    "--prmtop", str(REPO_ROOT / "system" / "gas.prmtop"),
+                    "--init-rst7", str(REPO_ROOT / "system" / "gas.rst7"),
+                ],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(res1.returncode, 0, msg=res1.stderr + res1.stdout)
+            # Verify eq was rerun cleanly and eq_done.json written
+            eq_done = json.loads((w4 / "eq_done.json").read_text(encoding="utf-8"))
+            self.assertEqual(eq_done["status"], "completed")
+            self.assertEqual(eq_done["rc_json_sha256"], manifest["rc_json_sha256"])
+            self.assertEqual(eq_done["mace_model_sha256"], d_prepare.sha256_file(model_a))
+            self.assertEqual(eq_done["emle_model_sha256"], d_prepare.sha256_file(emle_mat))
+
+            # Verify part01 was rerun (NOT advanced to part02) and stale snapshots/part01 was purged
+            self.assertFalse((w4 / "part02_done.json").exists())
+            self.assertFalse((stale_snap / "stale.txt").exists())
+            p1_done = json.loads((w4 / "part01_done.json").read_text(encoding="utf-8"))
+            self.assertEqual(p1_done["status"], "completed")
+            self.assertEqual(p1_done["part"], 1)
+            self.assertEqual(p1_done["start_step"], 0)
+            self.assertEqual(p1_done["expected_nsteps"], 30)
+            self.assertEqual(p1_done["final_nstep"], 30)
+            self.assertEqual(p1_done["end_step"], 30)
+            self.assertEqual(p1_done["ig"], 2026 + 10000 * 1 + 4)
+            self.assertEqual(p1_done["rc_json_sha256"], manifest["rc_json_sha256"])
+            self.assertEqual(p1_done["mace_model_sha256"], d_prepare.sha256_file(model_a))
+            self.assertEqual(p1_done["emle_model_sha256"], d_prepare.sha256_file(emle_mat))
+            self.assertEqual(p1_done["backend"], "d_orca_capture.mace_vacuum_backend")
+            self.assertEqual(p1_done["method"], "electrostatic")
+
+            calls1 = (w4 / "sander_calls.log").read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(calls1), 2)
+            self.assertTrue(calls1[0].startswith("eq.in|"))
+            self.assertEqual(calls1[1], "prod_part01.in|eq.rst7|prod_part01.rst7")
+
+            # 4. Next slot with --mace-model model_b skips eq, runs part02, records model_b SHA-256
+            res2 = subprocess.run(
+                [
+                    str(runner), "gas", "w04",
+                    "--parts-to-run", "1",
+                    "--mace-model", str(model_b),
+                    "--sander", str(mock_sander),
+                    "--emle-server", str(mock_srv),
+                    "--prmtop", str(REPO_ROOT / "system" / "gas.prmtop"),
+                    "--init-rst7", str(REPO_ROOT / "system" / "gas.rst7"),
+                ],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(res2.returncode, 0, msg=res2.stderr + res2.stdout)
+            calls2 = (w4 / "sander_calls.log").read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(calls2), 3)  # eq was skipped!
+            self.assertEqual(calls2[2], "prod_part02.in|prod_part01.rst7|prod_part02.rst7")
+            p2_done = json.loads((w4 / "part02_done.json").read_text(encoding="utf-8"))
+            self.assertEqual(p2_done["start_step"], 30)
+            self.assertEqual(p2_done["end_step"], 60)
+            self.assertEqual(p2_done["ig"], 2026 + 10000 * 2 + 4)
+            self.assertEqual(p2_done["mace_model_sha256"], d_prepare.sha256_file(model_b))
+
+            # 5. Truncated part03 (missing Total wall time & short NSTEP) must fail and NOT write part03_done.json
+            env_trunc = os.environ.copy()
+            env_trunc["MOCK_TRUNCATE_PART"] = "1"
+            res3 = subprocess.run(
+                [
+                    str(runner), "gas", "w04",
+                    "--parts-to-run", "1",
+                    "--sander", str(mock_sander),
+                    "--emle-server", str(mock_srv),
+                    "--prmtop", str(REPO_ROOT / "system" / "gas.prmtop"),
+                    "--init-rst7", str(REPO_ROOT / "system" / "gas.rst7"),
+                ],
+                env=env_trunc, capture_output=True, text=True,
+            )
+            self.assertNotEqual(res3.returncode, 0)
+            self.assertFalse((w4 / "part03_done.json").exists())
 
 
 if __name__ == "__main__":
