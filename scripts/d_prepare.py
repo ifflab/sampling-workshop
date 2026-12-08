@@ -36,6 +36,9 @@ DEFAULT_GAS_RST7 = Path("system/gas.rst7")
 DEFAULT_WATER_PRMTOP = Path("system/water.prmtop")
 DEFAULT_WATER_RST7 = Path("system/water.rst7")
 DEFAULT_MIN_SOLUTE_SPAN_A = 6.5  # Conservative span across folded/extended AVE conformers
+DEFAULT_SUM_WALL_MARGIN_A = 5.6  # B1 gas max (s - |RC0|) = 4.238 A (b1-gas-w23-00680); +1.36 A slack
+DEFAULT_SUM_WALL_K_AMBER = 50.0  # Amber rk3 (kcal/mol/A^2): U_wall = k*(s - r3)^2 for r3 < s < r4
+DEFAULT_SUM_WALL_WIDTH_A = 1.0   # Linear transition width: r4 = r3 + width
 NETCDF_MAGIC = (b"CDF\x01", b"CDF\x02")
 
 
@@ -73,6 +76,24 @@ def load_and_validate_rc_json(path: Path):
     k_amber = float(fc["k_amber"]) if fc.get("k_amber") is not None else 0.5 * k_harmonic
     residue_name = str(raw.get("residue_name", "AVE")).strip() or "AVE"
     n_solute_atoms = int(raw.get("n_solute_atoms", 14))
+
+    reactive_bond_iat = [int(x) for x in iat]
+    atoms_map = raw.get("atom_order_1based")
+    if not isinstance(atoms_map, dict):
+        atoms_map = raw.get("atoms")
+    if isinstance(atoms_map, dict) and all(k in atoms_map for k in ("O3", "C4", "C1", "C6")):
+        bond_vals = [atoms_map[k] for k in ("O3", "C4", "C1", "C6")]
+        if not all(isinstance(v, int) and not isinstance(v, bool) and v > 0 for v in bond_vals):
+            raise make_stage_e_input.InputError(
+                f"rc.json: atom_order_1based O3/C4/C1/C6 must be positive 1-based ints, got {bond_vals!r}"
+            )
+        reactive_bond_iat = [int(v) for v in bond_vals]
+        if reactive_bond_iat != [int(x) for x in iat]:
+            raise make_stage_e_input.InputError(
+                f"rc.json: reactive bond indices (O3,C4,C1,C6)={reactive_bond_iat} disagree with "
+                f"amber_disang.iat={[int(x) for x in iat]}"
+            )
+
     return {
         "raw": raw,
         "centers": centers,
@@ -80,6 +101,7 @@ def load_and_validate_rc_json(path: Path):
         "k_amber": float(k_amber),
         "temperature_K": float(temperature_k),
         "iat": [int(x) for x in iat],
+        "reactive_bond_iat": reactive_bond_iat,
         "rstwt": [float(x) for x in rstwt],
         "residue_name": residue_name,
         "n_solute_atoms": n_solute_atoms,
@@ -271,12 +293,31 @@ def parse_window_selection(spec: str, n_windows: int):
     return indices
 
 
-def format_disang(iat, rstwt, rc0: float, k_amber: float, wall_margin: float = 10.0) -> str:
+def compute_sum_wall_bounds(rc0: float, margin: float, width: float):
+    """Compute flat-bottom upper wall bounds (r3, r4) on s = d(O3-C4) + d(C1-C6)."""
+    r3 = abs(float(rc0)) + float(margin)
+    r4 = r3 + float(width)
+    return r3, r4
+
+
+def format_disang(
+    iat,
+    rstwt,
+    rc0: float,
+    k_amber: float,
+    wall_margin: float = 10.0,
+    *,
+    sum_wall_enabled: bool = False,
+    sum_wall_iat=None,
+    sum_wall_r3=None,
+    sum_wall_r4=None,
+    sum_wall_k: float = DEFAULT_SUM_WALL_K_AMBER,
+) -> str:
     r1 = rc0 - wall_margin
     r4 = rc0 + wall_margin
     iat_str = ",".join(str(int(x)) for x in iat)
     wt_str = ",".join(f"{float(x):.6g}" for x in rstwt)
-    return (
+    text = (
         "&rst\n"
         f"  iat={iat_str},\n"
         f"  rstwt={wt_str},\n"
@@ -284,6 +325,20 @@ def format_disang(iat, rstwt, rc0: float, k_amber: float, wall_margin: float = 1
         f"  rk2={k_amber:.4f}, rk3={k_amber:.4f},\n"
         "/\n"
     )
+    if sum_wall_enabled:
+        if sum_wall_r3 is None or sum_wall_r4 is None:
+            raise ValueError("sum_wall_r3 and sum_wall_r4 are required when sum_wall_enabled=True")
+        wall_iat = iat if sum_wall_iat is None else sum_wall_iat
+        wall_iat_str = ",".join(str(int(x)) for x in wall_iat)
+        text += (
+            " &rst\n"
+            f"  iat={wall_iat_str},\n"
+            "  rstwt=1.0,1.0,\n"
+            f"  r1=0.0, r2=0.0, r3={float(sum_wall_r3):.6f}, r4={float(sum_wall_r4):.6f},\n"
+            f"  rk2=0.0, rk3={float(sum_wall_k):.6f},\n"
+            " &end\n"
+        )
+    return text
 
 
 def _qmmm_block(phase: str, residue_name: str, qmcut: float) -> str:
@@ -1526,6 +1581,22 @@ def prepare(args):
     if args.seed < 1:
         raise ValueError(f"--seed must be >= 1 for deterministic Amber ig seeds, got {args.seed}")
 
+    sum_wall_enabled = not bool(args.no_sum_wall)
+    if sum_wall_enabled:
+        if not math.isfinite(args.sum_wall_margin) or args.sum_wall_margin <= 0.0:
+            raise ValueError(
+                f"--sum-wall-margin must be finite and > 0 when sum wall is enabled, "
+                f"got {args.sum_wall_margin!r} (pass --no-sum-wall to disable)"
+            )
+        if not math.isfinite(args.sum_wall_k) or args.sum_wall_k <= 0.0:
+            raise ValueError(
+                f"--sum-wall-k must be finite and > 0 when sum wall is enabled, got {args.sum_wall_k!r}"
+            )
+        if not math.isfinite(args.sum_wall_width) or args.sum_wall_width <= 0.0:
+            raise ValueError(
+                f"--sum-wall-width must be finite and > 0 when sum wall is enabled, got {args.sum_wall_width!r}"
+            )
+
     rc_path = Path(args.rc_json)
     rc_info = load_and_validate_rc_json(rc_path)
     centers = rc_info["centers"]
@@ -1671,8 +1742,23 @@ def prepare(args):
 
             rst7_src = init_rst7_map[(phase, w)] if init_dir is not None else default_rst7
 
+            wall_r3, wall_r4 = (
+                compute_sum_wall_bounds(rc0, args.sum_wall_margin, args.sum_wall_width)
+                if sum_wall_enabled
+                else (None, None)
+            )
             (wdir / "disang.rst").write_text(
-                format_disang(rc_info["iat"], rc_info["rstwt"], rc0, rc_info["k_amber"]),
+                format_disang(
+                    rc_info["iat"],
+                    rc_info["rstwt"],
+                    rc0,
+                    rc_info["k_amber"],
+                    sum_wall_enabled=sum_wall_enabled,
+                    sum_wall_iat=rc_info["reactive_bond_iat"],
+                    sum_wall_r3=wall_r3,
+                    sum_wall_r4=wall_r4,
+                    sum_wall_k=args.sum_wall_k,
+                ),
                 encoding="utf-8",
             )
             (wdir / "orc_job.tpl").write_text("! EnGrad\n", encoding="utf-8")
@@ -1788,11 +1874,23 @@ def prepare(args):
                 "dtype": args.dtype,
                 "prmtop": _relative_or_given(prmtop_src, wdir),
                 "init_rst7": _relative_or_given(rst7_src, wdir),
+                "sum_wall_enabled": sum_wall_enabled,
+                "sum_wall_r3_A": round(wall_r3, 6) if sum_wall_enabled else None,
+                "sum_wall_r4_A": round(wall_r4, 6) if sum_wall_enabled else None,
+                "sum_wall_k_amber": float(args.sum_wall_k) if sum_wall_enabled else None,
             }
             (wdir / "window_meta.json").write_text(
                 json.dumps(wmeta, indent=2, sort_keys=True) + "\n", encoding="utf-8"
             )
 
+    sum_wall_r3_per_window = (
+        [
+            round(compute_sum_wall_bounds(float(c), args.sum_wall_margin, args.sum_wall_width)[0], 6)
+            for c in centers
+        ]
+        if sum_wall_enabled
+        else None
+    )
     manifest = {
         "schema": "stage_d_run_manifest_v1",
         "run_id": args.run_id,
@@ -1804,6 +1902,11 @@ def prepare(args):
         "k_amber": rc_info["k_amber"],
         "k_harmonic": rc_info["k_harmonic"],
         "amber_disang": {"iat": rc_info["iat"], "rstwt": rc_info["rstwt"]},
+        "sum_wall_enabled": sum_wall_enabled,
+        "sum_wall_margin_A": float(args.sum_wall_margin) if sum_wall_enabled else None,
+        "sum_wall_k_amber": float(args.sum_wall_k) if sum_wall_enabled else None,
+        "sum_wall_width_A": float(args.sum_wall_width) if sum_wall_enabled else None,
+        "sum_wall_r3_per_window": sum_wall_r3_per_window,
         "n_windows_total": n_windows,
         "windows_prepared": win_indices,
         "mace_model": _portable_label(args.mace_model),
@@ -1876,6 +1979,14 @@ def parse_args(argv=None):
                    help="Enforce periodic-box qmcut check (enabled by default; retained for CLI compatibility)")
     p.add_argument("--allow-small-box", action="store_true",
                    help="Warn instead of failing if water box violates sander QM_CHECK_PERIODIC (for legacy 12 A box tests only)")
+    p.add_argument("--sum-wall-margin", type=float, default=DEFAULT_SUM_WALL_MARGIN_A,
+                   help="Flat-bottom upper wall margin on s = d(O3-C4)+d(C1-C6): r3 = |RC0| + margin (default 5.6 A)")
+    p.add_argument("--sum-wall-k", type=float, default=DEFAULT_SUM_WALL_K_AMBER,
+                   help="Amber rk3 force constant for upper sum wall in kcal/(mol*A^2) (default 50.0)")
+    p.add_argument("--sum-wall-width", type=float, default=DEFAULT_SUM_WALL_WIDTH_A,
+                   help="Quadratic-to-linear transition width in A: r4 = r3 + width (default 1.0)")
+    p.add_argument("--no-sum-wall", action="store_true",
+                   help="Disable the flat-bottom upper wall on s = d(O3-C4)+d(C1-C6) (emit single RC &rst block only)")
     return p.parse_args(argv)
 
 
