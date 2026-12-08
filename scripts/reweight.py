@@ -149,6 +149,8 @@ def main(argv=None):
     if "ensemble" in d:
         print(f"# ensemble: {d['ensemble']} (run {d['run_id'] or 'none'})"
               + ("  -- DIAGNOSTIC, NOT A PRODUCTION BARRIER" if str(d["ensemble"]) != "production" else ""))
+    for line in pmf.provenance_banner(d, include_ensemble=False):
+        print(line)
     print("# window  center[A]  dF[kcal/mol]  err   ESS   n90   N   flag")
     for i, (dF, err, ess, n90, n) in enumerate(window_corrections(
             d["dE"], d["window"], nwin, kT, args.bootstrap, args.seed)):

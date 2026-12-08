@@ -69,6 +69,9 @@ manifest); it is stored as `mace_model_sha256` in the output. Everything else is
   lowest centre: if that window has no labelled frames the screen is UNRESOLVED. Otherwise it prints `UNRESOLVED` and the barrier must be read as a lower bound. With `--bootstrap 0`
   it is always UNRESOLVED. It is descriptive, not proof of conformational coverage; it does not replace
   seeding from the extended conformers. The real B1 gas PMF (46 windows from -2.5 A) prints UNRESOLVED.
+* A first line `# DIAGNOSTIC, NOT A PRODUCTION RESULT` means the `.npz` says its stage D extraction bypassed or failed
+  the integrity gate (`integrity_gate_bypassed` / `integrity_gate_passed`); `# ensemble: ... (not a production
+  input)` means a non-production ensemble. Do not quote a barrier from such a file.
 * `ESS`, `n90`, `LOW-OVERLAP` per window: a window whose DFT/MM estimate rests on a few frames is flagged;
   its dF and the PMF there are unreliable. Increase labelled frames there rather than trusting the error bar.
 * Bootstrap errors assume decorrelated frames; correlated frames make them too small.
