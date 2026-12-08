@@ -49,12 +49,12 @@ python scripts/c_emle.py data/water.extxyz --charges data/water_pc.npz --output 
 
 In `mace_frames.csv`, `predicted_energy_eV` and `reference_energy_eV` are the vacuum energies. In `emle_metrics.json`, `predicted_eV` and `reference_eV` are the embedding energies. Both reports use stage E's `make_stage_e_input.snapshot_digest` for `snapshot_sha256`, covering the ordered solute atoms and coordinates plus the ordered water charges and site coordinates. Stage E joins on `frame_id` and verifies the snapshot against the original B2 inputs.
 
-For a random subset of decorrelated frames in each window, replace the uppercase placeholders with the production run ID, window settings, and harmonic force constant (kcal/mol/Å²) from stage D.
+For a random subset of decorrelated frames in each window, replace `STAGE_D_RUN_ID` with the production run ID. Pass the `rc.json` that records the actual stage D window centres, harmonic force constant and sampling temperature. The example uses `system/rc.json` when all three settings match that run.
 
 ```sh
 python scripts/make_stage_e_input.py data/water.extxyz --mace-csv evaluated/water/mace_frames.csv \
   --emle-json evaluated/water/emle_metrics.json --pc data/water_pc.npz --out evaluated/water/stage_e.npz \
-  --ensemble production --run-id STAGE_D_RUN_ID --selection random --centers MIN_A MAX_A NUM_WINDOWS --kappa KAPPA
+  --ensemble production --run-id STAGE_D_RUN_ID --selection random --rc-json system/rc.json
 ```
 
-For gas-phase production, run the MACE evaluator on the gas EXTXYZ with its own output directory. Pass that EXTXYZ and `--mace-csv` to stage E with the gas run's window settings. Gas frames use the solute-only snapshot and vacuum energy difference. Use `--ensemble diagnostic` for checks on B1 seed frames.
+For gas-phase production, run the MACE evaluator on the gas EXTXYZ with its own output directory. Pass that EXTXYZ and `--mace-csv` to stage E with the gas run's `rc.json`. Gas frames use the solute-only snapshot and vacuum energy difference. Use `--ensemble diagnostic` for checks on B1 seed frames. For either phase, choose PMF histogram bounds that cover the observed reaction coordinates in all retained windows. [Stage E analysis guide](../scripts/stage_e_README.md)
