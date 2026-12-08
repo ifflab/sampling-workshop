@@ -161,7 +161,7 @@ def main(argv=None):
         if r[f"n_failed_{key}"]:
             print(f"# resamples that left a window without samples in the histogram {tag}: "
                   f"{r[f'n_failed_{key}']}/{r['n_boot']}")
-        pmf.print_coverage(f" {tag}", r[f"coverage_{key}"])
+        pmf.print_coverage(f" {tag}", r[f"coverage_{key}"], r["n_boot"])
 
 
 if __name__ == "__main__":

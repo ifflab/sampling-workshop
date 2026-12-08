@@ -152,6 +152,12 @@ def edge_diagnostic(x, F, lower, upper=EDGE_UPPER, band=EDGE_BAND, kT=KB * 300.0
     of conformational coverage. Returns None when the reactant region is not fully sampled."""
     x = np.asarray(x)
     F = np.asarray(F, float)
+    # The histogram itself must span the edge band and the reactant interval: bins cropped out by a
+    # narrow --range are invisible to the finite-bin check below, and a lone surviving bin would
+    # stand in for the whole band.
+    half = 0.5 * float(np.median(np.diff(x))) if len(x) > 1 else 0.0
+    if len(x) < 2 or x[0] - half > lower + 1e-9 or x[-1] + half < upper - 1e-9:
+        return None
     r = (x >= lower) & (x <= upper)
     e = r & (x < lower + band)
     if not r.any() or not e.any() or not np.isfinite(F[r]).all():
@@ -166,20 +172,22 @@ def coverage_verdict(central, rises, kT, min_valid=EDGE_MIN_VALID):
     is >= 0.3 A inside the first centre, and the lower 5% bootstrap bound of the edge rise
     exceeds 3 kT. Missing information is unresolved, never a pass."""
     if central is None:
-        return False, ["reactant region below the TS is not fully sampled"]
+        return False, ["the histogram does not span the lower edge band and the reactant region, "
+                       "or that region is not fully sampled"], 0
     reasons = []
     if central["margin"] < EDGE_MIN_MARGIN:
         reasons.append(f"reactant minimum at {central['minimum_rc']:.2f} A is only {central['margin']:.2f} A "
                        f"inside the first centre (need >= {EDGE_MIN_MARGIN})")
     rises = np.asarray(rises, float)
     rises = rises[np.isfinite(rises)]
+    n_res = int(len(rises))
     if len(rises) < min_valid:
         reasons.append(f"only {len(rises)} bootstrap replicates resolved the edge (need >= {min_valid})")
     else:
         lo = float(np.percentile(rises, 5.0))
         if lo <= 3.0 * kT:
             reasons.append(f"edge rise {central['rise']:.2f} kcal/mol, lower 95% bound {lo:.2f} <= 3 kT = {3.0 * kT:.2f}")
-    return not reasons, reasons
+    return not reasons, reasons, n_res
 
 
 def bootstrap(rc, window, centers, kappas, kT, edges, weights=None, n_boot=100,
@@ -250,12 +258,14 @@ def load_npz(path):
     return {k: d[k] for k in d.files}
 
 
-def print_coverage(tag, verdict):
-    ok, reasons = verdict
+def print_coverage(tag, verdict, n_boot=None):
+    ok, reasons, n_res = verdict
     if ok:
         print(f"# reactant-basin coverage{tag}: screen passed (descriptive; not proof of conformational coverage)")
     else:
         print(f"# reactant-basin coverage{tag}: UNRESOLVED - the barrier may be a lower bound: " + "; ".join(reasons))
+    if n_boot is not None:
+        print(f"# edge resolved in {n_res}/{n_boot} resamples{tag} (the percentile bound is conditional on these)")
 
 
 def report(x, F, F_err, bar, ts_rc, dg, bar_err, n_valid=None, n_boot=None, n_failed=0, coverage=None):
@@ -271,7 +281,7 @@ def report(x, F, F_err, bar, ts_rc, dg, bar_err, n_valid=None, n_boot=None, n_fa
         if n_failed:
             print(f"# resamples that left a window without samples in the histogram: {n_failed}/{n_boot}")
     if coverage is not None:
-        print_coverage("", coverage)
+        print_coverage("", coverage, n_boot)
     print(f"# reaction free energy = {dg:.2f} kcal/mol")
 
 

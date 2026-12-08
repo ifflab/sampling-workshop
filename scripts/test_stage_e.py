@@ -276,6 +276,15 @@ def main():
         near = pmf.edge_diagnostic(xs, 0.5 * 40.0 * (xs + 2.4) ** 2, -2.5, kT=kt)  # minimum 0.1 A from the edge
         ok &= check("minimum within 0.3 A of the first centre is UNRESOLVED even with a wall",
                     float(not pmf.coverage_verdict(near, np.full(50, 99.0), kt)[0]), 1.0, 0)
+        # histogram cropped at the left (narrow --range): one surviving bin must not stand in for the band
+        xc = np.arange(-2.325, 0.0, 0.05)  # first bin edge at -2.35, first centre at -2.50
+        wallc = 20.0 * (xc + 1.825) ** 2
+        ok &= check("cropped histogram (edge band partly outside) is UNRESOLVED, not a false pass",
+                    float(pmf.edge_diagnostic(xc, wallc, -2.5, kT=kt) is None
+                          and not pmf.coverage_verdict(pmf.edge_diagnostic(xc, wallc, -2.5, kT=kt), [50.0] * 50, kt)[0]), 1.0, 0)
+        ok &= check("control: the same wall with bins that reach the first centre passes",
+                    float(pmf.coverage_verdict(pmf.edge_diagnostic(np.arange(-2.475, 0.0, 0.05), 20.0 * (np.arange(-2.475, 0.0, 0.05) + 1.825) ** 2, -2.5, kT=kt),
+                                               [50.0] * 50, kt)[0]), 1.0, 0)
         # the CLI states the verdict; the full-basin synthetic grid must print one of the two lines
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
@@ -285,6 +294,8 @@ def main():
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             pmf.main([path3, "--bootstrap", "0"])
+        ok &= check("CLI reports the edge resolved count out of the resamples (0/0 here)",
+                    float("# edge resolved in 0/0 resamples" in buf.getvalue()), 1.0, 0)
         ok &= check("--bootstrap 0 gives UNRESOLVED coverage (no resamples), not a pass",
                     float("UNRESOLVED" in buf.getvalue()), 1.0, 0)
 
