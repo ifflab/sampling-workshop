@@ -244,6 +244,47 @@ def main():
         check("duplicate IDs in an npz ML table refused",
               raises(lambda: mk.read_ml_table(os.path.join(tmp, "dup.npz")), "duplicate"))
 
+    # 8. --rc-json (stage A schema given by ElliotWChan in #12) and the stored temperature
+    import json
+    def rc_doc(k_h=100.0, k_a=50.0, centers=None, temp=300.0, formula="E = 0.5 * k_harmonic * (RC - RC0)^2"):
+        return {"umbrella": {"centers": list(CENTERS if centers is None else centers),
+                             "spacing_angstrom": 0.1, "temperature_K": temp,
+                             "force_constant": {"k_amber": k_a, "k_harmonic": k_h,
+                                                "units": "kcal/(mol*A^2)", "harmonic_formula": formula}}}
+    with tempfile.TemporaryDirectory() as tmp:
+        def wr(doc, name="rc.json"):
+            path = os.path.join(tmp, name)
+            with open(path, "w") as fh:
+                json.dump(doc, fh)
+            return path
+        c, k, t = mk.read_rc_json(wr(rc_doc()))
+        check("rc.json: centres, k_harmonic and temperature read", np.allclose(c, CENTERS) and k == 100.0 and t == 300.0)
+        check("rc.json: k_amber != k_harmonic/2 refused", raises(lambda: mk.read_rc_json(wr(rc_doc(k_a=100.0))), "inconsistent"))
+        check("rc.json: missing umbrella key refused", raises(lambda: mk.read_rc_json(wr({"umbrella": {"centers": [0, 1]}})), "cannot read"))
+        check("rc.json: harmonic formula without 0.5 refused",
+              raises(lambda: mk.read_rc_json(wr(rc_doc(formula="E = k (RC - RC0)^2"))), "0.5"))
+        check("rc.json: non-positive k refused", raises(lambda: mk.read_rc_json(wr(rc_doc(k_h=-1.0, k_a=-0.5))), "positive"))
+        f, m, p = water_data()
+        b2_io.write_extxyz(os.path.join(tmp, "w.extxyz"), f)
+        b2_io.save_pc(os.path.join(tmp, "w_pc.npz"), list(p), [p[k_][0] for k_ in p], [p[k_][1] for k_ in p])
+        with open(os.path.join(tmp, "ml.csv"), "w") as fh:
+            fh.write("frame_id,e_vac_mace,e_int_emle,n_pc\n")
+            for fid, r in m.items():
+                fh.write(f"{fid},{r['e_vac_mace']},{r['e_int_emle']},{int(r['n_pc'])}\n")
+        base = [os.path.join(tmp, "w.extxyz"), "--ml", os.path.join(tmp, "ml.csv"), "--out", os.path.join(tmp, "r.npz"),
+                "--selection", "random", "--ensemble", "diagnostic"]
+        rc_ok = mk.main(base + ["--rc-json", wr(rc_doc(temp=310.0))])
+        d3 = np.load(os.path.join(tmp, "r.npz"), allow_pickle=False)
+        check("CLI with --rc-json: exits 0, kappas = k_harmonic, temperature stored",
+              rc_ok == 0 and np.all(d3["kappas"] == 100.0) and float(d3["temperature"]) == 310.0)
+        check("pmf.resolve_temperature uses the stored value, an explicit one wins, default 300",
+              pmf.resolve_temperature(None, {"temperature": np.array(310.0)}) == 310.0
+              and pmf.resolve_temperature(280.0, {"temperature": np.array(310.0)}) == 280.0
+              and pmf.resolve_temperature(None, {}) == 300.0)
+        check("--rc-json together with --centers refused",
+              mk.main(base + ["--rc-json", wr(rc_doc()), "--centers", "-2", "2", "5", "--kappa", "20"]) == 1)
+        check("neither --rc-json nor --centers/--kappa refused", mk.main(base) == 1)
+
     ok = all(RESULTS)
     print(f"{sum(RESULTS)}/{len(RESULTS)} checks passed")
     print("ALL PASSED" if ok else "SOME CHECKS FAILED")

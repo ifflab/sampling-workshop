@@ -140,6 +140,13 @@ def bootstrap(rc, window, centers, kappas, kT, edges, weights=None, n_boot=100,
             "n_valid": int(len(valid)), "n_boot": int(n_boot)}
 
 
+def resolve_temperature(arg, data):
+    """--temperature if given, else the temperature stored in the input (rc.json), else 300 K."""
+    if arg is not None:
+        return float(arg)
+    return float(data["temperature"]) if "temperature" in data else 300.0
+
+
 def load_npz(path):
     d = np.load(path)
     return {k: d[k] for k in d.files}
@@ -161,7 +168,8 @@ def report(x, F, F_err, bar, ts_rc, dg, bar_err, n_valid=None, n_boot=None):
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description="WHAM PMF with bootstrap errors.")
     p.add_argument("npz")
-    p.add_argument("--temperature", type=float, default=300.0, help="K (default 300)")
+    p.add_argument("--temperature", type=float, default=None,
+                   help="K (default: the value stored in the input, else 300)")
     p.add_argument("--range", type=float, nargs=2, default=(-2.2, 1.8), metavar=("LO", "HI"))
     p.add_argument("--bins", type=int, default=80)
     p.add_argument("--bootstrap", type=int, default=100)
@@ -173,7 +181,7 @@ def parse_args(argv=None):
 def main(argv=None):
     args = parse_args(argv)
     d = load_npz(args.npz)
-    kT = KB * args.temperature
+    kT = KB * resolve_temperature(args.temperature, d)
     edges = make_edges(*args.range, args.bins)
     x, F, _ = wham(d["rc"], d["window"], d["centers"], d["kappas"], kT, edges)
     bar, ts_rc, dg = barrier(x, F, tuple(args.ts_window))

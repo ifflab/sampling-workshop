@@ -20,8 +20,10 @@ Inputs
            e_int_emle and n_pc are required for water frames. rc, if given, is compared
            with the label's rc (must agree to 1e-3 A).
   --pc     B2 point-charge sidecar (default: <labels without .extxyz>_pc.npz), water only
-Window centres/force constants: --centers LO HI N and --kappa K (kcal/mol/A^2, E = 0.5 k
-(x - x0)^2). window_id of the labels must be the index into the centres (0..N-1).
+Window centres/force constant: --rc-json system/rc.json (stage A: umbrella.centers,
+umbrella.force_constant.k_harmonic, umbrella.temperature_K; the temperature is stored in the .npz and
+used by pmf.py/reweight.py unless --temperature is given), or --centers LO HI N and --kappa K
+(kcal/mol/A^2, E = 0.5 k (x - x0)^2). window_id of the labels must be the index into the centres.
 
 Output .npz (numpy only, no pickles): rc, window, centers, kappas, dE (kcal/mol), frame_id,
 phase, level, selection, pc_check, n_per_window.
@@ -75,6 +77,37 @@ def snapshot_digest(numbers, pos, q=None, site_pos=None):
         if a is not None:
             h.update(np.round(np.asarray(a, float), DIGEST_DECIMALS).astype("<f8").tobytes())
     return h.hexdigest()
+
+
+def read_rc_json(path):
+    """Window centres, force constant and temperature from stage A's system/rc.json.
+
+    Reads umbrella.centers (A), umbrella.force_constant.k_harmonic (kcal/mol/A^2, E = 0.5 k (x - x0)^2)
+    and umbrella.temperature_K. k_amber (E = k (x - x0)^2) must equal k_harmonic / 2 if given, so the
+    two conventions cannot be mixed up silently. Returns (centers, k_harmonic, temperature_K).
+    """
+    import json
+    with open(path) as fh:
+        d = json.load(fh)
+    try:
+        um = d["umbrella"]
+        centers = np.asarray(um["centers"], float)
+        fc = um["force_constant"]
+        k = float(fc["k_harmonic"])
+        temperature = float(um["temperature_K"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise InputError(f"{os.path.basename(path)}: cannot read umbrella.centers / force_constant.k_harmonic /"
+                         f" temperature_K ({exc!r})")
+    if centers.ndim != 1 or len(centers) < 2 or not np.isfinite(centers).all():
+        raise InputError("rc.json: umbrella.centers must be a finite list of at least two values")
+    if not np.isfinite(k) or k <= 0:
+        raise InputError("rc.json: k_harmonic must be positive")
+    if fc.get("k_amber") is not None and abs(float(fc["k_amber"]) - 0.5 * k) > 1e-9 * max(1.0, k):
+        raise InputError(f"rc.json: k_amber ({fc['k_amber']}) is not k_harmonic/2 ({0.5 * k}): "
+                         "conventions are inconsistent")
+    if "0.5" not in str(fc.get("harmonic_formula", "0.5")):
+        raise InputError("rc.json: harmonic_formula does not contain the factor 0.5")
+    return centers, k, temperature
 
 
 def read_ml_table(path):
@@ -156,7 +189,7 @@ def merge_tables(*tables):
 
 
 def build(frames, ml, pc=None, centers=None, kappa=None, selection="unknown", skip_pc_check=False,
-          ensemble="diagnostic", run_id=None):
+          ensemble="diagnostic", run_id=None, temperature=None):
     """frames: list from b2_io.read_extxyz. Returns (dict of arrays, list of warnings).
 
     ensemble: "production" = frames sampled by the stage D ML/MM run `run_id` (requires a run id,
@@ -295,6 +328,7 @@ def build(frames, ml, pc=None, centers=None, kappa=None, selection="unknown", sk
         "frame_id": np.array(ids), "phase": np.array(phase), "level": np.array(level),
         "selection": np.array(selection), "pc_check": np.array(pc_check), "n_per_window": counts,
         "source_id": np.array(sources), "ensemble": np.array(ensemble),
+        **({"temperature": np.array(float(temperature))} if temperature is not None else {}),
         "run_id": np.array(run_id or ""), "snapshot_check": np.array(snapshot_check),
     }
     return out, warnings
@@ -308,8 +342,10 @@ def parse_args(argv=None):
     p.add_argument("--emle-json", default=None, help="stage C EMLE report (c_emle.py), water only")
     p.add_argument("--pc", default=None)
     p.add_argument("--out", required=True)
-    p.add_argument("--centers", type=float, nargs=3, metavar=("LO", "HI", "N"), required=True)
-    p.add_argument("--kappa", type=float, required=True, help="kcal/mol/A^2, E = 0.5 k (x - x0)^2")
+    p.add_argument("--rc-json", default=None,
+                   help="stage A system/rc.json: centres, k_harmonic and temperature from one place")
+    p.add_argument("--centers", type=float, nargs=3, metavar=("LO", "HI", "N"), default=None)
+    p.add_argument("--kappa", type=float, default=None, help="kcal/mol/A^2, E = 0.5 k (x - x0)^2")
     p.add_argument("--ensemble", choices=("production", "diagnostic"), required=True,
                    help="production = frames sampled by the stage D ML/MM run given by --run-id")
     p.add_argument("--run-id", default=None, help="identifier of the stage D run/model (production)")
@@ -320,8 +356,19 @@ def parse_args(argv=None):
 
 def main(argv=None):
     args = parse_args(argv)
-    lo, hi, n = args.centers
-    centers = np.linspace(lo, hi, int(n))
+    temperature = None
+    try:
+        if args.rc_json:
+            if args.centers is not None or args.kappa is not None:
+                raise InputError("give --rc-json or --centers/--kappa, not both")
+            centers, kappa, temperature = read_rc_json(args.rc_json)
+        elif args.centers is not None and args.kappa is not None:
+            centers, kappa = np.linspace(args.centers[0], args.centers[1], int(args.centers[2])), args.kappa
+        else:
+            raise InputError("give --rc-json, or both --centers LO HI N and --kappa K")
+    except InputError as exc:
+        sys.stderr.write(f"ERROR: {exc}\n")
+        return 1
     frames = b2_io.read_extxyz(args.labels)
     pc_path = args.pc or (args.labels[:-len(".extxyz")] if args.labels.endswith(".extxyz")
                           else args.labels) + "_pc.npz"
@@ -332,8 +379,8 @@ def main(argv=None):
         tables += [read_emle_json(args.emle_json)] if args.emle_json else []
         if not tables:
             raise InputError("give --ml, or --mace-csv (and --emle-json for water)")
-        out, warnings = build(frames, merge_tables(*tables), pc, centers, args.kappa,
-                              args.selection, args.skip_pc_check, args.ensemble, args.run_id)
+        out, warnings = build(frames, merge_tables(*tables), pc, centers, kappa,
+                              args.selection, args.skip_pc_check, args.ensemble, args.run_id, temperature)
     except InputError as exc:
         sys.stderr.write(f"ERROR: {exc}\n")
         return 1
