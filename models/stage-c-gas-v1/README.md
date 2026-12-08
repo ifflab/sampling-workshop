@@ -44,6 +44,10 @@ assert restored.keys() == state.keys() and all(torch.equal(restored[k], v) for k
 
 This checkpoint predicts the total vacuum energy (eV) and Cartesian forces (eV/Å) of a 14-atom allyl vinyl ether configuration. It was fitted to B2 r2SCAN-3c / ORCA 6.1.0 vacuum labels on B1 gas-phase configurations. The fitted geometries span RC -2.686 to +2.094 Å. Water embedding and the proposed extended reactant grid require separate validation. [Stage C proposal](https://github.com/ifflab/sampling-workshop/issues/8)
 
+## Known gas dynamics limitation
+
+The v1 model has no validated chair-path production trajectory or gas-phase PMF. In the three-window pilot, w21 stayed near its target difference RC while d(O3,C4) and d(C1,C6) reached 12–13 Å. The fragments had separated by the end of equilibration. An independent 10 ps w21 run in #57 confirmed the same failure, reaching 28.95 and 29.32 Å respectively. [Pilot geometry checks](../../validation/stage_d_gas_pilot/README.md) · [Independent w21 run](https://github.com/ifflab/sampling-workshop/issues/55#issuecomment-7520398463)
+
 ## Data and validation
 
 The grouped split assigns each source trajectory to one partition. Each original frame and its assignment are listed in [split_manifest.csv](split_manifest.csv).
