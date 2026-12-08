@@ -261,6 +261,59 @@ def main():
         check("path-traversal frame ID rejected",
               raises(lambda: mk.build([frame("../evil", "gas", 0)], {}, work, KW)))
 
+    # ---- ORCA comments (#18): only active keywords count
+    check("inline comment after Opt keyword: EnGrad is not commented out",
+          mk.engrad_keywords(["! r2SCAN-3c TightOpt # use reference"]) == "r2SCAN-3c EnGrad")
+    check("method named only in a comment is rejected",
+          raises(lambda: mk.validate_keywords("B3LYP def2-SVP EnGrad # r2SCAN-3c")))
+    check("comments are removed from the keywords that are written",
+          mk.validate_keywords("r2SCAN-3c EnGrad # B3LYP") == "r2SCAN-3c EnGrad")
+    check("EnGrad is required, and not only in a comment",
+          raises(lambda: mk.validate_keywords("r2SCAN-3c TightSCF"))
+          and raises(lambda: mk.validate_keywords("r2SCAN-3c # EnGrad")))
+
+    def echo_ok(line):
+        try:
+            return ps.check_output(f" Program Version 6.1.0  -  RELEASE  -\n{line}\n", ("6.1.0",)) == "6.1.0"
+        except ps.JobError:
+            return False
+
+    check("output echo: a comment mentioning another method is ignored", echo_ok("|  1> ! r2SCAN-3c EnGrad # B3LYP"))
+    check("output echo: method only in a comment rejected", not echo_ok("|  1> ! B3LYP def2-SVP EnGrad # r2SCAN-3c"))
+    check("output echo: DoEQ rejected", not echo_ok("|  1> ! r2SCAN-3c DoEQ EnGrad"))
+    check("output echo: DoEQ in a comment is fine", echo_ok("|  1> ! r2SCAN-3c EnGrad # no DoEQ here"))
+
+    # ---- restart state (#18): "done" needs the same folder and all outputs
+    with tempfile.TemporaryDirectory() as t2:
+        work2, fx2, d2 = os.path.join(t2, "work"), os.path.join(t2, "f.extxyz"), os.path.join(t2, "d")
+        fr = [frame("g1", "gas", 0)]
+        b2_io.write_extxyz(fx2, fr)
+        m = mk.build(fr, {}, work2, KW)
+        jd = m["frames"][0]["jobdir"]
+        finish(work2, jd, "vac", -231.0, np.full((4, 3), 0.001))
+        n, _ = ps.process(work2, fx2, "gas", "g", d2)
+
+        def state():
+            mm = mk.build(fr, {}, work2, KW)
+            return mm["frames"][0]["status"], open(os.path.join(work2, "jobs.txt")).read().split()
+
+        st, jobs_ = state()
+        check("complete job stays done and is not requeued", n == 1 and st == "done" and jobs_ == [])
+        os.remove(os.path.join(work2, jd, "vac.engrad"))
+        st, jobs_ = state()
+        check("done frame with a missing output is queued again", st == "pending" and jobs_ == [f"{jd}/vac.inp"])
+        finish(work2, jd, "vac", -231.0, np.full((4, 3), 0.001))
+        n, _ = ps.process(work2, fx2, "gas", "g", d2)
+        mp = os.path.join(work2, "manifest.json")
+        with open(mp) as fh:
+            dd = json.load(fh)
+        del dd["frames"][0]["jobdir"]                      # manifest of the previous layout
+        with open(mp, "w") as fh:
+            json.dump(dd, fh)
+        st, jobs_ = state()
+        check("job from the previous layout (no jobdir) is queued again", n == 1 and st == "pending"
+              and jobs_ == [f"{jd}/vac.inp"])
+
     print("ALL PASSED" if OK else "SOME CHECKS FAILED")
     return 0 if OK else 1
 

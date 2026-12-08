@@ -25,7 +25,8 @@ contain DoEQ (point-charge self-interaction would change the embedding energy); 
 else is rejected, because the data are stamped with the r2SCAN-3c reference level.
 
 Re-running is safe: frames already marked "done" in an existing manifest with unchanged
-inputs are kept and left out of jobs.txt. Only relative paths are written.
+inputs, the same job folder and all outputs present are kept and left out of jobs.txt; anything
+else (including jobs made by an older layout) is queued again. Only relative paths are written.
 Requires numpy only.
 """
 
@@ -43,24 +44,34 @@ DROP = {"opt", "tightopt", "verytightopt", "looseopt", "optts", "freq", "numfreq
         "engrad", "sp"}
 
 
+def strip_comment(line):
+    """ORCA treats everything after '#' on a line as a comment."""
+    return line.split("#", 1)[0]
+
+
 def engrad_keywords(bang_lines):
-    """Turn the '!' line(s) of an optimisation input into single-point-with-gradient keywords."""
+    """Turn the '!' line(s) of an optimisation input into single-point-with-gradient keywords.
+    Comments are removed first, so EnGrad is never appended inside one."""
     toks = []
     for line in bang_lines:
-        toks += line.lstrip("!").split()
+        toks += strip_comment(line).lstrip().lstrip("!").split()
     keep = [t for t in toks if t.lower() not in DROP]
     return " ".join(keep + ["EnGrad"])
 
 
 def validate_keywords(keywords):
-    """Reject settings that would not give the r2SCAN-3c reference labels."""
-    toks = {t.lower() for t in keywords.split()}
+    """Reject settings that would not give the r2SCAN-3c reference labels. Only the active
+    tokens count (comments after '#' are ignored). Returns the keywords without comments."""
+    clean = strip_comment(keywords).strip()
+    toks = {t.lower() for t in clean.split()}
     if "r2scan-3c" not in toks:
-        raise ValueError(f"keywords must contain r2SCAN-3c, got: {keywords!r}")
+        raise ValueError(f"keywords must contain r2SCAN-3c (outside comments), got: {keywords!r}")
+    if "engrad" not in toks:
+        raise ValueError("keywords must contain EnGrad: the labels need the gradient")
     if "doeq" in toks:
         raise ValueError("DoEQ (charge-charge interaction) is not allowed: the embedding labels "
                          "are QM-charge interaction only")
-    return keywords
+    return clean
 
 
 def keywords_from_file(path):
@@ -93,9 +104,14 @@ def sha256(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
+def outputs_present(jobdir, phase):
+    names = ["vac.out", "vac.engrad"] + (["emb.out", "emb.engrad"] if phase == "water" else [])
+    return all(os.path.exists(os.path.join(jobdir, n)) for n in names)
+
+
 def build(frames, pcs, outdir, keywords, nprocs=1, charge=0, mult=1):
     """Write inputs, manifest and jobs list. Returns the manifest dict."""
-    validate_keywords(keywords)
+    keywords = validate_keywords(keywords)
     manifest_path = os.path.join(outdir, "manifest.json")
     previous = {}
     if os.path.exists(manifest_path):
@@ -150,7 +166,10 @@ def build(frames, pcs, outdir, keywords, nprocs=1, charge=0, mult=1):
         entry["inputs"] = hashes
 
         old = previous.get(fid)
-        if old and old.get("status") == "done" and old.get("inputs") == entry["inputs"]:
+        # "done" is kept only for the same versioned folder with its outputs on disk; a job from
+        # an older layout (no jobdir) or with missing outputs is queued again.
+        if (old and old.get("status") == "done" and old.get("inputs") == entry["inputs"]
+                and old.get("jobdir") == entry["jobdir"] and outputs_present(jobdir, phase)):
             entry["status"] = "done"
         else:
             entry["status"] = "pending"
@@ -182,7 +201,7 @@ def parse_args(argv=None):
 def main(argv=None):
     a = parse_args(argv)
     keywords = keywords_from_file(a.keywords_from) if a.keywords_from else a.keywords
-    validate_keywords(keywords)
+    keywords = validate_keywords(keywords)
     frames = b2_io.read_extxyz(a.frames)
     pcs = b2_io.load_pc(a.pc) if a.pc else {}
     os.makedirs(a.outdir, exist_ok=True)

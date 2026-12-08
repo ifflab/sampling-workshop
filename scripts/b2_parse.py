@@ -100,8 +100,13 @@ def check_output(text, allowed_versions):
         raise JobError("cannot read the ORCA version from the output")
     if m.group(1) not in allowed_versions:
         raise JobError(f"ORCA version {m.group(1)} not in the allowed list {sorted(allowed_versions)}")
-    if not re.search(r"^\s*\|\s*\d+>\s*!.*\br2scan-3c\b", text, re.I | re.M):
-        raise JobError("the output does not show an r2SCAN-3c input")
+    # active keywords of the echoed input: text after '#' is a comment in ORCA
+    echo = re.findall(r"^\s*\|\s*\d+>\s*!(.*)$", text, re.M)
+    toks = {t.lower() for line in echo for t in line.split("#", 1)[0].split()}
+    if "r2scan-3c" not in toks:
+        raise JobError("the output does not show an r2SCAN-3c input (outside comments)")
+    if "doeq" in toks:
+        raise JobError("the input used DoEQ (charge-charge interaction)")
     return m.group(1)
 
 

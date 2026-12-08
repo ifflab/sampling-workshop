@@ -10,14 +10,18 @@ No QM code is run by these scripts; they write inputs and read results.
    changes (for example the MM charges) the frame gets a new folder, so old results are never paired with new
    inputs. A folder whose files were edited by hand is not overwritten (error). `--keywords-from` takes the `!`
    line of the stage A optimisation input, drops Opt/Freq-type keywords and adds `EnGrad`, so labels share the
-   reference level. Keywords without `r2SCAN-3c`, or with `DoEQ`, are rejected.
+   reference level. Only active keywords count: text after `#` is an ORCA comment and is dropped. Keywords
+   without `r2SCAN-3c` or `EnGrad`, or with `DoEQ`, are rejected, and `b2_parse.py` applies the same rule to the
+   input echoed in each ORCA output.
 2. Run every input listed in `jobs.txt` from its own folder, e.g.
    `cd work/<frame_id>/<version> && orca vac.inp > vac.out` (ORCA 6.1.0 writes `vac.engrad` next to it).
 3. `b2_parse.py work --frames frames.extxyz --phase gas --name gas --outdir data`, then the same with
    `--phase water --name water`. The output must show an r2SCAN-3c input and ORCA 6.1.0 (`--orca-versions`
    adds others, e.g. 6.1.1 only after the benchmark agreed in #4); the stored `level` is built from the
    version found in the output. Failed frames are listed in `data/<name>_failed.json` and marked in the
-   manifest; re-running step 1 queues them again and leaves finished frames alone.
+   manifest; re-running step 1 queues them again and leaves finished frames alone. A frame counts as finished
+   only if its manifest entry is `done` for the same job folder and all of its output files are present, so
+   jobs from an older folder layout or with missing outputs are queued again.
 
 ## Input from B1
 `frames.extxyz`: solute only, atoms in the order of `system/rc.json`, positions in A. Per-frame fields
