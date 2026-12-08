@@ -51,6 +51,7 @@ _PC_RE = re.compile(r'^\s*%pointcharges\s+"?([^"\s]+)"?', re.IGNORECASE)
 NETCDF_MAGIC = (b"CDF\x01", b"CDF\x02")
 DEFAULT_MAX_MIN_BOND_A = 3.0
 DEFAULT_WARN_MIN_BOND_A = 2.5
+DEFAULT_WALL_CROSS_BIAS_CUTOFF_KCAL = 50.0
 
 
 def sha256_file(path: Path) -> str:
@@ -112,18 +113,22 @@ def integrated_autocorrelation_samples(series: np.ndarray) -> float:
 
 
 def parse_dumpave_file(path: Path):
-    """Read a sander DUMPAVE file -> (local_steps (M,), rc (M,)).
+    """Read a sander DUMPAVE file -> ``(local_steps (M,), rc (M,), s (M,) or None)``.
 
+    Supports both legacy 2-column (``step rc``) and wall-enabled 3-column
+    (``step rc s``, where ``s = d(O3-C4) + d(C1-C6)``) DUMPAVE files.
     Drops sander's duplicate initial step-0 evaluation when ``irest=0`` writes
     two consecutive leading rows with ``step == 0``.
+    Raises ``ValueError`` on non-finite values or inconsistent column counts.
     """
-    steps, rcs = [], []
+    steps, rcs, s_vals = [], [], []
+    has_s = None
     with path.open("r", encoding="utf-8", errors="replace") as fh:
-        for line in fh:
-            s = line.strip()
-            if not s or s.startswith("#"):
+        for line_no, line in enumerate(fh, start=1):
+            txt = line.strip()
+            if not txt or txt.startswith("#"):
                 continue
-            toks = s.split()
+            toks = txt.split()
             if len(toks) < 2:
                 continue
             try:
@@ -131,12 +136,35 @@ def parse_dumpave_file(path: Path):
                 val = float(toks[1])
             except ValueError:
                 continue
+            if not math.isfinite(val):
+                raise ValueError(f"{path}:{line_no}: non-finite RC value {toks[1]!r}")
+            row_has_s = len(toks) >= 3
+            s_val = None
+            if row_has_s:
+                try:
+                    s_val = float(toks[2])
+                except ValueError as exc:
+                    raise ValueError(f"{path}:{line_no}: malformed 3rd DUMPAVE column {toks[2]!r}") from exc
+                if not math.isfinite(s_val):
+                    raise ValueError(f"{path}:{line_no}: non-finite sum-coordinate s value {toks[2]!r}")
+            if has_s is None:
+                has_s = row_has_s
+            elif row_has_s != has_s:
+                raise ValueError(
+                    f"{path}:{line_no}: inconsistent DUMPAVE column count "
+                    f"(expected {3 if has_s else 2} columns, got {len(toks)})"
+                )
             steps.append(st)
             rcs.append(val)
+            if has_s:
+                s_vals.append(s_val)
     if len(steps) >= 2 and steps[0] == 0 and steps[1] == 0:
         steps = steps[1:]
         rcs = rcs[1:]
-    return np.asarray(steps, dtype=np.int64), np.asarray(rcs, dtype=float)
+        if has_s:
+            s_vals = s_vals[1:]
+    s_arr = np.asarray(s_vals, dtype=np.float64) if has_s else None
+    return np.asarray(steps, dtype=np.int64), np.asarray(rcs, dtype=np.float64), s_arr
 
 
 def _is_int(val) -> bool:
@@ -149,6 +177,7 @@ def load_window_dumpave(
     default_dt_ps: float = 0.001,
     default_prod_steps: int = 0,
     default_dumpave_stride: int = 1,
+    expect_sum_col: bool = False,
 ):
     """Load and validate all production DUMPAVE files for one window in part order.
 
@@ -190,7 +219,8 @@ def load_window_dumpave(
             raise ValueError(f"{wdir.name}: {reason}")
         incomplete_parts.append({"part": 1, "reason": reason})
 
-    all_parts, all_local, all_global, all_rc = [], [], [], []
+    all_parts, all_local, all_global, all_rc, all_s = [], [], [], [], []
+    seen_has_s = None
     expected_part_idx = 1
     expected_start_step = 0
 
@@ -202,6 +232,7 @@ def load_window_dumpave(
         done = None
         lsteps = None
         rcs = None
+        s_vals = None
 
         if not done_path.is_file():
             reason = f"missing completion marker {done_path.name}"
@@ -242,10 +273,24 @@ def load_window_dumpave(
             if not dump_path.is_file():
                 reason = f"missing DUMPAVE file {dump_path.name}"
             else:
-                lsteps, rcs = parse_dumpave_file(dump_path)
-                if len(lsteps) == 0:
+                try:
+                    lsteps, rcs, s_vals = parse_dumpave_file(dump_path)
+                except ValueError as exc:
+                    reason = str(exc)
+                    lsteps = np.zeros(0, dtype=np.int64)
+                if reason is None and len(lsteps) == 0:
                     reason = f"empty DUMPAVE file {dump_path.name}"
-                else:
+                elif reason is None and expect_sum_col and s_vals is None:
+                    reason = (
+                        f"{dump_path.name} has only 2 columns (step rc); expected 3-column "
+                        "DUMPAVE (step rc s) because sum_wall_enabled=True"
+                    )
+                elif reason is None and seen_has_s is not None and (s_vals is not None) != seen_has_s:
+                    reason = (
+                        f"{dump_path.name} has {3 if s_vals is not None else 2} columns, "
+                        f"inconsistent with previous part(s) ({3 if seen_has_s else 2} columns)"
+                    )
+                elif reason is None:
                     min_local = int(np.min(lsteps))
                     max_local = int(np.max(lsteps))
                     last_local = int(lsteps[-1])
@@ -289,6 +334,10 @@ def load_window_dumpave(
         all_local.append(lsteps)
         all_global.append(gsteps)
         all_rc.append(rcs)
+        if seen_has_s is None:
+            seen_has_s = s_vals is not None
+        if s_vals is not None:
+            all_s.append(s_vals)
         accepted_parts.append(
             {
                 "part": part_idx,
@@ -309,6 +358,7 @@ def load_window_dumpave(
             "global_step": np.zeros(0, dtype=np.int64),
             "time_ps": np.zeros(0, dtype=float),
             "rc": np.zeros(0, dtype=float),
+            "s": None,
             "dt_ps": dt_ps,
             "dump_stride_steps": wmeta_dump_stride,
             "accepted_parts": accepted_parts,
@@ -319,11 +369,14 @@ def load_window_dumpave(
     local_steps = np.concatenate(all_local)
     global_steps = np.concatenate(all_global)
     rc_vals = np.concatenate(all_rc)
+    s_all = np.concatenate(all_s) if all_s else None
     order = np.argsort(global_steps, kind="mergesort")
     parts = parts[order]
     local_steps = local_steps[order]
     global_steps = global_steps[order]
     rc_vals = rc_vals[order]
+    if s_all is not None:
+        s_all = s_all[order]
 
     diffs = np.diff(global_steps)
     pos_diffs = diffs[diffs > 0]
@@ -334,6 +387,7 @@ def load_window_dumpave(
         "global_step": global_steps,
         "time_ps": global_steps * dt_ps,
         "rc": rc_vals,
+        "s": s_all,
         "dt_ps": dt_ps,
         "dump_stride_steps": max(1, dump_stride),
         "accepted_parts": accepted_parts,
@@ -646,11 +700,13 @@ def inspect_window_reactive_bonds(
     bond_indices_1based,
     max_min_bond: float,
     warn_min_bond: float,
+    wall_r3=None,
 ):
     """Inspect reactive-bond distances across eq/prod restarts, captures, and NetCDF trajectories.
 
     Annotates each snapshot record in ``snaps`` in place with ``d_break_A``, ``d_form_A``,
-    ``d_sum_A``, and ``min_reactive_bond_A``. Returns per-window reactive-bond statistics and
+    ``d_sum_A``, and ``min_reactive_bond_A``. Returns per-window reactive-bond statistics,
+    wall-contact counts over 3D geometries (when ``wall_r3`` is provided), and
     ``first_dissociation`` metadata.
     """
     d_break_min = d_break_max = None
@@ -663,6 +719,9 @@ def inspect_window_reactive_bonds(
     n_dissociated_captures = 0
     n_dissociated_restarts = 0
     n_dissociated_nc_frames = 0
+    n_wall_contacts_captures = 0
+    n_wall_contacts_restarts = 0
+    n_wall_contacts_nc_frames = 0
     first_dissociation = None
 
     def _rel(path: Path) -> str:
@@ -686,8 +745,14 @@ def inspect_window_reactive_bonds(
     def _record_single(d_break, d_form, d_sum, min_bond, kind, source, path_label, part, step):
         nonlocal n_geometries_checked, n_warn_above_threshold
         nonlocal n_dissociated_captures, n_dissociated_restarts, first_dissociation
+        nonlocal n_wall_contacts_captures, n_wall_contacts_restarts
         _update_bounds(d_break, d_break, d_form, d_form, d_sum, d_sum, min_bond, min_bond)
         n_geometries_checked += 1
+        if wall_r3 is not None and d_sum > wall_r3:
+            if kind == "capture":
+                n_wall_contacts_captures += 1
+            else:
+                n_wall_contacts_restarts += 1
         if min_bond > warn_min_bond:
             n_warn_above_threshold += 1
         if min_bond > max_min_bond:
@@ -758,6 +823,8 @@ def inspect_window_reactive_bonds(
                     float(np.max(mb_arr)),
                 )
                 n_geometries_checked += int(len(mb_arr))
+                if wall_r3 is not None:
+                    n_wall_contacts_nc_frames += int(np.sum(ds_arr > wall_r3))
                 n_warn_above_threshold += int(np.sum(mb_arr > warn_min_bond))
                 bad_idx = np.flatnonzero(mb_arr > max_min_bond)
                 if bad_idx.size > 0:
@@ -795,6 +862,9 @@ def inspect_window_reactive_bonds(
         return None if val is None else round(float(val), 6)
 
     n_dissociated_total = n_dissociated_captures + n_dissociated_restarts + n_dissociated_nc_frames
+    n_wall_contacts_geometries = (
+        n_wall_contacts_captures + n_wall_contacts_restarts + n_wall_contacts_nc_frames
+    )
     return {
         "d_break_min_A": _r6(d_break_min),
         "d_break_max_A": _r6(d_break_max),
@@ -810,6 +880,10 @@ def inspect_window_reactive_bonds(
         "n_dissociated_restarts": int(n_dissociated_restarts),
         "n_dissociated_nc_frames": int(n_dissociated_nc_frames),
         "n_dissociated_total": int(n_dissociated_total),
+        "wall_contacts_captures": int(n_wall_contacts_captures),
+        "wall_contacts_restarts": int(n_wall_contacts_restarts),
+        "wall_contacts_nc_frames": int(n_wall_contacts_nc_frames),
+        "wall_contacts_geometries_total": int(n_wall_contacts_geometries),
         "first_dissociation": first_dissociation,
     }
 
@@ -1203,6 +1277,130 @@ def _verify_hamiltonian_provenance(
     return summary
 
 
+def resolve_sum_wall_config(run_manifest: dict, centers: np.ndarray) -> dict:
+    """Resolve flat-bottom sum-wall metadata from ``run_manifest.json``."""
+    n_windows = len(centers)
+    enabled = bool(run_manifest.get("sum_wall_enabled", False))
+    if not enabled:
+        return {
+            "enabled": False,
+            "margin_A": None,
+            "k_amber": 0.0,
+            "width_A": 0.0,
+            "r3_per_window": np.full(n_windows, np.nan, dtype=np.float64),
+        }
+
+    margin_raw = run_manifest.get("sum_wall_margin_A")
+    k_raw = run_manifest.get("sum_wall_k_amber")
+    width_raw = run_manifest.get("sum_wall_width_A")
+    r3_raw = run_manifest.get("sum_wall_r3_per_window")
+
+    margin_a = None
+    if margin_raw is not None:
+        margin_a = float(margin_raw)
+        if not math.isfinite(margin_a) or margin_a <= 0.0:
+            raise ValueError(f"run_manifest.json: invalid sum_wall_margin_A={margin_raw!r}")
+
+    if k_raw is None or not math.isfinite(float(k_raw)) or float(k_raw) <= 0.0:
+        raise ValueError(f"run_manifest.json: invalid sum_wall_k_amber={k_raw!r}")
+    k_amber = float(k_raw)
+
+    if width_raw is None or not math.isfinite(float(width_raw)) or float(width_raw) <= 0.0:
+        raise ValueError(f"run_manifest.json: invalid sum_wall_width_A={width_raw!r}")
+    width_a = float(width_raw)
+
+    if r3_raw is not None:
+        if not isinstance(r3_raw, list) or len(r3_raw) != n_windows:
+            raise ValueError(
+                f"run_manifest.json: sum_wall_r3_per_window must be a list of length {n_windows}, "
+                f"got {type(r3_raw).__name__} len={len(r3_raw) if isinstance(r3_raw, list) else 'n/a'}"
+            )
+        r3_arr = np.asarray(r3_raw, dtype=np.float64)
+        if not np.all(np.isfinite(r3_arr)) or np.any(r3_arr <= 0.0):
+            raise ValueError("run_manifest.json: sum_wall_r3_per_window must contain finite positive values")
+    elif margin_a is not None:
+        r3_arr = np.asarray([abs(float(c)) + margin_a for c in centers], dtype=np.float64)
+    else:
+        raise ValueError(
+            "run_manifest.json: sum_wall_enabled=True requires sum_wall_r3_per_window or sum_wall_margin_A"
+        )
+
+    return {
+        "enabled": True,
+        "margin_A": margin_a,
+        "k_amber": k_amber,
+        "width_A": width_a,
+        "r3_per_window": r3_arr,
+    }
+
+
+def compute_cross_window_wall_contacts(
+    rc_arr: np.ndarray,
+    win_arr: np.ndarray,
+    s_arr: np.ndarray,
+    centers: np.ndarray,
+    k_harmonic: float,
+    wall_r3_per_window: np.ndarray,
+    bias_cutoff_kcal_mol: float = DEFAULT_WALL_CROSS_BIAS_CUTOFF_KCAL,
+    chunk_size: int = 16384,
+) -> dict:
+    """Count (frame i, window j) pairs where ``s_i > r3_j`` and harmonic bias ``< bias_cutoff_kcal_mol``."""
+    n_frames_total = len(rc_arr)
+    n_windows = len(centers)
+    if n_frames_total == 0 or s_arr is None:
+        return {
+            "n_pairs": 0,
+            "n_frames": 0,
+            "n_cross_pairs": 0,
+            "n_cross_frames": 0,
+            "max_s_minus_r3_A": None,
+            "affected_windows": [],
+        }
+
+    rc_f = np.asarray(rc_arr, dtype=np.float64)
+    win_i = np.asarray(win_arr, dtype=np.int64)
+    s_f = np.asarray(s_arr, dtype=np.float64)
+    cen = np.asarray(centers, dtype=np.float64)
+    r3 = np.asarray(wall_r3_per_window, dtype=np.float64)
+    win_cols = np.arange(n_windows, dtype=np.int64)[None, :]
+
+    n_pairs = 0
+    n_frames = 0
+    n_cross_pairs = 0
+    n_cross_frames = 0
+    max_excess = None
+    affected_mask = np.zeros(n_windows, dtype=bool)
+
+    for start in range(0, n_frames_total, chunk_size):
+        end = min(n_frames_total, start + chunk_size)
+        rc_c = rc_f[start:end]
+        win_c = win_i[start:end]
+        s_c = s_f[start:end]
+
+        u_harm = 0.5 * float(k_harmonic) * (rc_c[:, None] - cen[None, :]) ** 2
+        excess = s_c[:, None] - r3[None, :]
+        hit = (excess > 0.0) & (u_harm < float(bias_cutoff_kcal_mol))
+        if np.any(hit):
+            n_pairs += int(np.sum(hit))
+            n_frames += int(np.sum(np.any(hit, axis=1)))
+            cross_hit = hit & (win_c[:, None] != win_cols)
+            if np.any(cross_hit):
+                n_cross_pairs += int(np.sum(cross_hit))
+                n_cross_frames += int(np.sum(np.any(cross_hit, axis=1)))
+            affected_mask |= np.any(hit, axis=0)
+            chunk_max = float(np.max(excess[hit]))
+            max_excess = chunk_max if max_excess is None else max(max_excess, chunk_max)
+
+    return {
+        "n_pairs": int(n_pairs),
+        "n_frames": int(n_frames),
+        "n_cross_pairs": int(n_cross_pairs),
+        "n_cross_frames": int(n_cross_frames),
+        "max_s_minus_r3_A": None if max_excess is None else round(float(max_excess), 6),
+        "affected_windows": np.flatnonzero(affected_mask).astype(int).tolist(),
+    }
+
+
 def extract(args):
     max_min_bond = float(args.max_min_bond)
     warn_min_bond = float(args.warn_min_bond)
@@ -1262,11 +1460,16 @@ def extract(args):
     default_dt_ps = float(md_settings.get("dt_ps", 0.001))
     default_prod_steps = int(md_settings.get("prod_steps", 0))
     default_dumpave_stride = max(1, int(md_settings.get("dumpave_stride", 1)))
+    wall_cfg = resolve_sum_wall_config(run_manifest, centers)
 
-    full_rc_list, full_win_list = [], []
-    decorr_rc_list, decorr_win_list = [], []
+    full_rc_list, full_win_list, full_s_list = [], [], []
+    decorr_rc_list, decorr_win_list, decorr_s_list = [], [], []
+    has_s_windows = []
     tau_ps_arr = np.full(len(centers), np.nan, dtype=float)
     stride_steps_arr = np.zeros(len(centers), dtype=np.int64)
+    wall_contacts_per_window = np.zeros(len(centers), dtype=np.int64)
+    wall_retained_contacts_per_window = np.zeros(len(centers), dtype=np.int64)
+    wall_contact_fraction_per_window = np.zeros(len(centers), dtype=np.float64)
 
     per_window_stats = []
     warnings_list = []
@@ -1289,12 +1492,39 @@ def extract(args):
             missing_windows.append(int(w))
             continue
 
+        # Cross-check per-window sum-wall metadata against run_manifest.json
+        wmeta_path = wdir / "window_meta.json"
+        if wmeta_path.is_file():
+            wmeta = json.loads(wmeta_path.read_text(encoding="utf-8"))
+            if "sum_wall_enabled" in wmeta:
+                w_enabled = bool(wmeta["sum_wall_enabled"])
+                if w_enabled != wall_cfg["enabled"]:
+                    msg = (
+                        f"{win_tag}: window_meta.json sum_wall_enabled={w_enabled} != "
+                        f"run_manifest.json ({wall_cfg['enabled']})"
+                    )
+                    if args.ensemble == "production":
+                        raise ValueError(msg)
+                    warnings_list.append(msg)
+                elif wall_cfg["enabled"] and wmeta.get("sum_wall_r3_A") is not None:
+                    expected_r3 = float(wall_cfg["r3_per_window"][w])
+                    obs_r3 = float(wmeta["sum_wall_r3_A"])
+                    if abs(obs_r3 - expected_r3) > 1e-5:
+                        msg = (
+                            f"{win_tag}: window_meta.json sum_wall_r3_A={obs_r3:.6f} != "
+                            f"run_manifest.json ({expected_r3:.6f})"
+                        )
+                        if args.ensemble == "production":
+                            raise ValueError(msg)
+                        warnings_list.append(msg)
+
         dump = load_window_dumpave(
             wdir,
             ensemble=args.ensemble,
             default_dt_ps=default_dt_ps,
             default_prod_steps=default_prod_steps,
             default_dumpave_stride=default_dumpave_stride,
+            expect_sum_col=wall_cfg["enabled"],
         )
         if dump["incomplete_parts"]:
             all_incomplete_parts[win_tag] = dump["incomplete_parts"]
@@ -1325,6 +1555,7 @@ def extract(args):
             )
 
         # Evaluate reactive-bond integrity across eq/prod restarts, all captures, and .nc trajectories
+        wall_r3_w = float(wall_cfg["r3_per_window"][w]) if wall_cfg["enabled"] else None
         integrity = inspect_window_reactive_bonds(
             wdir,
             snaps,
@@ -1332,6 +1563,7 @@ def extract(args):
             bond_indices_1based,
             max_min_bond=max_min_bond,
             warn_min_bond=warn_min_bond,
+            wall_r3=wall_r3_w,
         )
         if integrity["n_dissociated_total"] > 0:
             dissociated_windows.append(int(w))
@@ -1372,11 +1604,50 @@ def extract(args):
         decorr_rc_list.append(rc_decorr)
         decorr_win_list.append(np.full(len(rc_decorr), w, dtype=np.int64))
 
-        # Build DUMPAVE lookup by (part, local_step) -> (global_step, rc) for exact RC cross-check
-        dump_by_part_local = {
-            (int(p), int(ls)): (int(gs), float(val))
-            for p, ls, gs, val in zip(dump["part"], dump["local_step"], dump["global_step"], dump["rc"])
-        }
+        s_all_dump = dump["s"]
+        if s_all_dump is not None:
+            s_post = s_all_dump[keep_mask]
+            if not np.all(np.isfinite(s_post)):
+                raise ValueError(f"{win_tag}: non-finite sum-coordinate s values in DUMPAVE")
+            s_decorr = s_post[::stride_samples]
+            full_s_list.append(s_post)
+            decorr_s_list.append(s_decorr)
+            has_s_windows.append(True)
+            wall_s_max_post = float(np.max(s_post))
+            if wall_r3_w is not None:
+                n_wc_all_incl_eq = int(np.sum(s_all_dump > wall_r3_w))
+                n_wc_post = int(np.sum(s_post > wall_r3_w))
+                n_wc_decorr = int(np.sum(s_decorr > wall_r3_w))
+                frac_wc_post = float(n_wc_post) / float(len(s_post))
+                wall_contacts_per_window[w] = n_wc_post
+                wall_retained_contacts_per_window[w] = n_wc_decorr
+                wall_contact_fraction_per_window[w] = frac_wc_post
+            else:
+                n_wc_all_incl_eq = 0
+                n_wc_post = 0
+                n_wc_decorr = 0
+                frac_wc_post = 0.0
+        else:
+            has_s_windows.append(False)
+            wall_s_max_post = integrity["d_sum_max_A"]
+            n_wc_all_incl_eq = 0
+            n_wc_post = 0
+            n_wc_decorr = 0
+            frac_wc_post = 0.0
+
+        # Build DUMPAVE lookup by (part, local_step) -> (global_step, rc, s_or_None) for exact cross-check
+        if s_all_dump is not None:
+            dump_by_part_local = {
+                (int(p), int(ls)): (int(gs), float(val), float(sval))
+                for p, ls, gs, val, sval in zip(
+                    dump["part"], dump["local_step"], dump["global_step"], dump["rc"], s_all_dump
+                )
+            }
+        else:
+            dump_by_part_local = {
+                (int(p), int(ls)): (int(gs), float(val), None)
+                for p, ls, gs, val in zip(dump["part"], dump["local_step"], dump["global_step"], dump["rc"])
+            }
         min_post_step = int(steps_post[0])
 
         post_snaps = [
@@ -1384,7 +1655,7 @@ def extract(args):
             if s["time_ps"] >= args.equil_ps - 1e-12 and s["md_step"] >= min_post_step
         ]
 
-        # Match & validate RC BEFORE decorrelation / random subsampling!
+        # Match & validate RC (and sum coordinate s when 3-column DUMPAVE is present) BEFORE subsampling!
         candidate_snaps = []
         unmatched_steps = []
         for rec in post_snaps:
@@ -1394,6 +1665,7 @@ def extract(args):
             dumpave_matched = matched_entry is not None and matched_entry[0] == int(rec["md_step"])
             if dumpave_matched:
                 dumpave_rc = matched_entry[1]
+                dumpave_s = matched_entry[2]
                 rc_diff = abs(rc_val - dumpave_rc)
                 if rc_diff > args.rc_tol:
                     raise ValueError(
@@ -1401,10 +1673,21 @@ def extract(args):
                         f"RC mismatch between captured QM geometry ({rc_val:.6f} A) "
                         f"and DUMPAVE ({dumpave_rc:.6f} A), diff={rc_diff:.6f} A > {args.rc_tol}"
                     )
+                s_diff = None
+                if dumpave_s is not None:
+                    s_diff = abs(float(rec["d_sum_A"]) - float(dumpave_s))
+                    if s_diff > args.rc_tol:
+                        raise ValueError(
+                            f"{win_tag} step {rec['md_step']} (part {rec['part']}, local {rec['local_step']}): "
+                            f"sum-coordinate s mismatch between captured QM geometry ({rec['d_sum_A']:.6f} A) "
+                            f"and DUMPAVE ({dumpave_s:.6f} A), diff={s_diff:.6f} A > {args.rc_tol}"
+                        )
                 rec = dict(rec)
                 rec["rc_val"] = rc_val
                 rec["dumpave_rc"] = dumpave_rc
                 rec["rc_diff"] = rc_diff
+                rec["dumpave_s"] = dumpave_s
+                rec["s_diff"] = s_diff
                 rec["dumpave_matched"] = True
                 candidate_snaps.append(rec)
             else:
@@ -1415,6 +1698,8 @@ def extract(args):
                     rec["rc_val"] = rc_val
                     rec["dumpave_rc"] = None
                     rec["rc_diff"] = None
+                    rec["dumpave_s"] = None
+                    rec["s_diff"] = None
                     rec["dumpave_matched"] = False
                     candidate_snaps.append(rec)
 
@@ -1445,6 +1730,8 @@ def extract(args):
             rc_val = rec["rc_val"]
             dumpave_rc = rec["dumpave_rc"]
             rc_diff = rec["rc_diff"]
+            dumpave_s = rec["dumpave_s"]
+            s_diff = rec["s_diff"]
             dumpave_matched = rec["dumpave_matched"]
 
             frame_id = b2_io.check_id(f"{run_id}_{phase}_{win_tag}_s{rec['md_step']:06d}", "frame_id")
@@ -1455,6 +1742,7 @@ def extract(args):
                 "rc": float(rc_val),
                 "d_break_A": float(rec["d_break_A"]),
                 "d_form_A": float(rec["d_form_A"]),
+                "d_sum_A": float(rec["d_sum_A"]),
                 "min_reactive_bond_A": float(rec["min_reactive_bond_A"]),
                 "phase": phase,
                 "selected": 0 if allow_dissociated else 1,
@@ -1482,9 +1770,12 @@ def extract(args):
                     "rc": round(float(rc_val), 8),
                     "d_break_A": round(float(rec["d_break_A"]), 6),
                     "d_form_A": round(float(rec["d_form_A"]), 6),
+                    "d_sum_A": round(float(rec["d_sum_A"]), 6),
                     "min_reactive_bond_A": round(float(rec["min_reactive_bond_A"]), 6),
                     "dumpave_rc": None if dumpave_rc is None else round(float(dumpave_rc), 6),
                     "rc_diff_A": None if rc_diff is None else round(float(rc_diff), 8),
+                    "dumpave_s": None if dumpave_s is None else round(float(dumpave_s), 6),
+                    "s_diff_A": None if s_diff is None else round(float(s_diff), 8),
                     "dumpave_matched": bool(dumpave_matched),
                     "n_mm_sites": int(rec["n_mm_sites"]),
                     "server_energy_Eh": rec["server_energy_Eh"],
@@ -1518,6 +1809,13 @@ def extract(args):
                 "unmatched_snapshot_steps": unmatched_steps,
                 "rc_mean": round(float(np.mean(rc_post)), 6),
                 "rc_std": round(float(np.std(rc_post)), 6),
+                "wall_enabled": bool(wall_cfg["enabled"]),
+                "wall_r3_A": None if wall_r3_w is None else round(float(wall_r3_w), 6),
+                "wall_s_max_A": None if wall_s_max_post is None else round(float(wall_s_max_post), 6),
+                "wall_contacts_dumpave": int(n_wc_post),
+                "wall_contacts_dumpave_incl_equil": int(n_wc_all_incl_eq),
+                "wall_contacts_retained": int(n_wc_decorr),
+                "wall_contact_fraction": round(float(frac_wc_post), 8),
                 **integrity,
             }
         )
@@ -1593,47 +1891,131 @@ def extract(args):
     if not full_rc_list:
         raise ValueError(f"No post-equilibration DUMPAVE data found under {phase_dir}")
 
+    if any(has_s_windows) and not all(has_s_windows):
+        raise ValueError(
+            f"Inconsistent DUMPAVE format across windows for {phase}: some windows have 3 columns "
+            "(step rc s) while others have 2 columns (step rc)"
+        )
+    has_s_array = bool(has_s_windows and all(has_s_windows))
+
     outdir.mkdir(parents=True, exist_ok=True)
 
     full_rc = np.concatenate(full_rc_list)
     full_win = np.concatenate(full_win_list)
     decorr_rc = np.concatenate(decorr_rc_list)
     decorr_win = np.concatenate(decorr_win_list)
+    full_s = np.concatenate(full_s_list) if has_s_array else None
+    decorr_s = np.concatenate(decorr_s_list) if has_s_array else None
     kappas = np.full(len(centers), float(k_harmonic), dtype=float)
+
+    if wall_cfg["enabled"] and has_s_array:
+        cw_full = compute_cross_window_wall_contacts(
+            full_rc,
+            full_win,
+            full_s,
+            centers,
+            k_harmonic,
+            wall_cfg["r3_per_window"],
+            bias_cutoff_kcal_mol=DEFAULT_WALL_CROSS_BIAS_CUTOFF_KCAL,
+        )
+        cw_decorr = compute_cross_window_wall_contacts(
+            decorr_rc,
+            decorr_win,
+            decorr_s,
+            centers,
+            k_harmonic,
+            wall_cfg["r3_per_window"],
+            bias_cutoff_kcal_mol=DEFAULT_WALL_CROSS_BIAS_CUTOFF_KCAL,
+        )
+        wall_cross_window_contacts = {
+            "bias_cutoff_kcal_mol": float(DEFAULT_WALL_CROSS_BIAS_CUTOFF_KCAL),
+            "n_pairs_full": cw_full["n_pairs"],
+            "n_frames_full": cw_full["n_frames"],
+            "n_cross_window_pairs_full": cw_full["n_cross_pairs"],
+            "n_cross_window_frames_full": cw_full["n_cross_frames"],
+            "n_pairs_decorr": cw_decorr["n_pairs"],
+            "n_frames_decorr": cw_decorr["n_frames"],
+            "n_cross_window_pairs_decorr": cw_decorr["n_cross_pairs"],
+            "n_cross_window_frames_decorr": cw_decorr["n_cross_frames"],
+            "max_s_minus_r3_A": cw_full["max_s_minus_r3_A"],
+            "affected_windows": cw_full["affected_windows"],
+        }
+        if cw_full["n_pairs"] > 0:
+            warnings_list.append(
+                f"Sum-wall contact check ({phase}): {cw_full['n_pairs']} (frame, window) pair(s) "
+                f"across {cw_full['n_frames']} full-trajectory frame(s) "
+                f"({cw_full['n_cross_pairs']} cross-window pair(s)) had s > r3_j with harmonic bias "
+                f"< {DEFAULT_WALL_CROSS_BIAS_CUTOFF_KCAL:.1f} kcal/mol "
+                f"(affected windows={cw_full['affected_windows']}, "
+                f"max s - r3 = {cw_full['max_s_minus_r3_A']:.4f} A)"
+            )
+    else:
+        wall_cross_window_contacts = {
+            "bias_cutoff_kcal_mol": float(DEFAULT_WALL_CROSS_BIAS_CUTOFF_KCAL),
+            "n_pairs_full": 0,
+            "n_frames_full": 0,
+            "n_cross_window_pairs_full": 0,
+            "n_cross_window_frames_full": 0,
+            "n_pairs_decorr": 0,
+            "n_frames_decorr": 0,
+            "n_cross_window_pairs_decorr": 0,
+            "n_cross_window_frames_decorr": 0,
+            "max_s_minus_r3_A": None,
+            "affected_windows": [],
+        }
+
+    wall_npz_kwargs = {
+        "wall_enabled": np.array(bool(wall_cfg["enabled"]), dtype=bool),
+        "wall_r3_per_window": wall_cfg["r3_per_window"].astype(np.float64),
+        "wall_k_amber": np.array(float(wall_cfg["k_amber"]), dtype=np.float64),
+        "wall_width_A": np.array(float(wall_cfg["width_A"]), dtype=np.float64),
+        "wall_contacts_per_window": wall_contacts_per_window,
+        "wall_retained_contacts_per_window": wall_retained_contacts_per_window,
+        "wall_contact_fraction_per_window": wall_contact_fraction_per_window,
+    }
 
     # Write ML/MM-only .npz files compatible with scripts/pmf.py
     full_npz_path = outdir / f"{phase}_ml_full.npz"
     decorr_npz_path = outdir / f"{phase}_ml_decorr.npz"
-    np.savez(
-        full_npz_path,
-        rc=full_rc,
-        window=full_win,
-        centers=centers,
-        kappas=kappas,
-        temperature=np.array(float(temperature_k)),
-        phase=np.array(phase),
-        run_id=np.array(str(run_id)),
-        ensemble=np.array(str(args.ensemble)),
-        integrity_gate_passed=np.array(bool(integrity_gate_passed)),
-        integrity_gate_bypassed=np.array(bool(integrity_gate_bypassed)),
-        n_per_window=np.bincount(full_win, minlength=len(centers)),
-    )
-    np.savez(
-        decorr_npz_path,
-        rc=decorr_rc,
-        window=decorr_win,
-        centers=centers,
-        kappas=kappas,
-        temperature=np.array(float(temperature_k)),
-        phase=np.array(phase),
-        run_id=np.array(str(run_id)),
-        ensemble=np.array(str(args.ensemble)),
-        integrity_gate_passed=np.array(bool(integrity_gate_passed)),
-        integrity_gate_bypassed=np.array(bool(integrity_gate_bypassed)),
-        n_per_window=np.bincount(decorr_win, minlength=len(centers)),
-        tau_ps_per_window=tau_ps_arr,
-        stride_steps_per_window=stride_steps_arr,
-    )
+    full_save = {
+        "rc": full_rc,
+        "window": full_win,
+        "centers": centers,
+        "kappas": kappas,
+        "temperature": np.array(float(temperature_k)),
+        "phase": np.array(phase),
+        "run_id": np.array(str(run_id)),
+        "ensemble": np.array(str(args.ensemble)),
+        "integrity_gate_passed": np.array(bool(integrity_gate_passed)),
+        "integrity_gate_bypassed": np.array(bool(integrity_gate_bypassed)),
+        "n_per_window": np.bincount(full_win, minlength=len(centers)),
+        **wall_npz_kwargs,
+    }
+    if full_s is not None:
+        full_save["s"] = full_s
+        full_save["d_sum_A"] = full_s
+    np.savez(full_npz_path, **full_save)
+
+    decorr_save = {
+        "rc": decorr_rc,
+        "window": decorr_win,
+        "centers": centers,
+        "kappas": kappas,
+        "temperature": np.array(float(temperature_k)),
+        "phase": np.array(phase),
+        "run_id": np.array(str(run_id)),
+        "ensemble": np.array(str(args.ensemble)),
+        "integrity_gate_passed": np.array(bool(integrity_gate_passed)),
+        "integrity_gate_bypassed": np.array(bool(integrity_gate_bypassed)),
+        "n_per_window": np.bincount(decorr_win, minlength=len(centers)),
+        "tau_ps_per_window": tau_ps_arr,
+        "stride_steps_per_window": stride_steps_arr,
+        **wall_npz_kwargs,
+    }
+    if decorr_s is not None:
+        decorr_save["s"] = decorr_s
+        decorr_save["d_sum_A"] = decorr_s
+    np.savez(decorr_npz_path, **decorr_save)
 
     # Quick WHAM check via pmf.py (skipped when bypassing dissociated windows)
     if integrity_gate_bypassed and dissociated_windows:
@@ -1698,6 +2080,22 @@ def extract(args):
         "integrity_gate_bypassed": bool(integrity_gate_bypassed),
         "integrity_gate_passed": bool(integrity_gate_passed),
         "dissociated_windows": dissociated_windows,
+        "wall_enabled": bool(wall_cfg["enabled"]),
+        "wall_margin_A": wall_cfg["margin_A"],
+        "wall_k_amber": float(wall_cfg["k_amber"]),
+        "wall_width_A": float(wall_cfg["width_A"]),
+        "wall_r3_per_window": (
+            [round(float(x), 6) for x in wall_cfg["r3_per_window"]]
+            if wall_cfg["enabled"]
+            else None
+        ),
+        "wall_contacts_per_window": [int(x) for x in wall_contacts_per_window],
+        "wall_retained_contacts_per_window": [int(x) for x in wall_retained_contacts_per_window],
+        "wall_contact_fraction_per_window": [round(float(x), 8) for x in wall_contact_fraction_per_window],
+        "wall_contacts_total_dumpave": int(np.sum(wall_contacts_per_window)),
+        "wall_contacts_total_retained": int(np.sum(wall_retained_contacts_per_window)),
+        "wall_contacts_total_geometries": int(sum(r["wall_contacts_geometries_total"] for r in per_window_stats)),
+        "wall_cross_window_contacts": wall_cross_window_contacts,
         "rc_json": {
             "n_windows": int(len(centers)),
             "range_A": [float(centers.min()), float(centers.max())],
