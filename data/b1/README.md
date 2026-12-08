@@ -79,8 +79,8 @@ the 66-window gas grid of `rc.json`; neighbours by centre, so w46 sits next to w
 
 - Seeding: one serial chain downward (w46 → w65) from the last w00 production frame of
   `gas.extxyz` (`b1-gas-w00-00998`, RC −2.447 Å).
-- All 20 windows ended normally (`prod.done`). Every window's RC mean is within 0.03 Å of its
-  centre, except w60–w62 (up to +0.13 Å, pulled towards the extended anti conformer basin
+- All 20 windows ended normally (`prod.done`). Every window's RC mean is within 0.04 Å of its
+  centre, except w60–w62 (+0.06, +0.09, +0.13 Å, pulled towards the extended anti conformer basin
   near −3.65 … −4.0 Å). Neighbour overlap is 0.45–0.64, except w63/w62 at 0.11, which is low but
   non-zero; no empty bins in −4.5 … −2.6 Å.
 - w53 has τ_int 0.57 ps (84 candidates); all others 0.05–0.08 ps (200 candidates).
