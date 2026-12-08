@@ -1,0 +1,7 @@
+# Independent gas-phase chair TS validation
+
+This is a geometry-targeted Stage C validation set from one new umbrella trajectory for [proposal #39](https://github.com/ifflab/sampling-workshop/issues/39). The entire source `b1-ts-val-gas-r01` was reserved before reference labels were available. Keep this source separate from MACE training, the original held-out test and Stage E reweighting. Its frames are candidates for B2 vacuum single-point labelling.
+
+The merged Stage A chair TS supplied all 14 solute coordinates in topology order. AmberTools 24.8 ran serial gas-phase DFTB2/mio-1-1 with the merged B1 scripts at commit `0e22e393ba5be5f7b15d4c61f371c10eeb47031d`. Window 21 used a center of −0.4 Å and an Amber force constant of 50 kcal mol⁻¹ Å⁻². The seed, equilibration and production stages ran for 2, 20 and 30 ps at a time step of 1 fs and a target temperature of 300 K. The elapsed and CPU times for the dynamics were 55.13 s and 54.16 s, respectively.
+
+The production trajectory contains 300 snapshots. The merged B1 estimator gave an RC autocorrelation time of 0.0798 ps and a stride of 2 saved frames. Of 150 decorrelated candidates, 51 fell within ±0.10 Å of the Stage A chair TS coordinate (-0.432894 Å). A uniform draw without replacement with NumPy seed 3901 selected 12 of these for `gas.extxyz`. Frame IDs retain their original production frame indices. `provenance.json` records all candidate indices, the selection flags, the independent Langevin seeds, input hashes and timing measurements.
