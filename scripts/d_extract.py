@@ -52,6 +52,31 @@ NETCDF_MAGIC = (b"CDF\x01", b"CDF\x02")
 DEFAULT_MAX_MIN_BOND_A = 3.0
 DEFAULT_WARN_MIN_BOND_A = 2.5
 DEFAULT_WALL_CROSS_BIAS_CUTOFF_KCAL = 50.0
+DEFAULT_WALL_BOLTZMANN_TOL = 1e-8
+R_KCAL_MOL_K = 0.00198720425864083
+
+
+def eval_amber_upper_wall_kcal(
+    s_arr: np.ndarray,
+    r3_arr: np.ndarray,
+    k_amber: float,
+    width_a: float,
+) -> np.ndarray:
+    """Evaluate Amber's flat-bottom upper wall E(s) in kcal/mol.
+
+    Matches Amber DISANG ``r3 = r3``, ``r4 = r3 + width``, ``rk3 = k_amber``:
+      - ``s <= r3``: ``0``
+      - ``r3 < s <= r4``: ``k_amber * (s - r3)^2``
+      - ``s > r4``: ``k_amber * width * (2 * (s - r3) - width)`` (C1 linear tail)
+    """
+    excess = np.maximum(np.asarray(s_arr, dtype=np.float64) - np.asarray(r3_arr, dtype=np.float64), 0.0)
+    k_val = float(k_amber)
+    w_val = float(width_a)
+    if k_val <= 0.0:
+        return np.zeros_like(excess, dtype=np.float64)
+    if w_val > 0.0:
+        return np.where(excess <= w_val, k_val * (excess ** 2), k_val * w_val * (2.0 * excess - w_val))
+    return k_val * (excess ** 2)
 
 
 def sha256_file(path: Path) -> str:
@@ -701,13 +726,19 @@ def inspect_window_reactive_bonds(
     max_min_bond: float,
     warn_min_bond: float,
     wall_r3=None,
+    min_retained_step=None,
+    equil_ps: float = 0.0,
 ):
     """Inspect reactive-bond distances across eq/prod restarts, captures, and NetCDF trajectories.
 
     Annotates each snapshot record in ``snaps`` in place with ``d_break_A``, ``d_form_A``,
-    ``d_sum_A``, and ``min_reactive_bond_A``. Returns per-window reactive-bond statistics,
-    wall-contact counts over 3D geometries (when ``wall_r3`` is provided), and
-    ``first_dissociation`` metadata.
+    ``d_sum_A``, and ``min_reactive_bond_A``. Reactive-bond dissociation history is scanned
+    across ALL geometries (including ``eq.rst7`` and discarded pre-equilibration production
+    frames). Sum-wall contacts (``s > wall_r3``) are counted separately for:
+      - equilibration boundary restart (``wall_contacts_eq_restarts``),
+      - discarded pre-equilibration production geometries (``wall_contacts_discarded_*``), and
+      - retained post-equilibration production geometries (``wall_contacts_captures``,
+        ``wall_contacts_restarts``, ``wall_contacts_nc_frames``, ``wall_contacts_geometries_total``).
     """
     d_break_min = d_break_max = None
     d_form_min = d_form_max = None
@@ -719,6 +750,10 @@ def inspect_window_reactive_bonds(
     n_dissociated_captures = 0
     n_dissociated_restarts = 0
     n_dissociated_nc_frames = 0
+    n_wall_contacts_eq_restarts = 0
+    n_wall_contacts_discarded_captures = 0
+    n_wall_contacts_discarded_restarts = 0
+    n_wall_contacts_discarded_nc_frames = 0
     n_wall_contacts_captures = 0
     n_wall_contacts_restarts = 0
     n_wall_contacts_nc_frames = 0
@@ -742,17 +777,38 @@ def inspect_window_reactive_bonds(
         min_bond_min = m_lo if min_bond_min is None else min(min_bond_min, m_lo)
         min_bond_max = m_hi if min_bond_max is None else max(min_bond_max, m_hi)
 
-    def _record_single(d_break, d_form, d_sum, min_bond, kind, source, path_label, part, step):
+    def _record_single(
+        d_break,
+        d_form,
+        d_sum,
+        min_bond,
+        kind,
+        source,
+        path_label,
+        part,
+        step,
+        wall_bucket="retained",
+    ):
         nonlocal n_geometries_checked, n_warn_above_threshold
         nonlocal n_dissociated_captures, n_dissociated_restarts, first_dissociation
+        nonlocal n_wall_contacts_eq_restarts
+        nonlocal n_wall_contacts_discarded_captures, n_wall_contacts_discarded_restarts
         nonlocal n_wall_contacts_captures, n_wall_contacts_restarts
         _update_bounds(d_break, d_break, d_form, d_form, d_sum, d_sum, min_bond, min_bond)
         n_geometries_checked += 1
         if wall_r3 is not None and d_sum > wall_r3:
-            if kind == "capture":
-                n_wall_contacts_captures += 1
+            if wall_bucket == "eq":
+                n_wall_contacts_eq_restarts += 1
+            elif wall_bucket == "discarded":
+                if kind == "capture":
+                    n_wall_contacts_discarded_captures += 1
+                else:
+                    n_wall_contacts_discarded_restarts += 1
             else:
-                n_wall_contacts_restarts += 1
+                if kind == "capture":
+                    n_wall_contacts_captures += 1
+                else:
+                    n_wall_contacts_restarts += 1
         if min_bond > warn_min_bond:
             n_warn_above_threshold += 1
         if min_bond > max_min_bond:
@@ -772,12 +828,15 @@ def inspect_window_reactive_bonds(
                     "min_reactive_bond_A": round(float(min_bond), 6),
                 }
 
-    # 1. Equilibration boundary restart (eq.rst7) if present
+    # 1. Equilibration boundary restart (eq.rst7) if present:
+    #    scanned for dissociation history, while wall contacts are recorded in wall_contacts_eq_restarts only.
     eq_rst = wdir / "eq.rst7"
     if eq_rst.is_file():
         coords = read_rst7_coordinates(eq_rst)
         d_break, d_form, d_sum, min_bond = compute_reactive_bonds(coords, bond_indices_1based)
-        _record_single(d_break, d_form, d_sum, min_bond, "restart", "restart", eq_rst.name, 0, 0)
+        _record_single(
+            d_break, d_form, d_sum, min_bond, "restart", "restart", eq_rst.name, 0, 0, wall_bucket="eq"
+        )
 
     # Group valid production captures by part in ascending step order
     snaps_by_part: dict[int, list] = {}
@@ -788,6 +847,8 @@ def inspect_window_reactive_bonds(
     for prec in sorted(accepted_parts, key=lambda r: int(r["part"])):
         part_idx = int(prec["part"])
         tag = f"{part_idx:02d}"
+        part_start = prec.get("start_step")
+        part_end = prec.get("end_step")
 
         for rec in snaps_by_part.get(part_idx, []):
             d_break, d_form, d_sum, min_bond = compute_reactive_bonds(rec["pos"], bond_indices_1based)
@@ -795,6 +856,11 @@ def inspect_window_reactive_bonds(
             rec["d_form_A"] = d_form
             rec["d_sum_A"] = d_sum
             rec["min_reactive_bond_A"] = min_bond
+            is_retained_snap = (
+                min_retained_step is not None
+                and int(rec["md_step"]) >= int(min_retained_step)
+                and float(rec["time_ps"]) >= float(equil_ps) - 1e-12
+            )
             _record_single(
                 d_break,
                 d_form,
@@ -805,13 +871,14 @@ def inspect_window_reactive_bonds(
                 _rel(rec["dir"]),
                 part_idx,
                 rec["md_step"],
+                wall_bucket="retained" if is_retained_snap else "discarded",
             )
 
         nc_path = wdir / f"prod_part{tag}.nc"
         if nc_path.is_file():
-            for frame_offset, db_arr, df_arr, ds_arr, mb_arr in iter_netcdf_trajectory_bonds(
-                nc_path, bond_indices_1based
-            ):
+            nc_chunks = list(iter_netcdf_trajectory_bonds(nc_path, bond_indices_1based))
+            n_nc_total = sum(len(mb_arr) for _, _, _, _, mb_arr in nc_chunks)
+            for frame_offset, db_arr, df_arr, ds_arr, mb_arr in nc_chunks:
                 _update_bounds(
                     float(np.min(db_arr)),
                     float(np.max(db_arr)),
@@ -824,7 +891,24 @@ def inspect_window_reactive_bonds(
                 )
                 n_geometries_checked += int(len(mb_arr))
                 if wall_r3 is not None:
-                    n_wall_contacts_nc_frames += int(np.sum(ds_arr > wall_r3))
+                    hit_arr = ds_arr > wall_r3
+                    if np.any(hit_arr):
+                        if min_retained_step is None:
+                            n_wall_contacts_discarded_nc_frames += int(np.sum(hit_arr))
+                        elif part_start is not None and int(part_start) >= int(min_retained_step):
+                            n_wall_contacts_nc_frames += int(np.sum(hit_arr))
+                        elif part_end is not None and int(part_end) < int(min_retained_step):
+                            n_wall_contacts_discarded_nc_frames += int(np.sum(hit_arr))
+                        elif part_start is not None and part_end is not None and n_nc_total > 0:
+                            frame_idx = np.arange(frame_offset, frame_offset + len(ds_arr), dtype=np.float64) + 1.0
+                            frame_steps = float(part_start) + frame_idx * (
+                                float(int(part_end) - int(part_start)) / float(n_nc_total)
+                            )
+                            ret_mask = frame_steps >= float(min_retained_step) - 1e-9
+                            n_wall_contacts_nc_frames += int(np.sum(hit_arr & ret_mask))
+                            n_wall_contacts_discarded_nc_frames += int(np.sum(hit_arr & (~ret_mask)))
+                        else:
+                            n_wall_contacts_nc_frames += int(np.sum(hit_arr))
                 n_warn_above_threshold += int(np.sum(mb_arr > warn_min_bond))
                 bad_idx = np.flatnonzero(mb_arr > max_min_bond)
                 if bad_idx.size > 0:
@@ -846,6 +930,10 @@ def inspect_window_reactive_bonds(
         if part_rst.is_file():
             coords = read_rst7_coordinates(part_rst)
             d_break, d_form, d_sum, min_bond = compute_reactive_bonds(coords, bond_indices_1based)
+            is_retained_rst = (
+                min_retained_step is not None
+                and (part_end is None or int(part_end) >= int(min_retained_step))
+            )
             _record_single(
                 d_break,
                 d_form,
@@ -855,13 +943,19 @@ def inspect_window_reactive_bonds(
                 "restart",
                 part_rst.name,
                 part_idx,
-                prec.get("end_step"),
+                part_end,
+                wall_bucket="retained" if is_retained_rst else "discarded",
             )
 
     def _r6(val):
         return None if val is None else round(float(val), 6)
 
     n_dissociated_total = n_dissociated_captures + n_dissociated_restarts + n_dissociated_nc_frames
+    n_wall_contacts_discarded_geometries = (
+        n_wall_contacts_discarded_captures
+        + n_wall_contacts_discarded_restarts
+        + n_wall_contacts_discarded_nc_frames
+    )
     n_wall_contacts_geometries = (
         n_wall_contacts_captures + n_wall_contacts_restarts + n_wall_contacts_nc_frames
     )
@@ -880,6 +974,11 @@ def inspect_window_reactive_bonds(
         "n_dissociated_restarts": int(n_dissociated_restarts),
         "n_dissociated_nc_frames": int(n_dissociated_nc_frames),
         "n_dissociated_total": int(n_dissociated_total),
+        "wall_contacts_eq_restarts": int(n_wall_contacts_eq_restarts),
+        "wall_contacts_discarded_captures": int(n_wall_contacts_discarded_captures),
+        "wall_contacts_discarded_restarts": int(n_wall_contacts_discarded_restarts),
+        "wall_contacts_discarded_nc_frames": int(n_wall_contacts_discarded_nc_frames),
+        "wall_contacts_discarded_geometries_total": int(n_wall_contacts_discarded_geometries),
         "wall_contacts_captures": int(n_wall_contacts_captures),
         "wall_contacts_restarts": int(n_wall_contacts_restarts),
         "wall_contacts_nc_frames": int(n_wall_contacts_nc_frames),
@@ -1366,9 +1465,23 @@ def compute_cross_window_wall_contacts(
     k_harmonic: float,
     wall_r3_per_window: np.ndarray,
     bias_cutoff_kcal_mol: float = DEFAULT_WALL_CROSS_BIAS_CUTOFF_KCAL,
+    wall_k_amber: float = 0.0,
+    wall_width_a: float = 1.0,
+    temperature_k: float = 300.0,
+    boltzmann_tol: float = DEFAULT_WALL_BOLTZMANN_TOL,
     chunk_size: int = 16384,
 ) -> dict:
-    """Count (frame i, window j) pairs where ``s_i > r3_j`` and harmonic bias ``< bias_cutoff_kcal_mol``."""
+    """Count (frame i, window j) wall-contact pairs under both Boltzmann-weight and harmonic cutoffs.
+
+    For each pair ``(i, j)`` with ``s_i > r3_j``:
+      - ``delta_weight = exp(-u_harm_j / kT) * (1 - exp(-u_wall_j / kT))`` measures the exact
+        change in window ``j``'s Boltzmann factor caused by the flat-bottom wall potential.
+        Pairs with ``delta_weight > boltzmann_tol`` (default ``1e-8``) are counted in
+        ``n_significant_*``; distant pairs (e.g. reactant-edge vs TS windows with
+        ``u_harm >= 334 kcal/mol``) have ``delta_weight == 0`` to float64 precision.
+      - Pairs with ``u_harm < bias_cutoff_kcal_mol`` (default ``50 kcal/mol``) are also
+        reported for diagnostic parity, alongside raw unfiltered counts.
+    """
     n_frames_total = len(rc_arr)
     n_windows = len(centers)
     if n_frames_total == 0 or s_arr is None:
@@ -1377,8 +1490,15 @@ def compute_cross_window_wall_contacts(
             "n_frames": 0,
             "n_cross_pairs": 0,
             "n_cross_frames": 0,
+            "n_significant_pairs": 0,
+            "n_significant_frames": 0,
+            "n_significant_cross_pairs": 0,
+            "n_significant_cross_frames": 0,
+            "n_raw_cross_pairs": 0,
             "max_s_minus_r3_A": None,
+            "max_delta_boltzmann_weight": 0.0,
             "affected_windows": [],
+            "significant_affected_windows": [],
         }
 
     rc_f = np.asarray(rc_arr, dtype=np.float64)
@@ -1387,13 +1507,21 @@ def compute_cross_window_wall_contacts(
     cen = np.asarray(centers, dtype=np.float64)
     r3 = np.asarray(wall_r3_per_window, dtype=np.float64)
     win_cols = np.arange(n_windows, dtype=np.int64)[None, :]
+    kt = float(R_KCAL_MOL_K) * float(temperature_k)
 
     n_pairs = 0
     n_frames = 0
     n_cross_pairs = 0
     n_cross_frames = 0
+    n_sig_pairs = 0
+    n_sig_frames = 0
+    n_sig_cross_pairs = 0
+    n_sig_cross_frames = 0
+    n_raw_cross_pairs = 0
     max_excess = None
+    max_delta_w = 0.0
     affected_mask = np.zeros(n_windows, dtype=bool)
+    sig_affected_mask = np.zeros(n_windows, dtype=bool)
 
     for start in range(0, n_frames_total, chunk_size):
         end = min(n_frames_total, start + chunk_size)
@@ -1403,25 +1531,52 @@ def compute_cross_window_wall_contacts(
 
         u_harm = 0.5 * float(k_harmonic) * (rc_c[:, None] - cen[None, :]) ** 2
         excess = s_c[:, None] - r3[None, :]
-        hit = (excess > 0.0) & (u_harm < float(bias_cutoff_kcal_mol))
-        if np.any(hit):
-            n_pairs += int(np.sum(hit))
-            n_frames += int(np.sum(np.any(hit, axis=1)))
-            cross_hit = hit & (win_c[:, None] != win_cols)
-            if np.any(cross_hit):
-                n_cross_pairs += int(np.sum(cross_hit))
-                n_cross_frames += int(np.sum(np.any(cross_hit, axis=1)))
-            affected_mask |= np.any(hit, axis=0)
-            chunk_max = float(np.max(excess[hit]))
-            max_excess = chunk_max if max_excess is None else max(max_excess, chunk_max)
+        raw_hit = excess > 0.0
+        if np.any(raw_hit):
+            is_cross = win_c[:, None] != win_cols
+            n_raw_cross_pairs += int(np.sum(raw_hit & is_cross))
+
+            hit = raw_hit & (u_harm < float(bias_cutoff_kcal_mol))
+            if np.any(hit):
+                n_pairs += int(np.sum(hit))
+                n_frames += int(np.sum(np.any(hit, axis=1)))
+                cross_hit = hit & is_cross
+                if np.any(cross_hit):
+                    n_cross_pairs += int(np.sum(cross_hit))
+                    n_cross_frames += int(np.sum(np.any(cross_hit, axis=1)))
+                affected_mask |= np.any(hit, axis=0)
+                chunk_max = float(np.max(excess[hit]))
+                max_excess = chunk_max if max_excess is None else max(max_excess, chunk_max)
+
+            u_wall = eval_amber_upper_wall_kcal(s_c[:, None], r3[None, :], wall_k_amber, wall_width_a)
+            delta_w = np.exp(-u_harm / kt) * (-np.expm1(-u_wall / kt))
+            chunk_max_dw = float(np.max(delta_w[raw_hit]))
+            if chunk_max_dw > max_delta_w:
+                max_delta_w = chunk_max_dw
+            sig_hit = raw_hit & (delta_w > float(boltzmann_tol))
+            if np.any(sig_hit):
+                n_sig_pairs += int(np.sum(sig_hit))
+                n_sig_frames += int(np.sum(np.any(sig_hit, axis=1)))
+                sig_cross = sig_hit & is_cross
+                if np.any(sig_cross):
+                    n_sig_cross_pairs += int(np.sum(sig_cross))
+                    n_sig_cross_frames += int(np.sum(np.any(sig_cross, axis=1)))
+                sig_affected_mask |= np.any(sig_hit, axis=0)
 
     return {
         "n_pairs": int(n_pairs),
         "n_frames": int(n_frames),
         "n_cross_pairs": int(n_cross_pairs),
         "n_cross_frames": int(n_cross_frames),
+        "n_significant_pairs": int(n_sig_pairs),
+        "n_significant_frames": int(n_sig_frames),
+        "n_significant_cross_pairs": int(n_sig_cross_pairs),
+        "n_significant_cross_frames": int(n_sig_cross_frames),
+        "n_raw_cross_pairs": int(n_raw_cross_pairs),
         "max_s_minus_r3_A": None if max_excess is None else round(float(max_excess), 6),
+        "max_delta_boltzmann_weight": float(max_delta_w),
         "affected_windows": np.flatnonzero(affected_mask).astype(int).tolist(),
+        "significant_affected_windows": np.flatnonzero(sig_affected_mask).astype(int).tolist(),
     }
 
 
@@ -1606,7 +1761,17 @@ def extract(args):
                 f"window {w} ({win_tag}): rejected {len(incomplete_caps)} incomplete/unaccepted capture(s)"
             )
 
-        # Evaluate reactive-bond integrity across eq/prod restarts, all captures, and .nc trajectories
+        frac_cut = int(math.floor(args.equil_frac * n_total))
+        time_mask = dump["time_ps"] >= args.equil_ps - 1e-12
+        idx_mask = np.arange(n_total) >= frac_cut
+        keep_mask = time_mask & idx_mask
+        n_discarded = int(np.sum(~keep_mask))
+        rc_post = dump["rc"][keep_mask]
+        steps_post = dump["global_step"][keep_mask]
+        min_retained_step = int(steps_post[0]) if len(steps_post) > 0 else None
+
+        # Evaluate reactive-bond integrity across eq/prod restarts, all captures, and .nc trajectories.
+        # Full dissociation history includes eq/discarded frames; wall contacts are separated by phase.
         wall_r3_w = float(wall_cfg["r3_per_window"][w]) if wall_cfg["enabled"] else None
         integrity = inspect_window_reactive_bonds(
             wdir,
@@ -1616,6 +1781,8 @@ def extract(args):
             max_min_bond=max_min_bond,
             warn_min_bond=warn_min_bond,
             wall_r3=wall_r3_w,
+            min_retained_step=min_retained_step,
+            equil_ps=float(args.equil_ps),
         )
         if integrity["n_dissociated_total"] > 0:
             dissociated_windows.append(int(w))
@@ -1626,14 +1793,6 @@ def extract(args):
                 f"exceeded warn_min_bond={warn_min_bond:.2f} A "
                 f"(max min_reactive_bond={integrity['min_reactive_bond_max_A']:.4f} A)"
             )
-
-        frac_cut = int(math.floor(args.equil_frac * n_total))
-        time_mask = dump["time_ps"] >= args.equil_ps - 1e-12
-        idx_mask = np.arange(n_total) >= frac_cut
-        keep_mask = time_mask & idx_mask
-        n_discarded = int(np.sum(~keep_mask))
-        rc_post = dump["rc"][keep_mask]
-        steps_post = dump["global_step"][keep_mask]
 
         if len(rc_post) == 0:
             empty_windows.append(int(w))
@@ -1668,6 +1827,7 @@ def extract(args):
             wall_s_max_post = float(np.max(s_post))
             if wall_r3_w is not None:
                 n_wc_all_incl_eq = int(np.sum(s_all_dump > wall_r3_w))
+                n_wc_discarded = int(np.sum(s_all_dump[~keep_mask] > wall_r3_w))
                 n_wc_post = int(np.sum(s_post > wall_r3_w))
                 n_wc_decorr = int(np.sum(s_decorr > wall_r3_w))
                 frac_wc_post = float(n_wc_post) / float(len(s_post))
@@ -1676,6 +1836,7 @@ def extract(args):
                 wall_contact_fraction_per_window[w] = frac_wc_post
             else:
                 n_wc_all_incl_eq = 0
+                n_wc_discarded = 0
                 n_wc_post = 0
                 n_wc_decorr = 0
                 frac_wc_post = 0.0
@@ -1683,6 +1844,7 @@ def extract(args):
             has_s_windows.append(False)
             wall_s_max_post = integrity["d_sum_max_A"]
             n_wc_all_incl_eq = 0
+            n_wc_discarded = 0
             n_wc_post = 0
             n_wc_decorr = 0
             frac_wc_post = 0.0
@@ -1865,6 +2027,7 @@ def extract(args):
                 "wall_r3_A": None if wall_r3_w is None else round(float(wall_r3_w), 6),
                 "wall_s_max_A": None if wall_s_max_post is None else round(float(wall_s_max_post), 6),
                 "wall_contacts_dumpave": int(n_wc_post),
+                "wall_contacts_discarded_dumpave": int(n_wc_discarded),
                 "wall_contacts_dumpave_incl_equil": int(n_wc_all_incl_eq),
                 "wall_contacts_retained": int(n_wc_decorr),
                 "wall_contact_fraction": round(float(frac_wc_post), 8),
@@ -1967,6 +2130,10 @@ def extract(args):
             k_harmonic,
             wall_cfg["r3_per_window"],
             bias_cutoff_kcal_mol=DEFAULT_WALL_CROSS_BIAS_CUTOFF_KCAL,
+            wall_k_amber=float(wall_cfg["k_amber"]),
+            wall_width_a=float(wall_cfg["width_A"]),
+            temperature_k=float(temperature_k),
+            boltzmann_tol=DEFAULT_WALL_BOLTZMANN_TOL,
         )
         cw_decorr = compute_cross_window_wall_contacts(
             decorr_rc,
@@ -1976,48 +2143,83 @@ def extract(args):
             k_harmonic,
             wall_cfg["r3_per_window"],
             bias_cutoff_kcal_mol=DEFAULT_WALL_CROSS_BIAS_CUTOFF_KCAL,
+            wall_k_amber=float(wall_cfg["k_amber"]),
+            wall_width_a=float(wall_cfg["width_A"]),
+            temperature_k=float(temperature_k),
+            boltzmann_tol=DEFAULT_WALL_BOLTZMANN_TOL,
         )
         wall_cross_window_contacts = {
             "bias_cutoff_kcal_mol": float(DEFAULT_WALL_CROSS_BIAS_CUTOFF_KCAL),
+            "boltzmann_tol": float(DEFAULT_WALL_BOLTZMANN_TOL),
             "n_pairs_full": cw_full["n_pairs"],
             "n_frames_full": cw_full["n_frames"],
             "n_cross_window_pairs_full": cw_full["n_cross_pairs"],
             "n_cross_window_frames_full": cw_full["n_cross_frames"],
+            "n_significant_pairs_full": cw_full["n_significant_pairs"],
+            "n_significant_frames_full": cw_full["n_significant_frames"],
+            "n_significant_cross_window_pairs_full": cw_full["n_significant_cross_pairs"],
+            "n_significant_cross_window_frames_full": cw_full["n_significant_cross_frames"],
+            "n_raw_cross_window_pairs_full": cw_full["n_raw_cross_pairs"],
             "n_pairs_decorr": cw_decorr["n_pairs"],
             "n_frames_decorr": cw_decorr["n_frames"],
             "n_cross_window_pairs_decorr": cw_decorr["n_cross_pairs"],
             "n_cross_window_frames_decorr": cw_decorr["n_cross_frames"],
+            "n_significant_pairs_decorr": cw_decorr["n_significant_pairs"],
+            "n_significant_cross_window_pairs_decorr": cw_decorr["n_significant_cross_pairs"],
             "max_s_minus_r3_A": cw_full["max_s_minus_r3_A"],
+            "max_delta_boltzmann_weight": cw_full["max_delta_boltzmann_weight"],
             "affected_windows": cw_full["affected_windows"],
+            "significant_affected_windows": cw_full["significant_affected_windows"],
         }
-        if cw_full["n_pairs"] > 0:
+        if cw_full["n_significant_pairs"] > 0 or cw_full["n_pairs"] > 0:
             warnings_list.append(
-                f"Sum-wall contact check ({phase}): {cw_full['n_pairs']} (frame, window) pair(s) "
-                f"across {cw_full['n_frames']} full-trajectory frame(s) "
-                f"({cw_full['n_cross_pairs']} cross-window pair(s)) had s > r3_j with harmonic bias "
-                f"< {DEFAULT_WALL_CROSS_BIAS_CUTOFF_KCAL:.1f} kcal/mol "
-                f"(affected windows={cw_full['affected_windows']}, "
-                f"max s - r3 = {cw_full['max_s_minus_r3_A']:.4f} A)"
+                f"Sum-wall contact check ({phase}): {cw_full['n_significant_pairs']} Boltzmann-significant "
+                f"pair(s) (delta_weight > {DEFAULT_WALL_BOLTZMANN_TOL:.0e}, "
+                f"{cw_full['n_significant_cross_pairs']} cross-window) and {cw_full['n_pairs']} pair(s) "
+                f"below {DEFAULT_WALL_CROSS_BIAS_CUTOFF_KCAL:.1f} kcal/mol "
+                f"({cw_full['n_cross_pairs']} cross-window, {cw_full['n_raw_cross_pairs']} raw unfiltered) "
+                f"(significant windows={cw_full['significant_affected_windows']}, "
+                f"max delta_weight={cw_full['max_delta_boltzmann_weight']:.3e})"
             )
     else:
         wall_cross_window_contacts = {
             "bias_cutoff_kcal_mol": float(DEFAULT_WALL_CROSS_BIAS_CUTOFF_KCAL),
+            "boltzmann_tol": float(DEFAULT_WALL_BOLTZMANN_TOL),
             "n_pairs_full": 0,
             "n_frames_full": 0,
             "n_cross_window_pairs_full": 0,
             "n_cross_window_frames_full": 0,
+            "n_significant_pairs_full": 0,
+            "n_significant_frames_full": 0,
+            "n_significant_cross_window_pairs_full": 0,
+            "n_significant_cross_window_frames_full": 0,
+            "n_raw_cross_window_pairs_full": 0,
             "n_pairs_decorr": 0,
             "n_frames_decorr": 0,
             "n_cross_window_pairs_decorr": 0,
             "n_cross_window_frames_decorr": 0,
+            "n_significant_pairs_decorr": 0,
+            "n_significant_cross_window_pairs_decorr": 0,
             "max_s_minus_r3_A": None,
+            "max_delta_boltzmann_weight": 0.0,
             "affected_windows": [],
+            "significant_affected_windows": [],
         }
 
-    # Evaluate wall-contact gate BEFORE creating outdir or writing any output files
+    # Evaluate wall-contact gate BEFORE creating outdir or writing any output files.
+    # Only retained post-equilibration own-window contacts and Boltzmann-significant cross-window
+    # contacts gate plain 1D WHAM; eq.rst7 and discarded pre-equilibration contacts are tracked
+    # separately and do NOT trip production refusal.
     total_dumpave_contacts = int(np.sum(wall_contacts_per_window))
     total_retained_contacts = int(np.sum(wall_retained_contacts_per_window))
     total_geom_contacts = int(sum(r["wall_contacts_geometries_total"] for r in per_window_stats))
+    total_eq_contacts = int(sum(r["wall_contacts_eq_restarts"] for r in per_window_stats))
+    total_discarded_dumpave_contacts = int(
+        sum(r["wall_contacts_discarded_dumpave"] for r in per_window_stats)
+    )
+    total_discarded_geom_contacts = int(
+        sum(r["wall_contacts_discarded_geometries_total"] for r in per_window_stats)
+    )
     own_wall_contact_windows = [
         int(r["window_id"])
         for r in per_window_stats
@@ -2032,7 +2234,7 @@ def extract(args):
     wall_contact_windows = (
         sorted(
             set(own_wall_contact_windows)
-            | set(int(w) for w in wall_cross_window_contacts["affected_windows"])
+            | set(int(w) for w in wall_cross_window_contacts["significant_affected_windows"])
         )
         if wall_cfg["enabled"]
         else []
@@ -2041,7 +2243,7 @@ def extract(args):
         wall_cfg["enabled"]
         and (
             len(own_wall_contact_windows) > 0
-            or int(wall_cross_window_contacts["n_pairs_full"]) > 0
+            or int(wall_cross_window_contacts["n_significant_cross_window_pairs_full"]) > 0
         )
     )
     if wall_affected:
@@ -2068,8 +2270,8 @@ def extract(args):
             f"dumpave_contacts={total_dumpave_contacts}, "
             f"retained_contacts={total_retained_contacts}, "
             f"geometry_contacts={total_geom_contacts}, "
-            f"cross_window_pairs={wall_cross_window_contacts['n_cross_window_pairs_full']}, "
-            f"total_wall_pairs={wall_cross_window_contacts['n_pairs_full']}"
+            f"significant_cross_window_pairs={wall_cross_window_contacts['n_significant_cross_window_pairs_full']}, "
+            f"max_delta_boltzmann_weight={wall_cross_window_contacts['max_delta_boltzmann_weight']:.3e}"
             + (f"; per-window: {'; '.join(win_wall_details)}" if win_wall_details else "")
         )
         if args.ensemble == "production":
@@ -2237,6 +2439,9 @@ def extract(args):
         "wall_contacts_per_window": [int(x) for x in wall_contacts_per_window],
         "wall_retained_contacts_per_window": [int(x) for x in wall_retained_contacts_per_window],
         "wall_contact_fraction_per_window": [round(float(x), 8) for x in wall_contact_fraction_per_window],
+        "wall_contacts_total_eq": total_eq_contacts,
+        "wall_contacts_total_discarded_dumpave": total_discarded_dumpave_contacts,
+        "wall_contacts_total_discarded_geometries": total_discarded_geom_contacts,
         "wall_contacts_total_dumpave": total_dumpave_contacts,
         "wall_contacts_total_retained": total_retained_contacts,
         "wall_contacts_total_geometries": total_geom_contacts,

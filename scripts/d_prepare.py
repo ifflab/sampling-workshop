@@ -1720,6 +1720,7 @@ def prepare(args):
         return d_txt, w_r3, w_r4
 
     rendered_disang = {w: _render_window_disang(w) for w in win_indices}
+    preserved_disang_bytes: dict[tuple[str, int], bytes] = {}
 
     if outdir.is_dir():
         win_dir_re = re.compile(r"^w(\d+)$")
@@ -1742,27 +1743,39 @@ def prepare(args):
             if not wdir_chk.is_dir():
                 continue
             done_files = []
-            eq_done_p = wdir_chk / "eq_done.json"
-            if eq_done_p.is_file():
-                done_files.append(eq_done_p)
+            for marker_name in ("min_done.json", "eq_done.json"):
+                marker_p = wdir_chk / marker_name
+                if marker_p.is_file():
+                    done_files.append(marker_p)
             done_files.extend(sorted(p for p in wdir_chk.glob("part*_done.json") if p.is_file()))
-            if not done_files:
-                continue
 
             disang_txt = (
                 rendered_disang[w_idx][0]
                 if w_idx in rendered_disang
                 else _render_window_disang(w_idx)[0]
             )
-            new_sha = hashlib.sha256(disang_txt.encode("utf-8")).hexdigest()
+            lf_bytes = disang_txt.encode("utf-8")
+            lf_sha = hashlib.sha256(lf_bytes).hexdigest()
             existing_disang = wdir_chk / "disang.rst"
+
+            # Preserve exact on-disk bytes (e.g. legacy CRLF on Windows) when semantically identical,
+            # so resuming an existing run keeps its original disang_sha256 intact.
+            expected_sha = lf_sha
             if existing_disang.is_file():
-                old_sha = sha256_file(existing_disang)
-                if old_sha != new_sha:
+                existing_bytes = existing_disang.read_bytes()
+                existing_sha = hashlib.sha256(existing_bytes).hexdigest()
+                if existing_bytes.replace(b"\r\n", b"\n") == lf_bytes:
+                    preserved_disang_bytes[(ph, w_idx)] = existing_bytes
+                    expected_sha = existing_sha
+                elif done_files:
                     reprepare_conflicts.append(
-                        f"{ph}/w{w_idx:02d}: existing disang.rst ({old_sha[:12]}...) != "
-                        f"newly rendered disang.rst ({new_sha[:12]}...)"
+                        f"{ph}/w{w_idx:02d}: existing disang.rst ({existing_sha[:12]}...) != "
+                        f"newly rendered disang.rst ({lf_sha[:12]}...)"
                     )
+
+            if not done_files:
+                continue
+
             for done_p in done_files:
                 try:
                     done_data = json.loads(done_p.read_text(encoding="utf-8"))
@@ -1777,20 +1790,21 @@ def prepare(args):
                     )
                     continue
                 rec_sha = done_data.get("disang_sha256")
-                if rec_sha and str(rec_sha) != new_sha:
+                if not rec_sha:
+                    reprepare_conflicts.append(
+                        f"{ph}/w{w_idx:02d}/{done_p.name}: missing disang_sha256 (unknown provenance; "
+                        "cannot verify existing min/eq/part restart matches current disang.rst)"
+                    )
+                elif str(rec_sha) != expected_sha:
                     reprepare_conflicts.append(
                         f"{ph}/w{w_idx:02d}/{done_p.name}: recorded disang_sha256={str(rec_sha)[:12]}... "
-                        f"!= newly rendered disang.rst ({new_sha[:12]}...)"
-                    )
-                elif not rec_sha and not existing_disang.is_file():
-                    reprepare_conflicts.append(
-                        f"{ph}/w{w_idx:02d}/{done_p.name}: missing disang_sha256 and existing disang.rst is absent"
+                        f"!= expected disang.rst ({expected_sha[:12]}...)"
                     )
 
         if reprepare_conflicts:
             raise ValueError(
-                "Refusing to re-prepare existing run directory with modified restraint/wall "
-                "parameters while completed eq/production part(s) exist ("
+                "Refusing to re-prepare existing run directory with modified or unverifiable "
+                "restraint/wall provenance while completed min/eq/production part(s) exist ("
                 + "; ".join(reprepare_conflicts)
                 + "). Use a fresh --outdir and --run-id when changing the sampling Hamiltonian/restraints."
             )
@@ -1850,7 +1864,8 @@ def prepare(args):
             rst7_src = init_rst7_map[(phase, w)] if init_dir is not None else default_rst7
 
             disang_text, wall_r3, wall_r4 = rendered_disang[w]
-            (wdir / "disang.rst").write_text(disang_text, encoding="utf-8")
+            disang_bytes = preserved_disang_bytes.get((phase, w), disang_text.encode("utf-8"))
+            (wdir / "disang.rst").write_bytes(disang_bytes)
             (wdir / "orc_job.tpl").write_text("! EnGrad\n", encoding="utf-8")
             (wdir / "min.in").write_text(
                 format_min_in(phase, rc_info["residue_name"], args.min_steps, args.cut, args.qmcut),
