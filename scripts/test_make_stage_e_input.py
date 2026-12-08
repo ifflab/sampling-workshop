@@ -133,6 +133,49 @@ def main():
     _, w = mk.build(f, m, None, CENTERS, KAPPA, "random")
     check("window/rc inconsistency warns", any("index into --centers" in x for x in w))
 
+    # 5b. stage C readers and the reference-energy (same frame) checks
+    with tempfile.TemporaryDirectory() as tmp:
+        f, m, p = water_data(4)
+        with open(os.path.join(tmp, "mace_frames.csv"), "w") as fh:
+            fh.write("frame_id,phase,rc_A,n_atoms,reference_energy_eV,predicted_energy_eV,energy_error_eV\n")
+            for fid, r in m.items():
+                ref = f[int(fid[1:])]["info"]["energy_vac"]
+                fh.write(f"{fid},water,{f[int(fid[1:])]['info']['rc']},14,{ref},{r['e_vac_mace']},{r['e_vac_mace'] - ref}\n")
+        import json
+        frames_json = [{"frame_id": fid, "rc_A": f[int(fid[1:])]["info"]["rc"], "n_mm_sites": int(r["n_pc"]),
+                        "reference_eV": f[int(fid[1:])]["info"]["e_int"], "predicted_eV": r["e_int_emle"]}
+                       for fid, r in m.items()]
+        with open(os.path.join(tmp, "emle.json"), "w") as fh:
+            json.dump({"frames": frames_json}, fh)
+        t1 = mk.read_mace_csv(os.path.join(tmp, "mace_frames.csv"))
+        t2 = mk.read_emle_json(os.path.join(tmp, "emle.json"))
+        merged = mk.merge_tables(t1, t2)
+        out2, _ = mk.build(f, merged, p, CENTERS[:4], KAPPA, "random")
+        out1, _ = mk.build(f, m, p, CENTERS[:4], KAPPA, "random")
+        check("stage C readers give the same dE as the plain table", np.allclose(out2["dE"], out1["dE"], atol=1e-9))
+        bad = {k: dict(v) for k, v in merged.items()}
+        bad["w1"]["ref_e_vac"] += 0.001
+        check("MACE table evaluated against another E_vac refused", raises(lambda: mk.build(f, bad, p, CENTERS[:4], KAPPA, "random"), "not the same frame"))
+        bad = {k: dict(v) for k, v in merged.items()}
+        bad["w2"]["ref_e_int"] -= 0.001
+        check("EMLE report evaluated against another e_int refused", raises(lambda: mk.build(f, bad, p, CENTERS[:4], KAPPA, "random"), "not the same frame"))
+        t3 = {k: dict(v) for k, v in t2.items()}
+        t3["w0"]["rc"] += 0.3
+        check("tables that disagree on rc refused", raises(lambda: mk.merge_tables(t1, t3), "differs between the tables"))
+        b2_io.write_extxyz(os.path.join(tmp, "water.extxyz"), f)
+        b2_io.save_pc(os.path.join(tmp, "water_pc.npz"), list(p), [p[k][0] for k in p], [p[k][1] for k in p])
+        common = ["--out", os.path.join(tmp, "o.npz"), "--centers", "-2.0", "1.6", "37", "--kappa", "20",
+                  "--selection", "random"]
+        lab = os.path.join(tmp, "water.extxyz")
+        rc_ok = mk.main([lab, "--mace-csv", os.path.join(tmp, "mace_frames.csv"),
+                         "--emle-json", os.path.join(tmp, "emle.json")] + common)
+        d2 = np.load(os.path.join(tmp, "o.npz"), allow_pickle=False)
+        check("CLI with the stage C files exits 0 and matches the plain table",
+              rc_ok == 0 and np.allclose(d2["dE"], out1["dE"], atol=1e-9))
+        check("CLI without any ML table exits 1", mk.main([lab] + common) == 1)
+        check("CLI with MACE csv only on water frames exits 1 (e_int_emle missing)",
+              mk.main([lab, "--mace-csv", os.path.join(tmp, "mace_frames.csv")] + common) == 1)
+
     # 6. end to end: files -> CLI -> npz -> reweight.window_corrections
     with tempfile.TemporaryDirectory() as tmp:
         f, m, p = water_data()

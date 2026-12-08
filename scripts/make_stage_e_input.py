@@ -13,6 +13,9 @@ number of charges in the B2 sidecar must equal the one EMLE used (column n_pc).
 
 Inputs
   labels   B2 output data/<name>.extxyz (eV; one phase per file)
+  --mace-csv / --emle-json  the stage C outputs (c_mace_eval.py, c_emle.py) read directly; they
+           carry the reference energies they were evaluated against, which are compared with the
+           labels (same frame, 1e-5 eV).
   --ml     CSV (or .npz) with columns  frame_id, e_vac_mace [, e_int_emle, n_pc, rc]  in eV.
            e_int_emle and n_pc are required for water frames. rc, if given, is compared
            with the label's rc (must agree to 1e-3 A).
@@ -40,6 +43,7 @@ import b2_io  # noqa: E402
 HARTREE_TO_EV = b2_io.HARTREE_TO_EV
 EV_TO_KCAL = 23.06054801  # 96.485332123 kJ/mol per eV / 4.184 kJ/kcal (CODATA 2018)
 RC_TOL = 1e-3  # A
+REF_TOL = 1e-5  # eV, reference energies in the ML table vs the labels
 WINDOW_DRIFT_WARN = 0.2  # A between a window's mean rc and its centre
 
 
@@ -63,6 +67,57 @@ def read_ml_table(path):
                 raise InputError(f"duplicate frame_id {fid} in the ML table")
             table[fid] = {k: (float(v) if v not in ("", None) else None) for k, v in row.items()}
     return table
+
+
+def read_mace_csv(path):
+    """Stage C `mace_frames.csv` (c_mace_eval.py) -> ML-table rows.
+
+    predicted_energy_eV -> e_vac_mace; reference_energy_eV -> ref_e_vac (same-frame check);
+    rc_A -> rc.
+    """
+    table = {}
+    with open(path, newline="") as fh:
+        for row in csv.DictReader(fh):
+            fid = row["frame_id"]
+            if fid in table:
+                raise InputError(f"duplicate frame_id {fid} in {os.path.basename(path)}")
+            table[fid] = {"e_vac_mace": float(row["predicted_energy_eV"]),
+                          "ref_e_vac": float(row["reference_energy_eV"]),
+                          "rc": float(row["rc_A"])}
+    return table
+
+
+def read_emle_json(path):
+    """Stage C EMLE report (c_emle.py) -> ML-table rows for water frames.
+
+    predicted_eV (static + induced) -> e_int_emle; reference_eV -> ref_e_int (same-frame check);
+    n_mm_sites -> n_pc; rc_A -> rc.
+    """
+    import json
+    with open(path) as fh:
+        report = json.load(fh)
+    table = {}
+    for row in report["frames"]:
+        fid = str(row["frame_id"])
+        if fid in table:
+            raise InputError(f"duplicate frame_id {fid} in {os.path.basename(path)}")
+        table[fid] = {"e_int_emle": float(row["predicted_eV"]), "ref_e_int": float(row["reference_eV"]),
+                      "n_pc": float(row["n_mm_sites"]), "rc": float(row["rc_A"])}
+    return table
+
+
+def merge_tables(*tables):
+    """Merge per-frame rows from several tables; a key given twice must agree."""
+    merged = {}
+    for table in tables:
+        for fid, row in table.items():
+            dst = merged.setdefault(fid, {})
+            for k, v in row.items():
+                if k in dst and v is not None and dst[k] is not None and abs(v - dst[k]) > 1e-9:
+                    raise InputError(f"{fid}: {k} differs between the tables ({dst[k]} vs {v})")
+                if dst.get(k) is None:
+                    dst[k] = v
+    return merged
 
 
 def build(frames, ml, pc=None, centers=None, kappa=None, selection="unknown", skip_pc_check=False):
@@ -105,10 +160,16 @@ def build(frames, ml, pc=None, centers=None, kappa=None, selection="unknown", sk
         if row.get("rc") is not None and abs(row["rc"] - rc[k]) > RC_TOL:
             raise InputError(f"{fid}: rc differs between labels ({rc[k]:.4f}) and ML table ({row['rc']:.4f}):"
                              " not the same geometry")
+        if row.get("ref_e_vac") is not None and abs(row["ref_e_vac"] - float(info["energy_vac"])) > REF_TOL:
+            raise InputError(f"{fid}: the ML table was evaluated against a different E_vac "
+                             f"({row['ref_e_vac']:.8f} vs {float(info['energy_vac']):.8f} eV): not the same frame")
         d_vac[k] = float(info["energy_vac"]) - row["e_vac_mace"]
         if phase == "water":
             if row.get("e_int_emle") is None:
                 raise InputError(f"{fid}: e_int_emle missing (required for water)")
+            if row.get("ref_e_int") is not None and abs(row["ref_e_int"] - float(info["e_int"])) > REF_TOL:
+                raise InputError(f"{fid}: the EMLE report was evaluated against a different e_int "
+                                 f"({row['ref_e_int']:.8f} vs {float(info['e_int']):.8f} eV): not the same frame")
             d_int[k] = float(info["e_int"]) - row["e_int_emle"]
 
     pc_check = "not applicable (gas)"
@@ -160,7 +221,9 @@ def build(frames, ml, pc=None, centers=None, kappa=None, selection="unknown", sk
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("labels")
-    p.add_argument("--ml", required=True)
+    p.add_argument("--ml", default=None, help="CSV/npz table (see above)")
+    p.add_argument("--mace-csv", default=None, help="stage C mace_frames.csv (c_mace_eval.py)")
+    p.add_argument("--emle-json", default=None, help="stage C EMLE report (c_emle.py), water only")
     p.add_argument("--pc", default=None)
     p.add_argument("--out", required=True)
     p.add_argument("--centers", type=float, nargs=3, metavar=("LO", "HI", "N"), required=True)
@@ -179,7 +242,12 @@ def main(argv=None):
                           else args.labels) + "_pc.npz"
     pc = b2_io.load_pc(pc_path) if os.path.exists(pc_path) else None
     try:
-        out, warnings = build(frames, read_ml_table(args.ml), pc, centers, args.kappa,
+        tables = [read_ml_table(args.ml)] if args.ml else []
+        tables += [read_mace_csv(args.mace_csv)] if args.mace_csv else []
+        tables += [read_emle_json(args.emle_json)] if args.emle_json else []
+        if not tables:
+            raise InputError("give --ml, or --mace-csv (and --emle-json for water)")
+        out, warnings = build(frames, merge_tables(*tables), pc, centers, args.kappa,
                               args.selection, args.skip_pc_check)
     except InputError as exc:
         sys.stderr.write(f"ERROR: {exc}\n")
