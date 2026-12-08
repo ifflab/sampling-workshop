@@ -49,10 +49,13 @@ selection, ensemble, run_id, pc_check, snapshot_check, n_per_window`. Pickles ar
 mixed phase or reference level; a frame without ML prediction; `selected = 0`; `window_id` outside the
 centres; `rc` or the reference energies in the ML table differing from the labels (not the same frame);
 EMLE and B2 using a different number of MM charges; a `snapshot_sha256` that does not match the ordered
-atoms/coordinates (and MM charges/positions) of the label; non-finite energies; duplicate IDs.
+atoms/coordinates (and MM charges/positions) of the label; non-finite energies; duplicate IDs; **more than
+one MACE model digest in the input** (`mace_model_sha256` column of the stage C table and/or
+`--mace-model-sha256`; two different models, e.g. v1 and v2, must never be mixed in one reweighting).
 `--ensemble production` additionally needs `--run-id`, refuses `b1*` source IDs and requires
 `snapshot_sha256` for every frame (use `make_stage_e_input.snapshot_digest`, serialisation in its
-docstring). Everything else is `--ensemble diagnostic`: marked in the output and by a banner in `reweight.py`.
+docstring) and the MACE model digest (column in the stage C table, or `--mace-model-sha256` from the stage D
+manifest); it is stored as `mace_model_sha256` in the output. Everything else is `--ensemble diagnostic`: marked in the output and by a banner in `reweight.py`.
 
 ## Reading the output
 * `barrier` is NaN ("UNAVAILABLE") unless every bin in the TS window and from the reactant minimum up to

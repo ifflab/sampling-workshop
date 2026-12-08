@@ -17,6 +17,8 @@ import make_stage_e_input as mk  # noqa: E402
 import pmf  # noqa: E402
 import reweight  # noqa: E402
 
+H1 = "a" * 64  # a stand-in MACE model digest
+
 CENTERS = np.linspace(-2.0, 1.6, 37)
 KAPPA = 20.0
 LEVEL = "r2SCAN-3c / ORCA 6.1.0"
@@ -75,7 +77,8 @@ def main():
     want = np.array([(-100.0 + 0.001 * k) - ml[f"g{k}"]["e_vac_mace"] for k in range(40)]) * 23.06054801
     check("gas dE matches the hand-computed value", np.allclose(out["dE"], want, atol=1e-9))
     check("only the diagnostic/digest notices for a random-subset gas set",
-          all(("DIAGNOSTIC" in w or "snapshot digest" in w) for w in warns) and len(warns) == 2)
+          all(("DIAGNOSTIC" in w or "snapshot digest" in w or "MACE model digest" in w) for w in warns)
+          and len(warns) == 3)
     check("window indices and counts", out["n_per_window"].sum() == 40 and out["window"][5] == 5)
 
     # 3. water dE = both brackets
@@ -207,19 +210,20 @@ def main():
     f, m, p = water_data(4)
     dig = {fid: mk.snapshot_digest([6], f[k]["pos"], *p[fid]) for k, fid in enumerate(p)}
     md = {fid: {**m[fid], "snapshot_sha256": dig[fid]} for fid in m}
-    o, w = mk.build(f, md, p, CENTERS, KAPPA, "random", ensemble="production", run_id="stage-d-run-1")
+    o, w = mk.build(f, md, p, CENTERS, KAPPA, "random", ensemble="production", run_id="stage-d-run-1",
+                     mace_model_sha256=H1)
     check("production with run id and verified digests accepted",
           str(o["ensemble"]) == "production" and str(o["snapshot_check"]) == "passed (4/4)"
           and not any("DIAGNOSTIC" in x for x in w))
     check("production without a run id refused",
           raises(lambda: mk.build(f, md, p, CENTERS, KAPPA, "random", ensemble="production"), "--run-id"))
     check("production without digests refused",
-          raises(lambda: mk.build(f, m, p, CENTERS, KAPPA, "random", ensemble="production", run_id="r"),
+          raises(lambda: mk.build(f, m, p, CENTERS, KAPPA, "random", ensemble="production", run_id="r", mace_model_sha256=H1),
                  "snapshot_sha256 for every frame"))
     fb1 = [dict(fr, info=dict(fr["info"])) for fr in f]
     fb1[1]["info"]["source_id"] = "B1_water_w12"
     check("B1-labelled frame offered as production refused (fixture)",
-          raises(lambda: mk.build(fb1, md, p, CENTERS, KAPPA, "random", ensemble="production", run_id="r"),
+          raises(lambda: mk.build(fb1, md, p, CENTERS, KAPPA, "random", ensemble="production", run_id="r", mace_model_sha256=H1),
                  "stage B1"))
     o, w = mk.build(fb1, md, p, CENTERS, KAPPA, "random", ensemble="diagnostic")
     check("the same B1 frames are accepted as diagnostic, marked as such",
@@ -246,6 +250,29 @@ def main():
         np.savez(os.path.join(tmp, "dup.npz"), frame_id=np.array(["a", "a"]), e_vac_mace=np.array([1.0, 2.0]))
         check("duplicate IDs in an npz ML table refused",
               raises(lambda: mk.read_ml_table(os.path.join(tmp, "dup.npz")), "duplicate"))
+
+    # one vacuum Hamiltonian per input (model digest = identity): v1 and v2 never meet
+    H2 = "b" * 64
+    md_mixed = {k: dict(v, mace_model_sha256=(H1 if i % 2 else H2)) for i, (k, v) in enumerate(md.items())}
+    check("two MACE model digests in one input refused",
+          raises(lambda: mk.build(f, md_mixed, p, CENTERS, KAPPA, "random", ensemble="diagnostic"),
+                 "more than one MACE model digest"))
+    md_stamped = {k: dict(v, mace_model_sha256=H1) for k, v in md.items()}
+    check("a stamp that disagrees with the table digest refused",
+          raises(lambda: mk.build(f, md_stamped, p, CENTERS, KAPPA, "random", ensemble="diagnostic",
+                                  mace_model_sha256=H2), "more than one MACE model digest"))
+    o, w = mk.build(f, md_stamped, p, CENTERS, KAPPA, "random", ensemble="production", run_id="r",
+                    mace_model_sha256=H1)
+    check("matching table digest and stamp accepted and recorded", str(o["mace_model_sha256"]) == H1)
+    check("production without any model digest refused",
+          raises(lambda: mk.build(f, md, p, CENTERS, KAPPA, "random", ensemble="production", run_id="r"),
+                 "needs the MACE model digest"))
+    check("malformed model digest refused",
+          raises(lambda: mk.build(f, md, p, CENTERS, KAPPA, "random", ensemble="diagnostic",
+                                  mace_model_sha256="deadbeef"), "64-digit"))
+    o, w = mk.build(f, md, p, CENTERS, KAPPA, "random", ensemble="diagnostic")
+    check("diagnostic without a digest warns and records an empty digest",
+          str(o["mace_model_sha256"]) == "" and any("vacuum Hamiltonian is not identified" in x for x in w))
 
     # 8. --rc-json (stage A schema, announced in #12) and the stored temperature
     import json
