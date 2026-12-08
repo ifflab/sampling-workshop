@@ -1179,7 +1179,7 @@ def _verify_hamiltonian_provenance(
     phase: str,
     ensemble: str,
 ):
-    """Verify rc.json and Hamiltonian SHA-256 provenance across all accepted parts."""
+    """Verify rc.json, per-window disang.rst, and Hamiltonian SHA-256 provenance across all accepted parts."""
     manifest_mace = run_manifest.get("mace_model_sha256")
     manifest_emle = run_manifest.get("emle_model_sha256")
 
@@ -1189,8 +1189,23 @@ def _verify_hamiltonian_provenance(
     emle_shas = set()
     prmtop_shas = set()
     disang_shas_by_win: dict[str, set] = {}
+    actual_disang_by_win: dict[str, str | None] = {}
     backends = set()
     methods = set()
+
+    # Pre-compute active on-disk disang.rst SHA-256 for every window with accepted parts
+    for rec in part_records:
+        wtag = rec["window_tag"]
+        if wtag in actual_disang_by_win:
+            continue
+        wdir = rec.get("wdir")
+        if wdir is not None:
+            disang_path = Path(wdir) / "disang.rst"
+            if disang_path.is_file():
+                actual_disang_by_win[wtag] = sha256_file(disang_path)
+            else:
+                actual_disang_by_win[wtag] = None
+                mismatches.append(f"{wtag}: missing disang.rst")
 
     for rec in part_records:
         wtag = rec["window_tag"]
@@ -1209,7 +1224,7 @@ def _verify_hamiltonian_provenance(
         emle_shas.add(p_emle)
         if p_prmtop is not None:
             prmtop_shas.add(str(p_prmtop))
-        if p_disang is not None:
+        if p_disang:
             disang_shas_by_win.setdefault(wtag, set()).add(str(p_disang))
         if p_backend is not None:
             backends.add(str(p_backend))
@@ -1234,6 +1249,15 @@ def _verify_hamiltonian_provenance(
             mismatches.append(
                 f"{label}: emle_model_sha256={p_emle} != run_manifest.json ({manifest_emle})"
             )
+
+        if not p_disang:
+            mismatches.append(f"{label}: missing disang_sha256")
+        else:
+            actual_disang = actual_disang_by_win.get(wtag)
+            if actual_disang is not None and str(p_disang) != actual_disang:
+                mismatches.append(
+                    f"{label}: disang_sha256={p_disang} != active {wtag}/disang.rst ({actual_disang})"
+                )
 
     if len(mace_shas) > 1:
         mismatches.append(
@@ -1493,6 +1517,7 @@ def extract(args):
             continue
 
         # Cross-check per-window sum-wall metadata against run_manifest.json
+        wmeta = {}
         wmeta_path = wdir / "window_meta.json"
         if wmeta_path.is_file():
             wmeta = json.loads(wmeta_path.read_text(encoding="utf-8"))
@@ -1532,9 +1557,36 @@ def extract(args):
                 f"window {w} ({win_tag}): skipped {len(dump['incomplete_parts'])} incomplete part(s)"
             )
 
+        # Refuse 3-column DUMPAVE (step rc s) when sum_wall_enabled is False so prior wall-on
+        # samples can never be silently mislabeled as wall_enabled=False.
+        manifest_wall_false = (
+            "sum_wall_enabled" in run_manifest and (run_manifest.get("sum_wall_enabled") is False)
+        )
+        wmeta_wall_false = (
+            isinstance(wmeta, dict)
+            and "sum_wall_enabled" in wmeta
+            and (wmeta.get("sum_wall_enabled") is False)
+        )
+        if dump["s"] is not None and (manifest_wall_false or wmeta_wall_false or not wall_cfg["enabled"]):
+            msg = (
+                f"{win_tag}: accepted DUMPAVE has 3 columns (step rc s) while sum_wall_enabled=False "
+                f"(run_manifest.sum_wall_enabled={run_manifest.get('sum_wall_enabled')!r}, "
+                f"window_meta.sum_wall_enabled={wmeta.get('sum_wall_enabled') if isinstance(wmeta, dict) else None!r}); "
+                "refusing to mislabel prior wall-on samples as wall_enabled=False"
+            )
+            if args.ensemble == "production":
+                raise ValueError(msg)
+            warnings_list.append(msg)
+
         for prec in dump["accepted_parts"]:
             all_accepted_parts.append(
-                {"window_id": int(w), "window_tag": win_tag, "part": prec["part"], "done": prec["done"]}
+                {
+                    "window_id": int(w),
+                    "window_tag": win_tag,
+                    "wdir": wdir,
+                    "part": prec["part"],
+                    "done": prec["done"],
+                }
             )
 
         n_total = len(dump["rc"])
@@ -1898,8 +1950,6 @@ def extract(args):
         )
     has_s_array = bool(has_s_windows and all(has_s_windows))
 
-    outdir.mkdir(parents=True, exist_ok=True)
-
     full_rc = np.concatenate(full_rc_list)
     full_win = np.concatenate(full_win_list)
     decorr_rc = np.concatenate(decorr_rc_list)
@@ -1964,8 +2014,87 @@ def extract(args):
             "affected_windows": [],
         }
 
+    # Evaluate wall-contact gate BEFORE creating outdir or writing any output files
+    total_dumpave_contacts = int(np.sum(wall_contacts_per_window))
+    total_retained_contacts = int(np.sum(wall_retained_contacts_per_window))
+    total_geom_contacts = int(sum(r["wall_contacts_geometries_total"] for r in per_window_stats))
+    own_wall_contact_windows = [
+        int(r["window_id"])
+        for r in per_window_stats
+        if (
+            r["wall_contacts_dumpave"] > 0
+            or r["wall_contacts_retained"] > 0
+            or r["wall_contacts_captures"] > 0
+            or r["wall_contacts_restarts"] > 0
+            or r["wall_contacts_nc_frames"] > 0
+        )
+    ]
+    wall_contact_windows = (
+        sorted(
+            set(own_wall_contact_windows)
+            | set(int(w) for w in wall_cross_window_contacts["affected_windows"])
+        )
+        if wall_cfg["enabled"]
+        else []
+    )
+    wall_affected = bool(
+        wall_cfg["enabled"]
+        and (
+            len(own_wall_contact_windows) > 0
+            or int(wall_cross_window_contacts["n_pairs_full"]) > 0
+        )
+    )
+    if wall_affected:
+        win_wall_details = []
+        for r in per_window_stats:
+            if (
+                r["wall_contacts_dumpave"] > 0
+                or r["wall_contacts_retained"] > 0
+                or r["wall_contacts_captures"] > 0
+                or r["wall_contacts_restarts"] > 0
+                or r["wall_contacts_nc_frames"] > 0
+            ):
+                win_wall_details.append(
+                    f"{r['window_tag']} (window_id={r['window_id']}, "
+                    f"dumpave={r['wall_contacts_dumpave']}, "
+                    f"retained={r['wall_contacts_retained']}, "
+                    f"geometries={r['wall_contacts_geometries_total']} "
+                    f"[captures={r['wall_contacts_captures']}, "
+                    f"restarts={r['wall_contacts_restarts']}, "
+                    f"nc={r['wall_contacts_nc_frames']}])"
+                )
+        wall_gate_summary = (
+            f"wall_contact_windows={wall_contact_windows}, "
+            f"dumpave_contacts={total_dumpave_contacts}, "
+            f"retained_contacts={total_retained_contacts}, "
+            f"geometry_contacts={total_geom_contacts}, "
+            f"cross_window_pairs={wall_cross_window_contacts['n_cross_window_pairs_full']}, "
+            f"total_wall_pairs={wall_cross_window_contacts['n_pairs_full']}"
+            + (f"; per-window: {'; '.join(win_wall_details)}" if win_wall_details else "")
+        )
+        if args.ensemble == "production":
+            raise ValueError(
+                f"Sum-wall contacts detected for {phase} ({wall_gate_summary}). "
+                "Plain 1D WHAM does not model the flat-bottom sum-wall bias; refusing production "
+                "extraction. Re-run with --ensemble diagnostic to retain the MD data "
+                "(aligned s, d_sum_A, wall_*) for inspection or future wall-aware reweighting."
+            )
+        quarantine_msg = (
+            f"DIAGNOSTIC QUARANTINE (wall_affected=True): sum-wall contacts detected for {phase} "
+            f"({wall_gate_summary}); stamping selected=0 on exported frames and skipping plain 1D WHAM."
+        )
+        warnings_list.append(quarantine_msg)
+        sys.stderr.write(f"WARNING: {quarantine_msg}\n")
+
+    if allow_dissociated or wall_affected:
+        for fr in selected_frames:
+            fr["info"]["selected"] = 0
+
+    outdir.mkdir(parents=True, exist_ok=True)
+
     wall_npz_kwargs = {
         "wall_enabled": np.array(bool(wall_cfg["enabled"]), dtype=bool),
+        "wall_affected": np.array(bool(wall_affected), dtype=bool),
         "wall_r3_per_window": wall_cfg["r3_per_window"].astype(np.float64),
         "wall_k_amber": np.array(float(wall_cfg["k_amber"]), dtype=np.float64),
         "wall_width_A": np.array(float(wall_cfg["width_A"]), dtype=np.float64),
@@ -2017,11 +2146,19 @@ def extract(args):
         decorr_save["d_sum_A"] = decorr_s
     np.savez(decorr_npz_path, **decorr_save)
 
-    # Quick WHAM check via pmf.py (skipped when bypassing dissociated windows)
+    # Quick WHAM check via pmf.py (skipped when bypassing dissociated windows or when wall-affected)
     if integrity_gate_bypassed and dissociated_windows:
         wham_check = {
             "status": "skipped_dissociated_bypass",
             "dissociated_windows": list(dissociated_windows),
+            "reactant_edge_warning": None,
+        }
+    elif wall_affected:
+        wham_check = {
+            "status": "skipped_wall_contacts",
+            "wall_contact_windows": list(wall_contact_windows),
+            "n_cross_window_pairs": int(wall_cross_window_contacts["n_cross_window_pairs_full"]),
+            "n_total_wall_pairs": int(wall_cross_window_contacts["n_pairs_full"]),
             "reactant_edge_warning": None,
         }
     else:
@@ -2065,11 +2202,18 @@ def extract(args):
     else:
         warnings_list.append("No captured snapshots were extracted (0 frames written)")
 
+    if integrity_gate_bypassed:
+        ensemble_status = "diagnostic_bypassed"
+    elif wall_affected:
+        ensemble_status = "diagnostic_wall_affected"
+    else:
+        ensemble_status = str(args.ensemble)
+
     manifest = {
         "schema": "stage_d_extraction_manifest_v1",
         "run_id": str(run_id),
         "ensemble": str(args.ensemble),
-        "ensemble_status": "diagnostic_bypassed" if integrity_gate_bypassed else str(args.ensemble),
+        "ensemble_status": ensemble_status,
         "selection": str(args.selection),
         "phase": phase,
         "temperature_K": float(temperature_k),
@@ -2081,6 +2225,7 @@ def extract(args):
         "integrity_gate_passed": bool(integrity_gate_passed),
         "dissociated_windows": dissociated_windows,
         "wall_enabled": bool(wall_cfg["enabled"]),
+        "wall_affected": bool(wall_affected),
         "wall_margin_A": wall_cfg["margin_A"],
         "wall_k_amber": float(wall_cfg["k_amber"]),
         "wall_width_A": float(wall_cfg["width_A"]),
@@ -2092,9 +2237,9 @@ def extract(args):
         "wall_contacts_per_window": [int(x) for x in wall_contacts_per_window],
         "wall_retained_contacts_per_window": [int(x) for x in wall_retained_contacts_per_window],
         "wall_contact_fraction_per_window": [round(float(x), 8) for x in wall_contact_fraction_per_window],
-        "wall_contacts_total_dumpave": int(np.sum(wall_contacts_per_window)),
-        "wall_contacts_total_retained": int(np.sum(wall_retained_contacts_per_window)),
-        "wall_contacts_total_geometries": int(sum(r["wall_contacts_geometries_total"] for r in per_window_stats)),
+        "wall_contacts_total_dumpave": total_dumpave_contacts,
+        "wall_contacts_total_retained": total_retained_contacts,
+        "wall_contacts_total_geometries": total_geom_contacts,
         "wall_cross_window_contacts": wall_cross_window_contacts,
         "rc_json": {
             "n_windows": int(len(centers)),
