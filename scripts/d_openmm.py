@@ -825,7 +825,7 @@ def make_sire_emle_calculator(
                 xyz_qm_e = torch.tensor(xyz_qm_np, dtype=self._emle_dtype, device=self._device, requires_grad=True)
                 xyz_mm_e = torch.tensor(xyz_mm_np, dtype=self._emle_dtype, device=self._device, requires_grad=True)
                 q_mm_e = torch.tensor(q_mm_np, dtype=self._emle_dtype, device=self._device)
-                e_emb_t = self._emle(self._z_tensor_emle, q_mm_e, xyz_qm_e, xyz_mm_e, self._qm_charge)
+                e_emb_t = self._emle(self._z_tensor_emle, q_mm_e, xyz_qm_e, xyz_mm_e, qm_charge=self._qm_charge)
                 de_dqm, de_dmm = torch.autograd.grad(e_emb_t.sum(), (xyz_qm_e, xyz_mm_e))
                 e_emb_eh = float(e_emb_t.sum().detach().cpu().item())
                 grad_qm_eh_bohr = grad_vac_eh_bohr + de_dqm.detach().cpu().numpy().astype(np.float64) * BOHR_TO_ANG
