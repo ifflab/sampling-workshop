@@ -177,7 +177,6 @@ def main():
     ok &= check("a non-empty-window ValueError inside a resample is not swallowed", float(other_visible), 1.0, 0)
     # 6. the real stage A grid (46 windows, -2.5..2.0 A) with the CLI defaults (regression for the
     #    fixed -2.2..1.8 range that dropped 13% of the frames and crashed WHAM)
-    import io, contextlib, tempfile
     centers46 = np.linspace(-2.5, 2.0, 46)
     rng46 = np.random.default_rng(3)
     rc46 = np.concatenate([rng46.normal(c, np.sqrt(KT / 100.0), 60) for c in centers46])
