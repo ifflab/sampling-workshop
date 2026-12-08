@@ -43,6 +43,22 @@ training. **Not an umbrella grid for a PMF**: training and labelling geometries 
 - Made with `scripts/b1/stretch_windows.py` (this PR), `run_windows.sh`, `select_frames.py`
   from `main`, on a local machine (AmberTools 24.8, 10 cores, about 3 min wall).
   `gasstretch_select.json` holds each run's `windows.json` and the per-window selection summary.
+- **H migration (#81): use only `h_topology_ok=1` frames for training.** In many windows the
+  s-restraint drove an H transfer off the Claisen path: H9 moves from C2 to C6, giving
+  propene + ketene (+5.8 … +26.2 kcal/mol in the #81 labels) instead of a stretched allyl vinyl
+  ether. Every frame now carries `h_topology_ok` (1: each H has the same nearest heavy atom as
+  in the chain's start structure) and `h_moved` (e.g. `H9:C2->C6`, or `none`). Of the 300
+  selected frames, 122 are intact and 178 are migrated; of all 5,500 candidates, 1,931 are
+  intact. By restraint target: every intact selected frame has target m ≤ 2.75 Å (m = 2.3 and
+  2.5 Å are intact in every RC window, m = 2.75 Å only in windows 22–23 and 2 of 10 in window 21,
+  m ≥ 3.0 Å is migrated everywhere). Measured, the shorter reactive bond of the 122 intact
+  selected frames spans 2.050–2.803 Å (4 above 2.75 Å). None reaches the #65 sum-wall onset
+  s = |RC0| + 5.6 Å of its own window (closest: 0.070 Å below; KunYang0615's check on #83).
+  The wall is a finite harmonic penalty, so D can still make excursions above the onset that
+  these frames do not cover. This file keeps `selected=1` on all 300 so it still matches the #81 labels. Re-running
+  `stretch_windows.py --handoff` now sets `selected=0` on migrated frames, unless
+  `--keep-h-migration` is given. This file was rewritten with that flag; positions and all
+  earlier keys are unchanged.
 
 ## Reactant-side extension of the umbrella grid (#76)
 

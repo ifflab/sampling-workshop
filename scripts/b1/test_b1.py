@@ -299,5 +299,14 @@ with tempfile.TemporaryDirectory() as d:
     sw.write_rst7(p, gas0)
     check("stretch start rst7 round-trips to 1e-7 A", np.abs(np.array(bc.read_rst7(p)) - gas0).max() < 1e-7)
 
+# 13. H-topology guard (#81): H migration such as H9 C2->C6 is caught
+sym = ["C", "C", "O", "C", "C", "C"] + ["H"] * 8
+ref_top = bc.h_topology(sym, gas0.tolist())
+check("reactant H topology: H9 on C2", ref_top[9] == 2 and set(ref_top) == set(range(7, 15)))
+check("unchanged structure: no H moves", bc.h_moves(sym, gas0.tolist(), ref_top) == [])
+mig = gas0.copy()
+mig[8] = gas0[5] + (gas0[8] - gas0[1])  # put H9 on C6 with its C2-H9 bond vector
+check("H9 moved onto C6 -> 'H9:C2->C6'", bc.h_moves(sym, mig.tolist(), ref_top) == ["H9:C2->C6"])
+
 print("ALL PASSED" if ok else "SOME CHECKS FAILED")
 sys.exit(0 if ok else 1)
