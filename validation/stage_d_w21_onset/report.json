@@ -1,0 +1,326 @@
+{
+  "run_id": "d_gas_w21_equil_onset_native_0a70020_r01",
+  "source_id": "d_gas_w21_equil_onset_native_0a70020_r01_w21",
+  "phase": "gas",
+  "stage": "diagnostic equilibration",
+  "source_run": "d_gas_native_pilot_0a70020_r01",
+  "original_commit": "0a700201da5dfdd5c2833703ad86e19c2264fae2",
+  "model_sha256": "67df93eb8482866f33b1dd16baa4ebf29c138e79555235e215d68fbd4f6e9869",
+  "source_frame_id": "b1-gas-w21-00502",
+  "original_eq_seed": 2047,
+  "input_min_rst7_sha256": "f71b05442b487068b71287dfbc364c7fb289fe08d3765cd8659f90d9167e348f",
+  "original_mdin_sha256": "e310bcd78da11516ab90446275188249d41870ecc1aa968f371e1f544e229322",
+  "replay_mdin_sha256": "5d5229957150086234c49c02ca02a56a0e72124769fc30d6023bba36b8aa477c",
+  "change": "ntwx=0 to ntwx=5; passive copies of EXTERN geometries/energies/gradients every 5 steps",
+  "nn_cutoff_A": 5.0,
+  "expected_md_steps": 1000,
+  "dt_ps": 0.001,
+  "saved_stride_steps": 5,
+  "wall_limit_s": 900,
+  "max_cpus": 2,
+  "gpu": false,
+  "decision_rules_in_order": [
+    "step 0 minimized anchor",
+    "last saved sample before first d1>2.5 and d2>2.5",
+    "first d1>2.5 and d2>2.5",
+    "first d1>3 and d2>3",
+    "first d1>4 and d2>4",
+    "first d1>5 and d2>5",
+    "last connected saved sample before first 5 A graph split",
+    "first 5 A graph split"
+  ],
+  "deduplicate": "first listed reason wins; record all matched reasons; no backfilling",
+  "reference_checks": "Byte equality of original vs replay final restart and RC series; report numeric differences for coordinates, velocities and every common DUMPAVE sample if divergent",
+  "groups_1based": {
+    "A": [
+      1,
+      2,
+      3,
+      7,
+      8,
+      9
+    ],
+    "B": [
+      4,
+      5,
+      6,
+      10,
+      11,
+      12,
+      13,
+      14
+    ]
+  },
+  "heavy_groups_1based": {
+    "A": [
+      1,
+      2,
+      3
+    ],
+    "B": [
+      4,
+      5,
+      6
+    ]
+  },
+  "completion": {
+    "wall_s": 140.744,
+    "sander_exit": 0
+  },
+  "n_saved": 201,
+  "n_exact_extern_captures": 200,
+  "maximum_extern_vs_saved_position_delta_A": 4.7631823285598784e-07,
+  "replay_checks": {
+    "original_final_restart_sha256": "75a5f9fe757ff327cc57e807fb2c870eb2dea3d3d65a9639c064fc5915b893d5",
+    "replay_final_restart_sha256": "8c63abf5c9400cbd92df088489981507a267e6fd2205915e32a544eda6e9d348",
+    "original_rc_series_sha256": "f6789b7bdf03ff21e6fabd01cd85311036f4904470c08408d1bec4cd25e7e63d",
+    "replay_rc_series_sha256": "f6789b7bdf03ff21e6fabd01cd85311036f4904470c08408d1bec4cd25e7e63d",
+    "max_final_position_delta_A": 4.699999999857596e-06,
+    "max_final_stored_velocity_delta_amber_units": 7.340000000000124e-05,
+    "n_common_dumpave_rows": 101,
+    "max_printed_dumpave_delta_A": 0.0,
+    "n_common_mdout_instantaneous_records": 51,
+    "max_temperature_delta_K": 0.010000000000047748,
+    "max_total_energy_delta_kcal_mol": 0.011399999988498166,
+    "max_kinetic_energy_delta_kcal_mol": 0.0003000000000010772,
+    "max_potential_energy_delta_kcal_mol": 0.011299999983748421
+  },
+  "parent_source_id": "b1-gas-w21",
+  "parent_frame_id": "b1-gas-w21-00502",
+  "source_window_id": 21,
+  "intake_window_id": -1,
+  "parent_v1_split": "train",
+  "source_grouping": "all onset frames share one replay trajectory derived from the w21 B1 train group",
+  "original_B1_support": {
+    "all_gas": {
+      "n": 8894,
+      "d_O3_C4_min_max_A": [
+        1.362464357716809,
+        3.792792466346966
+      ],
+      "d_C1_C6_min_max_A": [
+        1.4317386427505943,
+        4.13994368716105
+      ],
+      "both_exceed_A": {
+        "2.5": 0,
+        "3": 0,
+        "4": 0,
+        "5": 0
+      }
+    },
+    "source_window_21": {
+      "n": 200,
+      "d_O3_C4_min_max_A": [
+        1.5237523729126548,
+        2.1399983558009024
+      ],
+      "d_C1_C6_min_max_A": [
+        2.088587516031452,
+        2.4385240801667885
+      ],
+      "both_exceed_A": {
+        "2.5": 0,
+        "3": 0,
+        "4": 0,
+        "5": 0
+      }
+    }
+  },
+  "comparison_to_independent_57": {
+    "source": "https://github.com/ifflab/sampling-workshop/issues/57#issuecomment-7520399068",
+    "owner_report": "Separate run reported w21 dissociation between 0.1 and 0.2 ps of equilibration."
+  },
+  "replay_status": "separate replay with measured divergence",
+  "paired_first_saved_crossings_steps": {
+    "2.5": 120,
+    "3": 140,
+    "4": 185,
+    "5": 230
+  },
+  "first_heavy_intergroup_above_5A_step": 230,
+  "first_graph_split_step": 235,
+  "selected_frames": [
+    {
+      "step": 0,
+      "time_ps": 0.0,
+      "d_O3_C4_A": 1.9558363807835204,
+      "d_C1_C6_A": 2.287898928914446,
+      "rc_A": -0.3320625481309256,
+      "nearest_intergroup_heavy_A": 1.9558363807835204,
+      "nearest_heavy_atom_ids_1based": [
+        3,
+        4
+      ],
+      "nearest_intergroup_any_A": 1.9558363807835204,
+      "n_neighbor_components_5A": 1,
+      "native_model_energy_eV": -7357.898437500001,
+      "frame_id": "d_gas_w21_equil_onset_native_0a70020_r01_w21_s000000",
+      "snapshot_sha256": "8819bd2f3314bbd878d65109cc3e55cecbec79e1dfd81572f0250720c3334e18",
+      "selection_reasons": [
+        "step 0 minimized anchor"
+      ],
+      "B2_intake": "diagnostic_compact_anchor",
+      "min_reactive_distance_A": 1.9558363807835204,
+      "selected": 0,
+      "force_max_abs_component_eV_per_A": 0.30012822383334176
+    },
+    {
+      "step": 115,
+      "time_ps": 0.115,
+      "d_O3_C4_A": 2.4975629451748174,
+      "d_C1_C6_A": 2.9412056561895024,
+      "rc_A": -0.443642711014685,
+      "nearest_intergroup_heavy_A": 2.4975629451748174,
+      "nearest_heavy_atom_ids_1based": [
+        3,
+        4
+      ],
+      "nearest_intergroup_any_A": 2.4975629451748174,
+      "n_neighbor_components_5A": 1,
+      "native_model_energy_eV": -7357.905761718737,
+      "frame_id": "d_gas_w21_equil_onset_native_0a70020_r01_w21_s000115",
+      "snapshot_sha256": "6750608e392a103a1544019bb6f986f63ad474180aa2d3799799bd84e47c53d1",
+      "selection_reasons": [
+        "last saved sample before first d1>2.5 and d2>2.5"
+      ],
+      "B2_intake": "candidate_early_stretch_for_B2_review",
+      "min_reactive_distance_A": 2.4975629451748174,
+      "selected": 1,
+      "force_max_abs_component_eV_per_A": 1.9536026695188005
+    },
+    {
+      "step": 120,
+      "time_ps": 0.12,
+      "d_O3_C4_A": 2.5792547236627463,
+      "d_C1_C6_A": 3.0249219039027957,
+      "rc_A": -0.44566718024004937,
+      "nearest_intergroup_heavy_A": 2.5792547236627463,
+      "nearest_heavy_atom_ids_1based": [
+        3,
+        4
+      ],
+      "nearest_intergroup_any_A": 2.5792547236627463,
+      "n_neighbor_components_5A": 1,
+      "native_model_energy_eV": -7358.058593750009,
+      "frame_id": "d_gas_w21_equil_onset_native_0a70020_r01_w21_s000120",
+      "snapshot_sha256": "0b5e450126795adabcfcdd1b57eaf079937b74bba9226683a3ab5bf6fa202950",
+      "selection_reasons": [
+        "first d1>2.5 and d2>2.5"
+      ],
+      "B2_intake": "candidate_early_stretch_for_B2_review",
+      "min_reactive_distance_A": 2.5792547236627463,
+      "selected": 1,
+      "force_max_abs_component_eV_per_A": 1.142596004762098
+    },
+    {
+      "step": 140,
+      "time_ps": 0.14,
+      "d_O3_C4_A": 3.017910747657279,
+      "d_C1_C6_A": 3.383480272439472,
+      "rc_A": -0.36556952478219307,
+      "nearest_intergroup_heavy_A": 3.017910747657279,
+      "nearest_heavy_atom_ids_1based": [
+        3,
+        4
+      ],
+      "nearest_intergroup_any_A": 3.017910747657279,
+      "n_neighbor_components_5A": 1,
+      "native_model_energy_eV": -7358.158691406244,
+      "frame_id": "d_gas_w21_equil_onset_native_0a70020_r01_w21_s000140",
+      "snapshot_sha256": "b348e12066d6e535b780c883e68a79c7d8a581a453800e35dae1ecfe37f8cb7e",
+      "selection_reasons": [
+        "first d1>3 and d2>3"
+      ],
+      "B2_intake": "candidate_early_stretch_for_B2_review",
+      "min_reactive_distance_A": 3.017910747657279,
+      "selected": 1,
+      "force_max_abs_component_eV_per_A": 1.9282742725269357
+    },
+    {
+      "step": 185,
+      "time_ps": 0.185,
+      "d_O3_C4_A": 4.03861309555438,
+      "d_C1_C6_A": 4.47686607434275,
+      "rc_A": -0.4382529787883698,
+      "nearest_intergroup_heavy_A": 4.03861309555438,
+      "nearest_heavy_atom_ids_1based": [
+        3,
+        4
+      ],
+      "nearest_intergroup_any_A": 4.03861309555438,
+      "n_neighbor_components_5A": 1,
+      "native_model_energy_eV": -7358.44189453125,
+      "frame_id": "d_gas_w21_equil_onset_native_0a70020_r01_w21_s000185",
+      "snapshot_sha256": "ce8d0562fb7dbaded1144cb6de1dc2f159cba8ccbfbaabfa9f20578e1e52e24f",
+      "selection_reasons": [
+        "first d1>4 and d2>4"
+      ],
+      "B2_intake": "diagnostic_only_electronic_state_review",
+      "min_reactive_distance_A": 4.03861309555438,
+      "selected": 0,
+      "force_max_abs_component_eV_per_A": 2.0761141769080886
+    },
+    {
+      "step": 230,
+      "time_ps": 0.23,
+      "d_O3_C4_A": 5.042459492873455,
+      "d_C1_C6_A": 5.463409053978533,
+      "rc_A": -0.4209495611050782,
+      "nearest_intergroup_heavy_A": 5.042459492873455,
+      "nearest_heavy_atom_ids_1based": [
+        3,
+        4
+      ],
+      "nearest_intergroup_any_A": 4.962173341472627,
+      "n_neighbor_components_5A": 1,
+      "native_model_energy_eV": -7358.411621093752,
+      "frame_id": "d_gas_w21_equil_onset_native_0a70020_r01_w21_s000230",
+      "snapshot_sha256": "0f651d436fe284c7a9167319ec30978402f9f23a34311aa7ff8cef3816c94565",
+      "selection_reasons": [
+        "first d1>5 and d2>5",
+        "last connected saved sample before first 5 A graph split"
+      ],
+      "B2_intake": "diagnostic_only_electronic_state_review",
+      "min_reactive_distance_A": 5.042459492873455,
+      "selected": 0,
+      "force_max_abs_component_eV_per_A": 1.706016542355693
+    },
+    {
+      "step": 235,
+      "time_ps": 0.23500000000000001,
+      "d_O3_C4_A": 5.14621556471174,
+      "d_C1_C6_A": 5.606056878089824,
+      "rc_A": -0.4598413133780834,
+      "nearest_intergroup_heavy_A": 5.14621556471174,
+      "nearest_heavy_atom_ids_1based": [
+        3,
+        4
+      ],
+      "nearest_intergroup_any_A": 5.03168011763185,
+      "n_neighbor_components_5A": 2,
+      "native_model_energy_eV": -7358.304687500005,
+      "frame_id": "d_gas_w21_equil_onset_native_0a70020_r01_w21_s000235",
+      "snapshot_sha256": "50edf43ec779515917157be648eb823b8e6472eeefa4e8c58a60be7ff2719766",
+      "selection_reasons": [
+        "first 5 A graph split"
+      ],
+      "B2_intake": "diagnostic_only_electronic_state_review",
+      "min_reactive_distance_A": 5.14621556471174,
+      "selected": 0,
+      "force_max_abs_component_eV_per_A": 2.167618275311081
+    }
+  ],
+  "extxyz_sha256": "6ffb09e9bff86eca7ffe96505582c1e1f3b7c779170ef547b4a0d9ce07497e0c",
+  "trace_sha256": "9f5a73ddd6ae762e590957265a0160bea2ad402577bae5b38329e788eb3faaaf",
+  "source_repository_files": {
+    "model": "models/stage-c-gas-v1.model",
+    "rc": "system/rc.json",
+    "prmtop": "system/gas.prmtop",
+    "seed_source_pool": "data/b1/gas.extxyz",
+    "stage_d_implementation": [
+      "scripts/d_prepare.py",
+      "scripts/d_orca_capture.py"
+    ]
+  }
+}
