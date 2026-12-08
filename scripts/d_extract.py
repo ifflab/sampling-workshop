@@ -1207,6 +1207,11 @@ def extract(args):
     max_min_bond = float(args.max_min_bond)
     warn_min_bond = float(args.warn_min_bond)
     allow_dissociated = bool(args.allow_dissociated)
+    if allow_dissociated and args.ensemble == "production":
+        raise ValueError(
+            "--allow-dissociated cannot be combined with --ensemble production; "
+            "pass --ensemble diagnostic for quarantined diagnostic exports"
+        )
     if not math.isfinite(max_min_bond) or max_min_bond <= 0.0:
         raise ValueError(f"--max-min-bond must be finite and > 0, got {args.max_min_bond!r}")
     if not math.isfinite(warn_min_bond) or warn_min_bond <= 0.0:
@@ -1452,7 +1457,7 @@ def extract(args):
                 "d_form_A": float(rec["d_form_A"]),
                 "min_reactive_bond_A": float(rec["min_reactive_bond_A"]),
                 "phase": phase,
-                "selected": 1,
+                "selected": 0 if allow_dissociated else 1,
                 "step": int(rec["md_step"]),
                 "time_ps": float(rec["time_ps"]),
                 "part": int(rec["part"]),
@@ -1609,6 +1614,8 @@ def extract(args):
         phase=np.array(phase),
         run_id=np.array(str(run_id)),
         ensemble=np.array(str(args.ensemble)),
+        integrity_gate_passed=np.array(bool(integrity_gate_passed)),
+        integrity_gate_bypassed=np.array(bool(integrity_gate_bypassed)),
         n_per_window=np.bincount(full_win, minlength=len(centers)),
     )
     np.savez(
@@ -1621,16 +1628,25 @@ def extract(args):
         phase=np.array(phase),
         run_id=np.array(str(run_id)),
         ensemble=np.array(str(args.ensemble)),
+        integrity_gate_passed=np.array(bool(integrity_gate_passed)),
+        integrity_gate_bypassed=np.array(bool(integrity_gate_bypassed)),
         n_per_window=np.bincount(decorr_win, minlength=len(centers)),
         tau_ps_per_window=tau_ps_arr,
         stride_steps_per_window=stride_steps_arr,
     )
 
-    # Quick WHAM check via pmf.py
-    wham_check = run_wham_check(
-        full_rc, full_win, centers, k_harmonic, temperature_k,
-        nbins=args.wham_bins, ts_window=tuple(args.wham_ts_window),
-    )
+    # Quick WHAM check via pmf.py (skipped when bypassing dissociated windows)
+    if integrity_gate_bypassed and dissociated_windows:
+        wham_check = {
+            "status": "skipped_dissociated_bypass",
+            "dissociated_windows": list(dissociated_windows),
+            "reactant_edge_warning": None,
+        }
+    else:
+        wham_check = run_wham_check(
+            full_rc, full_win, centers, k_harmonic, temperature_k,
+            nbins=args.wham_bins, ts_window=tuple(args.wham_ts_window),
+        )
     if wham_check.get("reactant_edge_warning"):
         warnings_list.append(wham_check["reactant_edge_warning"])
         sys.stderr.write(f"WARNING: {wham_check['reactant_edge_warning']}\n")
