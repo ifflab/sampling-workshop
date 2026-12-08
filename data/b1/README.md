@@ -43,3 +43,16 @@ training. **Not an umbrella grid for a PMF**: training and labelling geometries 
 - Made with `scripts/b1/stretch_windows.py` (this PR), `run_windows.sh`, `select_frames.py`
   from `main`, on a local machine (AmberTools 24.8, 10 cores, about 3 min wall).
   `gasstretch_select.json` holds each run's `windows.json` and the per-window selection summary.
+- **H migration (#81): use only `h_topology_ok=1` frames for training.** In many windows the
+  s-restraint drove an H transfer off the Claisen path: H9 moves from C2 to C6, giving
+  propene + ketene (+5.8 … +26.2 kcal/mol in the #81 labels) instead of a stretched allyl vinyl
+  ether. Every frame now carries `h_topology_ok` (1: each H has the same nearest heavy atom as
+  in the chain's start structure) and `h_moved` (e.g. `H9:C2->C6`, or `none`). Of the 300
+  selected frames, 122 are intact and 178 are migrated; of all 5,500 candidates, 1,931 are
+  intact. All intact selected frames have m ≤ 2.75 Å: m = 2.3 and 2.5 Å are intact in every RC
+  window, m = 2.75 Å only in windows 22–23 (2 of 10 in window 21), and m ≥ 3.0 Å is migrated
+  everywhere. The #65 wall starts at m = 2.8 Å, so the intact frames cover what stage D can
+  reach. This file keeps `selected=1` on all 300 so it still matches the #81 labels. Re-running
+  `stretch_windows.py --handoff` now sets `selected=0` on migrated frames, unless
+  `--keep-h-migration` is given. This file was rewritten with that flag; positions and all
+  earlier keys are unchanged.

@@ -23,7 +23,9 @@ writes the B2 handoff: phase=gas (read by b2_make_inputs.py), window_id=-1 (not 
 window; E excludes it), and the provenance in source_window_id, rc_window_id, s_center,
 min_bond_target, parent_frame_id/parent_source_id (the B1 start frame of the chain) and
 sibling_group (b1-gasstretch-rc<id>: the six windows of one chain are correlated through
-the seeding chain, so C should keep a group in one split). Frame and source IDs keep the
+the seeding chain, so C should keep a group in one split). H-topology guard (#81): a frame
+where an H's nearest heavy atom differs from the chain's start structure gets h_topology_ok=0,
+h_moved (e.g. "H9:C2->C6") and selected=0, unless --keep-h-migration. Frame and source IDs keep the
 b1-gasstretch-w<id> form.
 """
 
@@ -64,8 +66,13 @@ def first_selected(frames, window_id):
     raise ValueError(f"no selected B1 frame for window {window_id}")
 
 
-def handoff(out, path):
-    """Merge <out>/rc*/frames/gasstretch.extxyz into one B2-ready file (see module doc)."""
+def handoff(out, path, keep_h_migration=False):
+    """Merge <out>/rc*/frames/gasstretch.extxyz into one B2-ready file (see module doc).
+
+    H-topology guard (#81): every frame is compared with its chain's start structure
+    (<out>/rc<id>/start.rst7, a B1 reactant-path frame); a frame where any H's nearest heavy
+    atom changed (e.g. H9 C2->C6, propene + ketene) gets h_topology_ok=0 and h_moved, and is
+    deselected (selected=0, not sent to B2) unless keep_h_migration."""
     import glob
     sys.path.insert(0, os.path.join(ROOT, "scripts"))
     import b2_io
@@ -75,17 +82,23 @@ def handoff(out, path):
         rid = int(os.path.basename(d)[2:])
         wins = {w["window_id"]: w for w in meta["windows"]}
         parent = meta["start_frame_id"]
+        ref = None
         for fr in b2_io.read_extxyz(os.path.join(d, "frames", "gasstretch.extxyz")):
             info = fr["info"]
             w = wins[info["window_id"]]
+            if ref is None:
+                ref = bc.h_topology(fr["symbols"], bc.read_rst7(os.path.join(d, "start.rst7")))
+            moved = bc.h_moves(fr["symbols"], [list(map(float, x)) for x in fr["pos"]], ref)
+            selected = int(info["selected"]) if (keep_h_migration or not moved) else 0
             new = {"frame_id": info["frame_id"], "source_id": info["source_id"], "window_id": -1,
-                   "rc": info["rc"], "phase": "gas", "selected": info["selected"],
+                   "rc": info["rc"], "phase": "gas", "selected": selected,
                    "source_window_id": info["window_id"], "rc_window_id": rid, "rc_center": w["center"],
                    "s_center": w["s_center"], "min_bond_target": w["min_bond_target"],
                    "parent_frame_id": parent, "parent_source_id": parent.rsplit("-", 1)[0],
                    "sibling_group": f"b1-gasstretch-rc{rid:02d}", "k_amber": info["k_amber"],
                    "k_sum_amber": meta["k_sum_amber"], "time_ps": info["time_ps"], "tau_ps": info["tau_ps"],
-                   "level": info["level"], "ensemble": "diagnostic"}
+                   "level": info["level"], "ensemble": "diagnostic",
+                   "h_topology_ok": int(not moved), "h_moved": ",".join(moved) or "none"}
             frames.append({"symbols": fr["symbols"], "pos": fr["pos"], "arrays": {}, "info": new})
     b2_io.write_extxyz(path, frames)
     return frames
@@ -98,6 +111,8 @@ def parse_args(argv=None):
     p.add_argument("--out", help="output directory (window mode)")
     p.add_argument("--handoff", help="merge the frames of an existing <out> into a B2 handoff file")
     p.add_argument("--handoff-file", default=os.path.join(ROOT, "data", "b1", "gasstretch.extxyz"))
+    p.add_argument("--keep-h-migration", action="store_true",
+                   help="handoff: keep frames whose H topology changed selected (still flagged h_topology_ok=0)")
     p.add_argument("--rc-windows", default="19,20,21,22,23", help="rc.json window ids (TS region)")
     p.add_argument("--min-bond", default="2.3,2.5,2.75,3.0,3.5,4.0",
                    help="target shorter reactive bond m (A); s centre = |RC0| + 2 m")
@@ -115,8 +130,10 @@ def parse_args(argv=None):
 def main(argv=None):
     a = parse_args(argv)
     if a.handoff:
-        fr = handoff(a.handoff, a.handoff_file)
-        print(f"{len(fr)} frames, {sum(f['info']['selected'] for f in fr)} selected -> {a.handoff_file}")
+        fr = handoff(a.handoff, a.handoff_file, a.keep_h_migration)
+        bad = [f for f in fr if not f["info"]["h_topology_ok"]]
+        print(f"{len(fr)} frames, {sum(f['info']['selected'] for f in fr)} selected -> {a.handoff_file}; "
+              f"H topology changed in {len(bad)} ({sum(f['info']['selected'] for f in bad)} of them selected)")
         return 0
     if not a.out:
         sys.exit("--out is required")
