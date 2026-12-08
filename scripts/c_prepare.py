@@ -5,14 +5,16 @@ import csv
 import hashlib
 import json
 import random
+import re
 import shlex
+import sys
 import tempfile
 from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
-from ase.io import iread, read, write
-from ase.io.extxyz import key_val_str_to_dict
+from ase.io import iread, read
+from ase.io.extxyz import key_val_str_to_dict, output_column_format
 
 
 LEVEL = "r2SCAN-3c / ORCA 6.1.0"
@@ -172,6 +174,23 @@ def coverage(frames):
     return report
 
 
+def write_split(path, frames):
+    """Use ASE's EXTXYZ schema with round-trip precision for per-atom floats."""
+    with path.open("w", encoding="utf-8") as stream:
+        for atoms in frames:
+            arrays = {"symbols": np.asarray(atoms.get_chemical_symbols()), "positions": atoms.positions}
+            arrays.update((key, array) for key, array in atoms.arrays.items()
+                          if key not in ("symbols", "positions", "numbers", "species", "pos"))
+            header, _, _, fmt = output_column_format(atoms, list(arrays), arrays)
+            # ASE's eight fixed decimals can change coordinates at half-bin ties
+            # before stage E computes the snapshot digest from the split file.
+            fmt = re.sub(r"%[-+ 0-9.]*[eEfFgG]", "%.17g", fmt)
+            stream.write(f"{len(atoms)}\n{header}\n")
+            columns = [array.reshape(len(atoms), -1) for array in arrays.values()]
+            for row in zip(*columns):
+                stream.write(fmt % tuple(value for field in row for value in field))
+
+
 def prepare(inputs, out, seed=2026, level=LEVEL, reference_xyz=None):
     if out.exists():
         raise ValueError(f"output directory already exists: {out}")
@@ -201,11 +220,17 @@ def prepare(inputs, out, seed=2026, level=LEVEL, reference_xyz=None):
             manifest = csv.DictWriter(stream, fieldnames=("split", *METADATA))
             manifest.writeheader()
             for name, frames in splits.items():
-                write(bundle / f"{name}.extxyz", frames, format="extxyz", write_results=False)
+                write_split(bundle / f"{name}.extxyz", frames)
                 for atoms in frames:
                     manifest.writerow({"split": name, **{key: atoms.info[key] for key in METADATA}})
         (bundle / "coverage.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
         bundle.rename(out)
+    for split, phases in summary["splits"].items():
+        for phase, counts in phases.items():
+            missing = [label for label, n in zip(summary["rc_regions"], counts["rc_region_counts"]) if n == 0]
+            if missing:
+                print(f"Warning: {split}/{phase} has no frames in RC regions {', '.join(missing)}.",
+                      file=sys.stderr)
     return summary
 
 

@@ -15,6 +15,8 @@ python scripts/c_prepare.py data/gas.extxyz data/water.extxyz --out prepared --s
 python scripts/c_train.py --prepared prepared --run-dir c-run --data-commit B2_COMMIT --device cuda --minutes 90
 ```
 
+Preparation warns when a phase within a split has no frames in a reaction-coordinate region. It writes all splits and reports their counts in `coverage.json`. Training defaults to `--dtype float32`. Use `--dtype float64` for double precision. The selected precision is recorded in `training.json` under `settings.default_dtype`.
+
 Keep each source trajectory or independent block in one split. Inspect `prepared/split_manifest.csv` and `prepared/coverage.json` for the phase and reaction-coordinate coverage of each split before fitting. The coverage record includes SHA-256 hashes for the original B2 input files and the optional stage A geometry. The geometry check verifies the ordered element sequence. Verify the identities of same-element atoms against the agreed mapping upstream. The runner reads only the training and validation files. It uses the training-set average to set the energy offset for this fixed composition. Atom-specific offsets cannot be identified from a single stoichiometry.
 
 Set `--minutes` to the remaining allowance for this invocation. The workshop budget is under two GPU-hours in total, including smoke tests, retries and evaluation. Record each run's time before starting another. Use a new run directory each time. Start with the default batch size of four and reduce it if needed. For a synthetic interface check, use `--smoke --epochs 1` in place of `--data-commit B2_COMMIT`.
@@ -32,3 +34,27 @@ python scripts/c_emle.py prepared/test.extxyz --charges data/water_pc.npz --outp
 The MACE evaluator reads the model from the fetched `origin/main` revision. It writes `mace_frames.csv` and `mace_metrics.json` with total-energy errors per configuration and force-component errors, pooled and broken down by phase.
 
 The embedding command requires `emle-engine` with its default model resources. It evaluates the static plus induced electrostatic energy for the neutral solute using the same MM charges as each reference calculation. The reference is `energy_emb - energy_vac`; GAFF2 Lennard–Jones energy is added on the MM side of the simulation. The JSON includes per-frame predictions and the held-out MAE in eV and kcal/mol. An MAE above 1 kcal/mol calls for assessing the inputs for an embedding refit and reserving independent evaluation data. The free-energy barrier is evaluated separately in stage E.
+
+## Evaluate stage D frames for a production PMF
+
+Use equilibrated frames sampled by the stage D ML/MM umbrella run, selected independently of prediction error within each window. Have B2 label those frames and retain their frame IDs, source IDs, and water point-charge sidecar. Verify the MACE model revision and EMLE parameters against the sampling run. The B1 DFTB/MM holdout serves model validation and diagnostic comparisons.
+
+The commands below take the original B2 outputs directly. Replace `data/water.extxyz` and its sidecar with the files for the stage D run. Both predictors read the same solute geometries. MACE evaluates the solute in vacuum and uses the sidecar to identify the water snapshot. EMLE evaluates the electrostatic interaction with those sites.
+
+```sh
+git fetch origin main
+python scripts/c_mace_eval.py --test data/water.extxyz --charges data/water_pc.npz --model models/stage-c.model --out evaluated/water
+python scripts/c_emle.py data/water.extxyz --charges data/water_pc.npz --output evaluated/water/emle_metrics.json
+```
+
+In `mace_frames.csv`, `predicted_energy_eV` and `reference_energy_eV` are the vacuum energies. In `emle_metrics.json`, `predicted_eV` and `reference_eV` are the embedding energies. Both reports use stage E's `make_stage_e_input.snapshot_digest` for `snapshot_sha256`, covering the ordered solute atoms and coordinates plus the ordered water charges and site coordinates. Stage E joins on `frame_id` and verifies the snapshot against the original B2 inputs.
+
+For a random subset of decorrelated frames in each window, replace the uppercase placeholders with the production run ID, window settings, and harmonic force constant (kcal/mol/Å²) from stage D.
+
+```sh
+python scripts/make_stage_e_input.py data/water.extxyz --mace-csv evaluated/water/mace_frames.csv \
+  --emle-json evaluated/water/emle_metrics.json --pc data/water_pc.npz --out evaluated/water/stage_e.npz \
+  --ensemble production --run-id STAGE_D_RUN_ID --selection random --centers MIN_A MAX_A NUM_WINDOWS --kappa KAPPA
+```
+
+For gas-phase production, run the MACE evaluator on the gas EXTXYZ with its own output directory. Pass that EXTXYZ and `--mace-csv` to stage E with the gas run's window settings. Gas frames use the solute-only snapshot and vacuum energy difference. Use `--ensemble diagnostic` for checks on B1 seed frames.

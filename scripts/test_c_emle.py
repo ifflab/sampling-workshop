@@ -54,6 +54,13 @@ class EmbeddingChecks(unittest.TestCase):
                 self.assertEqual(record, {"name": path.name, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
             self.assertEqual(result["runtime"]["packages"]["numpy"], np.__version__)
 
+            frame = water_frame("w2", 0.0)
+            frame.info["source_id"] = "002"
+            write(heldout, frame, format="extxyz")
+            with patch.object(sys, "argv", args), patch.object(c_emle, "default_emle", return_value=stand_in):
+                with self.assertRaisesRegex(ValueError, "ambiguous source_id"):
+                    c_emle.main()
+
         first, second = result["frames"]
         self.assertEqual([first["frame_id"], second["frame_id"]], ["w2", "w1"])
         self.assertEqual([first["n_mm_sites"], second["n_mm_sites"]], [3, 2])
@@ -67,6 +74,21 @@ class EmbeddingChecks(unittest.TestCase):
         self.assertAlmostEqual(result["mae_eV"], .015)
         self.assertAlmostEqual(result["mae_kcal_mol"], .345908217459285)
         self.assertFalse(result["threshold_exceeded"])
+
+    def test_equal_rc_and_site_count_do_not_imply_identical_inputs(self):
+        from make_stage_e_input import snapshot_digest
+
+        frames = [water_frame("a", 0.), water_frame("b", 0.)]
+        charges = np.array([-.5, .5])
+        positions = np.array([[2., 0., 0.], [3., 0., 0.]])
+        sites = {"a": (charges, positions), "b": (charges, positions + [0., 1., 0.])}
+        first, second = c_emle.evaluate(frames, sites, stand_in)["frames"]
+        self.assertEqual(first["rc_A"], second["rc_A"])
+        self.assertEqual(first["n_mm_sites"], second["n_mm_sites"])
+        self.assertEqual(first["solute_sha256"], second["solute_sha256"])
+        self.assertNotEqual(first["snapshot_sha256"], second["snapshot_sha256"])
+        self.assertEqual(first["snapshot_sha256"], snapshot_digest(
+            frames[0].numbers, frames[0].positions, charges, positions))
 
     def test_large_mae_and_inconsistent_labels(self):
         frame = water_frame("a", -.25)

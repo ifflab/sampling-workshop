@@ -9,6 +9,7 @@ from pathlib import Path
 
 import numpy as np
 from ase.io import iread
+from c_prepare import b2_header
 
 
 HARTREE_TO_EV = 27.211386245988  # CODATA 2018; model outputs Hartree.
@@ -75,6 +76,8 @@ def default_emle(device_name):
 
 def evaluate(frames, sites, predict):
     """Evaluate only held-out water records, preserving the B2 join keys."""
+    from make_stage_e_input import snapshot_digest
+
     rows = []
     seen = set()
     for atoms in frames:
@@ -98,13 +101,17 @@ def evaluate(frames, sites, predict):
         charges, positions = sites[frame_id]
         if len(charges) == 0:
             raise ValueError(f"{frame_id}: water frame has no embedding sites")
-        components = np.asarray(predict(atoms.numbers, atoms.positions, charges, positions))
+        numbers, xyz = atoms.numbers, atoms.positions
+        solute_sha256 = snapshot_digest(numbers, xyz)
+        snapshot_sha256 = snapshot_digest(numbers, xyz, charges, positions)
+        components = np.asarray(predict(numbers, xyz, charges, positions))
         if components.shape != (2,) or not np.isfinite(components).all():
             raise ValueError(f"{frame_id}: expected two finite EMLE energy components")
         predicted = float(components.sum()) * HARTREE_TO_EV
         rows.append({
             "frame_id": frame_id, "source_id": identifier(info["source_id"]),
             "phase": "water", "window_id": identifier(info["window_id"]), "rc_A": rc,
+            "solute_sha256": solute_sha256, "snapshot_sha256": snapshot_sha256,
             "n_mm_sites": len(charges), "reference_eV": reference,
             "predicted_eV": predicted, "error_eV": predicted - reference,
         })
@@ -138,7 +145,8 @@ def main():
     parser.add_argument("--device", default="cpu", help="PyTorch device, e.g. cpu or cuda")
     args = parser.parse_args()
     sites = load_charge_sites(args.charges)
-    report = evaluate(iread(args.heldout, format="extxyz"), sites, default_emle(args.device))
+    frames = iread(args.heldout, format="extxyz", properties_parser=b2_header)
+    report = evaluate(frames, sites, default_emle(args.device))
     report["model"] = "emle.models.EMLE (default electrostatic embedding, neutral solute)"
     versions = {}
     for package in ("emle-engine", "torchani", "torch", "ase", "numpy", "scipy"):
