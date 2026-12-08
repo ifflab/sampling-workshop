@@ -24,7 +24,7 @@ def train(args):
         "name": "stage_c", "model": "MACE", "num_interactions": 2,
         "hidden_irreps": "32x0e + 32x1o", "correlation": 2, "r_max": 5.0,
         "E0s": "average", "energy_key": "REF_energy", "forces_key": "REF_forces",
-        "energy_weight": 1.0, "forces_weight": 100.0, "default_dtype": "float32",
+        "energy_weight": 1.0, "forces_weight": 100.0, "default_dtype": args.dtype,
         "batch_size": args.batch_size, "valid_batch_size": args.batch_size,
         "max_num_epochs": args.epochs, "seed": args.seed, "num_workers": 0,
         "device": args.device, "plot": False,
@@ -77,6 +77,8 @@ def main():
     origin.add_argument("--data-commit", help="revision containing the original B2 labels")
     origin.add_argument("--smoke", action="store_true", help="mark synthetic inputs in the record")
     parser.add_argument("--device", choices=["cpu", "cuda"], default="cuda")
+    parser.add_argument("--dtype", choices=["float32", "float64"], default="float32",
+                        help="MACE training precision (default %(default)s)")
     parser.add_argument("--minutes", type=float, required=True, help="remaining wall-time allowance")
     parser.add_argument("--epochs", type=int, default=50)
     parser.add_argument("--batch-size", type=int, default=4)

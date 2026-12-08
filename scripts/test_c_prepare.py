@@ -2,9 +2,11 @@
 
 import csv
 import hashlib
+import io
 import json
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 
 import numpy as np
@@ -12,6 +14,7 @@ from ase import Atoms
 from ase.io import read, write
 
 import c_prepare
+from make_stage_e_input import snapshot_digest
 
 
 def fixture(group, step=0, phase="gas"):
@@ -37,7 +40,10 @@ class PrepareTest(unittest.TestCase):
                 write(path, frames)
                 files.append(path)
             out = root / "first"
-            c_prepare.prepare(files, out, seed=12)
+            messages = io.StringIO()
+            with redirect_stderr(messages):
+                c_prepare.prepare(files, out, seed=12)
+            self.assertEqual(messages.getvalue(), "")
             c_prepare.prepare(list(reversed(files)), root / "second", seed=12)
             first = out / "split_manifest.csv"
             self.assertEqual(first.read_bytes(), (root / "second" / first.name).read_bytes())
@@ -79,6 +85,47 @@ class PrepareTest(unittest.TestCase):
         mapping = c_prepare.split_sources({a.info["frame_id"]: a for a in more}, 4)
         self.assertEqual({mapping["water-0"], mapping["water-1"]}, {"train", "test"})
         self.assertEqual([list(mapping.values()).count(s) for s in c_prepare.SPLITS], [16, 3, 3])
+
+    def test_sparse_coverage_warns_and_writes_all_splits(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path, out = Path(temp) / "gas.extxyz", Path(temp) / "split"
+            write(path, [fixture(i) for i in range(3)])
+            messages = io.StringIO()
+            with redirect_stderr(messages):
+                c_prepare.prepare([path], out)
+            for split in c_prepare.SPLITS:
+                self.assertIn(f"{split}/gas has no frames in RC regions transition-region, product-side.",
+                              messages.getvalue())
+                self.assertIn(f"{split}/water has no frames in RC regions reactant-side, transition-region, product-side.",
+                              messages.getvalue())
+                self.assertEqual(len(read(out / f"{split}.extxyz", index=":")), 1)
+
+    def test_b2_precision_and_stage_e_snapshot_round_trip(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path, out = Path(temp) / "water.extxyz", Path(temp) / "prepared"
+            frames = []
+            for i in range(3):
+                frames.append(
+                    f'2\nProperties=species:S:1:pos:R:3:forces_vac:R:3:label:S:1:flag:L:1 '
+                    f'frame_id=w{i} source_id=traj{i} window_id={i} rc=0.3 phase=water '
+                    f'energy_vac=-10 level="{c_prepare.LEVEL}"\n'
+                    'C 0.0000000050 -0.0000000050 -0.0000000000 0.0123456789 0 0 first T\n'
+                    'O 1.2345678901 1.2345678912 1.2345678934 0.0000000000 -0.0000000000 0 last F\n'
+                )
+            path.write_text("".join(frames), encoding="utf-8")
+            originals = {a.info["frame_id"]: a for a in read(path, index=":")}
+            q, sites = np.array([-0.5]), np.array([[2.0, 0.1, 0.2]])
+            with redirect_stderr(io.StringIO()):
+                c_prepare.prepare([path], out)
+            for split in c_prepare.SPLITS:
+                new = read(out / f"{split}.extxyz")
+                old = originals[new.info["frame_id"]]
+                self.assertEqual(snapshot_digest(old.numbers, old.positions, q, sites),
+                                 snapshot_digest(new.numbers, new.positions, q, sites))
+                self.assertEqual(new.positions.tobytes(), old.positions.tobytes())
+                self.assertEqual(new.arrays["REF_forces"].tobytes(), old.arrays["forces_vac"].tobytes())
+                for key in ("label", "flag"):
+                    np.testing.assert_array_equal(new.arrays[key], old.arrays[key])
 
     def test_ambiguous_identifiers_and_reference_geometry(self):
         with tempfile.TemporaryDirectory() as temp:

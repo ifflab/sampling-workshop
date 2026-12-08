@@ -1,4 +1,4 @@
-"""Evaluate a Stage C vacuum MACE model on the prepared held-out frames."""
+"""Evaluate a Stage C vacuum MACE model on prepared or original B2-labelled frames."""
 
 import argparse
 import csv
@@ -9,7 +9,6 @@ import tempfile
 from pathlib import Path, PurePosixPath
 
 import numpy as np
-
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -74,44 +73,87 @@ def copy_main_model(name, destination):
     return {"path": path.as_posix(), "git_commit": commit, "git_blob": blob}
 
 
-def evaluate(test_file, calculator):
+def vacuum_reference(frame):
+    """Read paired vacuum labels and require agreement when both conventions occur."""
+    pairs = []
+    for energy_key, force_key in (("REF_energy", "REF_forces"), ("energy_vac", "forces_vac")):
+        has_energy = energy_key in frame.info
+        has_forces = force_key in frame.arrays
+        if has_energy != has_forces:
+            raise ValueError(f"{frame.info['frame_id']}: {energy_key} and {force_key} must occur together")
+        if has_energy:
+            pairs.append((frame.info[energy_key], frame.arrays[force_key]))
+    if not pairs:
+        raise ValueError(f"{frame.info['frame_id']}: missing vacuum energy and forces")
+    if len(pairs) == 2 and not all(np.array_equal(a, b) for a, b in zip(*pairs)):
+        raise ValueError(f"{frame.info['frame_id']}: conflicting REF and B2 vacuum labels")
+    return pairs[0]
+
+
+def evaluate(test_file, calculator, sites=None):
     from ase import Atoms
     from ase.io import iread
+    from c_prepare import b2_header
+    from make_stage_e_input import snapshot_digest
 
     rows = []
     seen = set()
-    for frame in iread(test_file, format="extxyz", index=":"):
+    for frame in iread(test_file, format="extxyz", index=":", properties_parser=b2_header):
         row = {key: str(frame.info[key]) for key in ("frame_id", "source_id", "phase", "window_id", "level")}
         row["rc_A"] = float(frame.info["rc"])
         if row["frame_id"] in seen or not np.isfinite(row["rc_A"]):
             raise ValueError(f"Duplicate frame ID or invalid RC at {row['frame_id']}")
         seen.add(row["frame_id"])
+        ref_energy, ref_forces = vacuum_reference(frame)
         # Water-sampled solute geometries also receive vacuum predictions.
         vacuum = Atoms(numbers=frame.numbers, positions=frame.positions, pbc=False)
+        solute_sha256 = snapshot_digest(vacuum.numbers, vacuum.positions)
+        if row["phase"] == "gas":
+            snapshot_sha256 = solute_sha256
+        elif row["phase"] == "water":
+            snapshot_sha256 = ""
+            if sites is not None:
+                frame_id = row["frame_id"]
+                if frame_id not in sites or len(sites[frame_id][0]) == 0:
+                    raise ValueError(f"{frame_id}: missing or empty B2 water point-charge record")
+                # Sites identify the production snapshot; MACE sees only the solute.
+                charges, positions = sites[frame_id]
+                snapshot_sha256 = snapshot_digest(vacuum.numbers, vacuum.positions, charges, positions)
+        else:
+            raise ValueError(f"{row['frame_id']}: unknown phase {row['phase']!r}")
         vacuum.calc = calculator
         row.update(frame_errors(
-            frame.info["REF_energy"], vacuum.get_potential_energy(),
-            frame.arrays["REF_forces"], vacuum.get_forces(),
+            ref_energy, vacuum.get_potential_energy(), ref_forces, vacuum.get_forces(),
         ))
+        row["solute_sha256"] = solute_sha256
+        row["snapshot_sha256"] = snapshot_sha256
         rows.append(row)
     return rows
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--test", type=Path, required=True, help="Stage C prepared test.extxyz")
+    parser.add_argument("--test", type=Path, required=True,
+                        help="Prepared REF_energy/REF_forces or original B2 energy_vac/forces_vac EXTXYZ")
     parser.add_argument("--model", required=True, help="Model path relative to a fetched origin/main, under models/")
     parser.add_argument("--out", type=Path, required=True, help="Output directory for the table and metrics")
     parser.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
+    parser.add_argument("--charges", type=Path, nargs="+",
+                        help="Original B2 sidecar(s) for recording complete water snapshot identities")
     args = parser.parse_args()
 
     from mace.calculators import MACECalculator
+
+    sites = None
+    if args.charges:
+        from c_emle import load_charge_sites
+        sites = load_charge_sites(args.charges)
 
     with tempfile.TemporaryDirectory() as scratch:
         model = Path(scratch) / "vacuum.model"
         provenance = copy_main_model(args.model, model)
         calculator = MACECalculator(model_paths=[str(model)], device=args.device)
-        rows = evaluate(args.test, calculator)
+        rows = evaluate(args.test, calculator, sites)
 
     metrics = {
         "model": provenance,
