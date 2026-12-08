@@ -87,16 +87,29 @@ def barrier(x, F, ts_window=DEFAULT_TS_WINDOW):
     NaN when the profile is not defined there.
     """
     x = np.asarray(x)
+    F = np.asarray(F, float)
     fin = np.isfinite(F)
-    m = fin & (x >= ts_window[0]) & (x <= ts_window[1])
-    left = fin & (x < x[m][np.argmax(F[m])]) if m.any() else None
-    if not m.any() or not left.any():
-        return np.nan, np.nan, np.nan
+    nan3 = (np.nan, np.nan, np.nan)
+    m = (x >= ts_window[0]) & (x <= ts_window[1])
+    # An unsampled (non-finite) bin inside the TS window means the top is unresolved.
+    if not m.any() or not fin[m].all():
+        return nan3
     i_ts = np.flatnonzero(m)[np.argmax(F[m])]
-    right = fin & (x > x[i_ts])
-    f_react = F[left].min()
-    dg = F[right].min() - f_react if right.any() else np.nan
-    return F[i_ts] - f_react, x[i_ts], dg
+    left = np.flatnonzero(fin & (np.arange(len(x)) < i_ts))
+    if not left.size:
+        return nan3
+    i_left = left[np.argmin(F[left])]
+    # The path reactant minimum -> top must be fully sampled.
+    if not fin[i_left:i_ts + 1].all():
+        return nan3
+    bar = F[i_ts] - F[i_left]
+    right = np.flatnonzero(fin & (np.arange(len(x)) > i_ts))
+    dg = np.nan
+    if right.size:
+        i_right = right[np.argmin(F[right])]
+        if fin[i_ts:i_right + 1].all():  # top -> product minimum fully sampled
+            dg = F[i_right] - F[i_left]
+    return bar, x[i_ts], dg
 
 
 def bootstrap(rc, window, centers, kappas, kT, edges, weights=None, n_boot=100,
@@ -116,10 +129,15 @@ def bootstrap(rc, window, centers, kappas, kT, edges, weights=None, n_boot=100,
         bars.append(barrier(x, F, ts_window)[0])
     Fs = np.array(Fs)
     Fs[~np.isfinite(Fs)] = np.nan
+    bars = np.array(bars)
+    valid = bars[np.isfinite(bars)]
     with np.errstate(all="ignore"), warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)  # bins hit by < 2 resamples
         F_err = np.nanstd(Fs, axis=0, ddof=1)
-    return {"F_err": F_err, "barrier_err": float(np.nanstd(bars, ddof=1)), "barriers": np.array(bars)}
+    # Resamples with an unresolved barrier are not hidden: n_valid / n_boot is reported.
+    barrier_err = float(np.std(valid, ddof=1)) if len(valid) > 1 else np.nan
+    return {"F_err": F_err, "barrier_err": barrier_err, "barriers": bars,
+            "n_valid": int(len(valid)), "n_boot": int(n_boot)}
 
 
 def load_npz(path):
@@ -127,11 +145,16 @@ def load_npz(path):
     return {k: d[k] for k in d.files}
 
 
-def report(x, F, F_err, bar, ts_rc, dg, bar_err):
+def report(x, F, F_err, bar, ts_rc, dg, bar_err, n_valid=None, n_boot=None):
     print("# rc[A]  F[kcal/mol]  err[kcal/mol]")
     for xi, fi, ei in zip(x, F, F_err):
         print(f"{xi:8.3f} {fi:10.3f} {ei:10.3f}")
-    print(f"# barrier = {bar:.2f} +/- {bar_err:.2f} kcal/mol (top at rc = {ts_rc:.2f} A)")
+    if np.isnan(bar):
+        print("# barrier = UNAVAILABLE: reactant -> TS region has unsampled bins")
+    else:
+        print(f"# barrier = {bar:.2f} +/- {bar_err:.2f} kcal/mol (top at rc = {ts_rc:.2f} A)")
+    if n_valid is not None:
+        print(f"# valid bootstrap barriers: {n_valid}/{n_boot}")
     print(f"# reaction free energy = {dg:.2f} kcal/mol")
 
 
@@ -156,7 +179,7 @@ def main(argv=None):
     bar, ts_rc, dg = barrier(x, F, tuple(args.ts_window))
     bs = bootstrap(d["rc"], d["window"], d["centers"], d["kappas"], kT, edges,
                    n_boot=args.bootstrap, seed=args.seed, ts_window=tuple(args.ts_window))
-    report(x, F, bs["F_err"], bar, ts_rc, dg, bs["barrier_err"])
+    report(x, F, bs["F_err"], bar, ts_rc, dg, bs["barrier_err"], bs["n_valid"], bs["n_boot"])
 
 
 if __name__ == "__main__":

@@ -91,6 +91,28 @@ def main():
     ok &= check("DFT/MM barrier (reweighted)", r["barrier_dft"],
                 analytic_barrier(lambda t: V(t) + dE_of(t)), 0.5)
 
+    # Single resamples can leave a bin at the barrier top empty (F ~ 12 kcal/mol is rarely
+    # visited); those are reported as invalid, never dropped silently.
+    frac = bs["n_valid"] / bs["n_boot"]
+    print(f"     valid bootstrap barriers: {bs['n_valid']}/{bs['n_boot']}")
+    ok &= check("well-sampled data: >= 80% of bootstrap barriers valid", float(frac >= 0.8), 1.0, 0)
+
+    # 4. gapped profiles must NOT give a finite barrier
+    xg = np.array([-1.5, -1.0, -0.5, 0.0, 0.5, 1.0])
+    Fg = np.array([0.0, 1.0, 2.0, np.inf, 1.0, 0.0])
+    ok &= check("gapped TS bin -> barrier NaN", float(np.isnan(pmf.barrier(xg, Fg, (-1.0, 0.5))[0])), 1.0, 0)
+    Fg2 = np.array([0.0, np.inf, 2.0, 3.0, 1.0, 0.0])  # gap between reactant min and top
+    ok &= check("gap on reactant->TS path -> barrier NaN",
+                float(np.isnan(pmf.barrier(xg, Fg2, (-0.5, 0.5))[0])), 1.0, 0)
+    ok &= check("complete profile -> finite barrier",
+                pmf.barrier(xg, np.array([0.0, 1.0, 2.0, 3.0, 1.0, 0.0]), (-1.0, 0.5))[0], 3.0, 1e-12)
+    keep = np.abs(rc) > 0.3  # sampled data with the TS region (|rc| < 0.3) removed
+    x2, F2, _ = pmf.wham(rc[keep], win[keep], CENTERS, KAPPA, KT, edges)
+    ok &= check("sampled data with empty TS bins -> barrier NaN",
+                float(np.isnan(pmf.barrier(x2, F2, TS_WINDOW)[0])), 1.0, 0)
+    bs2 = pmf.bootstrap(rc[keep], win[keep], CENTERS, KAPPA, KT, edges, None, 10, 0, TS_WINDOW)
+    ok &= check("bootstrap reports 0 valid barriers for gapped data", float(bs2["n_valid"]), 0.0, 0)
+
     print("ALL PASSED" if ok else "SOME CHECKS FAILED")
     return 0 if ok else 1
 

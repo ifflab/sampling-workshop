@@ -70,6 +70,7 @@ def reweighted_pmf(rc, window, centers, kappas, dE, kT, edges, n_boot=100, seed=
         "F_ml_err": bs_ml["F_err"], "F_dft_err": bs_dft["F_err"],
         "barrier_ml": pmf.barrier(x, F_ml, ts_window)[0], "barrier_ml_err": bs_ml["barrier_err"],
         "barrier_dft": pmf.barrier(x, F_dft, ts_window)[0], "barrier_dft_err": bs_dft["barrier_err"],
+        "n_valid_ml": bs_ml["n_valid"], "n_valid_dft": bs_dft["n_valid"], "n_boot": n_boot,
     }
 
 
@@ -105,8 +106,13 @@ def main(argv=None):
     print("\n# rc[A]  F_ML/MM  err  F_DFT/MM  err   (kcal/mol)")
     for row in zip(r["x"], r["F_ml"], r["F_ml_err"], r["F_dft"], r["F_dft_err"]):
         print("{:8.3f} {:9.3f} {:6.3f} {:9.3f} {:6.3f}".format(*row))
-    print(f"\n# barrier ML/MM  = {r['barrier_ml']:.2f} +/- {r['barrier_ml_err']:.2f} kcal/mol")
-    print(f"# barrier DFT/MM = {r['barrier_dft']:.2f} +/- {r['barrier_dft_err']:.2f} kcal/mol")
+    for tag, key in (("ML/MM ", "ml"), ("DFT/MM", "dft")):
+        b = r[f"barrier_{key}"]
+        if np.isnan(b):
+            print(f"\n# barrier {tag} = UNAVAILABLE: reactant -> TS region has unsampled bins")
+        else:
+            print(f"\n# barrier {tag} = {b:.2f} +/- {r[f'barrier_{key}_err']:.2f} kcal/mol")
+        print(f"# valid bootstrap barriers {tag}: {r[f'n_valid_{key}']}/{r['n_boot']}")
 
 
 if __name__ == "__main__":
