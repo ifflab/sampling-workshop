@@ -212,5 +212,17 @@ with tempfile.TemporaryDirectory() as d:
     check("windows.json grid = all 46 rc.json windows in RC order",
           [w["window_id"] for w in g] == list(range(46)) and [w["center"] for w in g] == rc["centers"])
 
+# 11. start structures may be NetCDF restarts (sander ntxo=2, e.g. a B1 prod.rst7)
+with tempfile.TemporaryDirectory() as d:
+    p = os.path.join(d, "start.rst7")
+    with netcdf_file(p, "w") as nc:
+        nc.Conventions = b"AMBERRESTART"
+        nc.createDimension("atom", len(gas0))
+        nc.createDimension("spatial", 3)
+        nc.createVariable("coordinates", "d", ("atom", "spatial"))[:] = gas0
+    back = np.array(bc.read_rst7(p), float)
+    check("NetCDF restart read = ASCII coordinates", np.array_equal(back, gas0))
+    check("NetCDF restart RC", abs(bc.rc_value(bc.read_rst7(p), rc["atoms"]) + 2.1105) < 2e-3)
+
 print("ALL PASSED" if ok else "SOME CHECKS FAILED")
 sys.exit(0 if ok else 1)

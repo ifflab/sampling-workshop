@@ -72,7 +72,17 @@ def rc_value(xyz, atoms):
 
 
 def read_rst7(path):
-    """Coordinates (list of tuples) and box line (or None) of an Amber ASCII restart."""
+    """Coordinates (list of (x, y, z) tuples, A) of an Amber restart, ASCII or NetCDF
+    (sander's default ntxo=2 output, e.g. a B1 prod.rst7)."""
+    with open(path, "rb") as fh:
+        magic = fh.read(4)
+    if magic in (b"CDF\x01", b"CDF\x02"):
+        from scipy.io import netcdf_file
+        with netcdf_file(path, "r", mmap=False) as nc:
+            xyz = nc.variables["coordinates"][:].astype(float)
+        if xyz.ndim != 2 or xyz.shape[1] != 3:
+            raise ValueError(f"{path}: unexpected NetCDF coordinates shape {xyz.shape}")
+        return [tuple(r) for r in xyz.tolist()]
     with open(path) as fh:
         lines = fh.read().splitlines()
     natom = int(lines[1].split()[0])
