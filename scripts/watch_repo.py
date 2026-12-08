@@ -153,7 +153,9 @@ def fetch_state(owner, name):
 
 def format_reactions(reactions):
     grouped = {}
-    for r in reactions["nodes"]:
+    for r in (reactions or {}).get("nodes") or []:
+        if not r or not r.get("content"):
+            continue
         grouped.setdefault(r["content"], []).append(login_of(r.get("user")))
     return ", ".join(f"{k}:{len(v)}({','.join(v)})" for k, v in sorted(grouped.items()))
 
@@ -166,28 +168,35 @@ def summarize(data):
     ]
 
     lines.append("\n=== OPEN ISSUES ===")
-    for iss in repo["issues"]["nodes"]:
-        rx_str = format_reactions(iss["reactions"])
+    for iss in (repo["issues"].get("nodes") or []):
+        if not iss:
+            continue
+        rx_str = format_reactions(iss.get("reactions"))
         lines.append(
             f"#{iss['number']} [{login_of(iss.get('author'))}] {iss['title']} "
             f"(created={iss['createdAt']}, edited={iss['lastEditedAt']}, "
             f"comments={iss['comments']['totalCount']}, rx=[{rx_str}])"
         )
-        for c in iss["comments"]["nodes"][-3:]:
-            preview = c["body"].replace("\n", " ")[:140]
+        comments = [c for c in (iss["comments"].get("nodes") or []) if c]
+        for c in comments[-3:]:
+            preview = (c.get("body") or "").replace("\n", " ")[:140]
             lines.append(f"   - {login_of(c.get('author'))} ({c['createdAt']}): {preview}")
 
     lines.append("\n=== OPEN PULL REQUESTS ===")
-    for pr in repo["pullRequests"]["nodes"]:
-        rx_str = format_reactions(pr["reactions"])
-        last_c = pr["commits"]["nodes"][-1]["commit"] if pr["commits"]["nodes"] else {}
+    for pr in (repo["pullRequests"].get("nodes") or []):
+        if not pr:
+            continue
+        rx_str = format_reactions(pr.get("reactions"))
+        commits = [c for c in (pr["commits"].get("nodes") or []) if c and c.get("commit")]
+        last_c = commits[-1]["commit"] if commits else {}
         lines.append(
             f"PR #{pr['number']} [{login_of(pr.get('author'))}] {pr['title']} "
             f"(head={pr['headRefOid'][:7]} {last_c.get('committedDate', '')}, "
             f"edited={pr['lastEditedAt']}, comments={pr['comments']['totalCount']}, rx=[{rx_str}])"
         )
-        for c in pr["comments"]["nodes"][-3:]:
-            preview = c["body"].replace("\n", " ")[:140]
+        comments = [c for c in (pr["comments"].get("nodes") or []) if c]
+        for c in comments[-3:]:
+            preview = (c.get("body") or "").replace("\n", " ")[:140]
             lines.append(f"   - {login_of(c.get('author'))} ({c['createdAt']}): {preview}")
     return "\n".join(lines)
 
