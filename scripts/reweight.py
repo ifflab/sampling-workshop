@@ -121,7 +121,10 @@ def parse_args(argv=None):
 def main(argv=None):
     args = parse_args(argv)
     d = pmf.load_npz(args.npz)
-    kT = pmf.KB * pmf.resolve_temperature(args.temperature, d)
+    try:
+        kT = pmf.KB * pmf.resolve_temperature(args.temperature, d)
+    except ValueError as exc:
+        sys.exit(f"ERROR: {exc}")
     nwin = len(d["centers"])
     edges = pmf.make_edges(*args.range, args.bins)
 

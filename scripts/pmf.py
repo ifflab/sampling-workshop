@@ -19,6 +19,7 @@ Requires numpy and scipy only.
 """
 
 import argparse
+import math
 import sys
 import warnings
 
@@ -141,10 +142,26 @@ def bootstrap(rc, window, centers, kappas, kT, edges, weights=None, n_boot=100,
 
 
 def resolve_temperature(arg, data):
-    """--temperature if given, else the temperature stored in the input (rc.json), else 300 K."""
-    if arg is not None:
-        return float(arg)
-    return float(data["temperature"]) if "temperature" in data else 300.0
+    """Analysis temperature in K.
+
+    The frames keep the distribution they were sampled with, and the files hold no full potential
+    energies to reweight in temperature, so a file that records its sampling temperature can only be
+    analysed at that temperature: a different --temperature is refused. Files without a stored
+    temperature (older inputs) need an explicit --temperature or default to 300 K.
+    """
+    stored = float(data["temperature"]) if "temperature" in data else None
+    if stored is not None and not (math.isfinite(stored) and stored > 0):
+        raise ValueError(f"stored sampling temperature {stored} K is not finite and positive")
+    if arg is None:
+        t = stored if stored is not None else 300.0
+    else:
+        t = float(arg)
+        if not (math.isfinite(t) and t > 0):
+            raise ValueError(f"--temperature {arg} is not finite and positive")
+        if stored is not None and abs(t - stored) > 1e-9:
+            raise ValueError(f"--temperature {t:g} K conflicts with the sampling temperature stored in the "
+                             f"input ({stored:g} K); the frames cannot be re-analysed at another temperature")
+    return t
 
 
 def load_npz(path):
@@ -181,7 +198,10 @@ def parse_args(argv=None):
 def main(argv=None):
     args = parse_args(argv)
     d = load_npz(args.npz)
-    kT = KB * resolve_temperature(args.temperature, d)
+    try:
+        kT = KB * resolve_temperature(args.temperature, d)
+    except ValueError as exc:
+        sys.exit(f"ERROR: {exc}")
     edges = make_edges(*args.range, args.bins)
     x, F, _ = wham(d["rc"], d["window"], d["centers"], d["kappas"], kT, edges)
     bar, ts_rc, dg = barrier(x, F, tuple(args.ts_window))

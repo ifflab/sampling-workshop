@@ -79,6 +79,15 @@ def snapshot_digest(numbers, pos, q=None, site_pos=None):
     return h.hexdigest()
 
 
+ANGSTROM = {"a", "angstrom", "angstroms", "ang"}
+KCAL_PER_MOL_A2 = {"kcal/(mol*a^2)", "kcal/mol/a^2", "kcal/(mol*angstrom^2)", "kcal/mol/angstrom^2",
+                   "kcal*mol^-1*a^-2", "kcal/(mol*a**2)", "kcal/mol/a**2"}
+
+
+def _norm_unit(u):
+    return "".join(str(u).lower().split()).replace("å", "a").replace("\u00c5", "a")
+
+
 def read_rc_json(path):
     """Window centres, force constant and temperature from stage A's system/rc.json.
 
@@ -98,6 +107,16 @@ def read_rc_json(path):
     except (KeyError, TypeError, ValueError) as exc:
         raise InputError(f"{os.path.basename(path)}: cannot read umbrella.centers / force_constant.k_harmonic /"
                          f" temperature_K ({exc!r})")
+    if not (np.isfinite(temperature) and temperature > 0):
+        raise InputError(f"rc.json: umbrella.temperature_K = {temperature} is not finite and positive")
+    rcd = d.get("rc_definition")
+    unit_decl = [d.get("units"), d.get("rc_units"), rcd.get("units") if isinstance(rcd, dict) else None,
+                 um.get("units"), um.get("centers_units")]
+    for u in unit_decl:
+        if u is not None and _norm_unit(u) not in ANGSTROM:
+            raise InputError(f"rc.json: coordinate units {u!r} are not Angstrom")
+    if fc.get("units") is not None and _norm_unit(fc["units"]) not in KCAL_PER_MOL_A2:
+        raise InputError(f"rc.json: force-constant units {fc['units']!r} are not kcal/(mol*A^2)")
     if centers.ndim != 1 or len(centers) < 2 or not np.isfinite(centers).all():
         raise InputError("rc.json: umbrella.centers must be a finite list of at least two values")
     if not np.isfinite(k) or k <= 0:

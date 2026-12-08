@@ -64,6 +64,11 @@ docstring). Everything else is `--ensemble diagnostic`: marked in the output and
 * WHAM evaluates the bias at the bin centre: use bins narrow compared with the window width
   (default 0.05 A bins, k = 20-100 kcal/mol/A^2 is fine; check if k is raised).
 * The estimate is unbiased only for a random subset of each window; uncertainty-selected frames bias it.
+* Temperature: a file that records its sampling temperature (from `--rc-json`) can only be analysed at that
+  temperature; `pmf.py`/`reweight.py` refuse a different `--temperature`, because the frames keep their
+  sampling distribution and no full potential energies are stored to reweight in temperature. Files without
+  a stored temperature need `--temperature` (default 300 K). `--rc-json` also refuses declared units other
+  than Angstrom and kcal/(mol*A^2), and a `k_amber` that is not `k_harmonic`/2.
 
 ## Not covered
 No real data yet. `--rc-json` follows the `system/rc.json` schema announced by stage A in #12; it is tested

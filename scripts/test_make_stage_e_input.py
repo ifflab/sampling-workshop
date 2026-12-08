@@ -280,10 +280,46 @@ def main():
         d3 = np.load(os.path.join(tmp, "r.npz"), allow_pickle=False)
         check("CLI with --rc-json: exits 0, kappas = k_harmonic, temperature stored",
               rc_ok == 0 and np.all(d3["kappas"] == 100.0) and float(d3["temperature"]) == 310.0)
-        check("pmf.resolve_temperature uses the stored value, an explicit one wins, default 300",
+        def refuses(fn):
+            try:
+                fn()
+            except (ValueError, SystemExit):
+                return True
+            return False
+        check("temperature: stored value used, explicit equal value ok, older files default/explicit",
               pmf.resolve_temperature(None, {"temperature": np.array(310.0)}) == 310.0
-              and pmf.resolve_temperature(280.0, {"temperature": np.array(310.0)}) == 280.0
-              and pmf.resolve_temperature(None, {}) == 300.0)
+              and pmf.resolve_temperature(310.0, {"temperature": np.array(310.0)}) == 310.0
+              and pmf.resolve_temperature(None, {}) == 300.0 and pmf.resolve_temperature(280.0, {}) == 280.0)
+        check("temperature: a file sampled at 310 K refuses --temperature 280 (resolve)",
+              refuses(lambda: pmf.resolve_temperature(280.0, {"temperature": np.array(310.0)})))
+        check("temperature: non-finite or non-positive refused",
+              all(refuses(lambda t=t: pmf.resolve_temperature(t, {})) for t in (0.0, -5.0, float("nan"), float("inf")))
+              and refuses(lambda: pmf.resolve_temperature(None, {"temperature": np.array(float("nan"))})))
+        # both entry points, on a production-like file recorded at 310 K
+        d310 = dict(np.load(os.path.join(tmp, "r.npz"), allow_pickle=False))
+        np.savez(os.path.join(tmp, "t310.npz"), **d310)
+        def fails_with(fn, text):
+            try:
+                fn()
+            except (ValueError, SystemExit) as exc:
+                return text in str(exc)
+            return False
+        t310 = os.path.join(tmp, "t310.npz")
+        conflict = "conflicts with the sampling temperature"
+        check("pmf.py: 310 K file with --temperature 280 fails with the temperature error",
+              fails_with(lambda: pmf.main([t310, "--temperature", "280"]), conflict))
+        check("reweight.py: 310 K file with --temperature 280 fails with the temperature error",
+              fails_with(lambda: reweight.main([t310, "--temperature", "280"]), conflict))
+        check("control: --temperature 310 does not raise the temperature error",
+              not fails_with(lambda: pmf.main([t310, "--temperature", "310", "--bootstrap", "2"]), conflict)
+              and not fails_with(lambda: reweight.main([t310, "--temperature", "310", "--bootstrap", "2"]), conflict))
+        check("rc.json: wrong force-constant units refused",
+              raises(lambda: mk.read_rc_json(wr({**rc_doc(), "umbrella": {**rc_doc()["umbrella"], "force_constant": {**rc_doc()["umbrella"]["force_constant"], "units": "kJ/(mol*nm^2)"}}})), "units"))
+        check("rc.json: coordinate units other than Angstrom refused",
+              raises(lambda: mk.read_rc_json(wr({**rc_doc(), "units": "nm"})), "Angstrom"))
+        check("rc.json: Angstrom and kcal/(mol*A^2) declarations accepted",
+              mk.read_rc_json(wr({**rc_doc(), "units": "Angstrom", "rc_definition": {"units": "Angstrom"}}))[1] == 100.0)
+        check("rc.json: non-positive temperature refused", raises(lambda: mk.read_rc_json(wr(rc_doc(temp=0.0))), "positive"))
         check("--rc-json together with --centers refused",
               mk.main(base + ["--rc-json", wr(rc_doc()), "--centers", "-2", "2", "5", "--kappa", "20"]) == 1)
         check("neither --rc-json nor --centers/--kappa refused", mk.main(base) == 1)
