@@ -2677,6 +2677,107 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
                 ]))
             self.assertIn("integrity gate failed", str(ctx_diss.exception))
 
+    def test_non_divisible_netcdf_stride_and_barrier_offset_cross_window_gate(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            syms, base_pos = _load_reactant_geom()
+
+            # 1. Non-divisible part length (125 steps, ntwx=50): Amber saves steps 50 and 100.
+            #    With first retained DUMPAVE step at 60 (equil_ps=0.06), a sole wall contact
+            #    at true step 50 MUST be classified as discarded (NOT retained at 62.5) both
+            #    with stored NetCDF 'time' and with fallback to ntwx=50.
+            run_nc = td_path / "run_nc_stride"
+            self._build_synthetic_run(run_nc, "gas", "d1_nc125", [21], n_part=125, sum_wall=True)
+            w21 = run_nc / "gas" / "w21"
+            import shutil
+            for p_rm in w21.glob("*part02*"):
+                p_rm.unlink()
+            if (w21 / "snapshots" / "part02").is_dir():
+                shutil.rmtree(w21 / "snapshots" / "part02")
+            wm = json.loads((w21 / "window_meta.json").read_text(encoding="utf-8"))
+            wm["ntwx"] = 50
+            (w21 / "window_meta.json").write_text(json.dumps(wm, indent=2) + "\n", encoding="utf-8")
+            (w21 / "prod.in").write_text(" &cntrl\n  nstlim=125, ntwx=50,\n /\n", encoding="utf-8")
+            (w21 / "prod_part01.in").write_text(" &cntrl\n  nstlim=125, ntwx=50,\n /\n", encoding="utf-8")
+
+            # Write NetCDF with 2 frames: frame 0 at step 50 (0.050 ps, s=6.20 > r3=6.0) and
+            # frame 1 at step 100 (0.100 ps, s=4.20 <= 6.0)
+            nc_path = w21 / "prod_part01.nc"
+            coords_2 = np.stack([
+                _geom_with_bonds(base_pos, 2.90, 3.30),
+                _geom_with_bonds(base_pos, 1.90, 2.30),
+            ], axis=0)
+            with netcdf_file(str(nc_path), "w") as nc:
+                nc.createDimension("frame", 2)
+                nc.createDimension("atom", coords_2.shape[1])
+                nc.createDimension("spatial", 3)
+                v_c = nc.createVariable("coordinates", "f", ("frame", "atom", "spatial"))
+                v_c[:] = coords_2.astype(np.float32)
+                v_t = nc.createVariable("time", "f", ("frame",))
+                v_t[:] = np.array([0.050, 0.100], dtype=np.float32)
+
+            m_time = d_extract.extract(d_extract.parse_args([
+                str(run_nc), "--phase", "gas", "--outdir", str(td_path / "ext_nc_time"),
+                "--ensemble", "production", "--allow-missing-windows", "--equil-ps", "0.06",
+            ]))
+            self.assertFalse(m_time["wall_affected"])
+            self.assertEqual(m_time["wall_contacts_total_geometries"], 0)
+            self.assertEqual(m_time["wall_contacts_total_discarded_geometries"], 1)
+
+            # Same trajectory WITHOUT NetCDF 'time' variable -> falls back to ntwx=50 -> still step 50 discarded!
+            with netcdf_file(str(nc_path), "w") as nc:
+                nc.createDimension("frame", 2)
+                nc.createDimension("atom", coords_2.shape[1])
+                nc.createDimension("spatial", 3)
+                v_c = nc.createVariable("coordinates", "f", ("frame", "atom", "spatial"))
+                v_c[:] = coords_2.astype(np.float32)
+
+            m_ntwx = d_extract.extract(d_extract.parse_args([
+                str(run_nc), "--phase", "gas", "--outdir", str(td_path / "ext_nc_ntwx"),
+                "--ensemble", "production", "--allow-missing-windows", "--equil-ps", "0.06",
+            ]))
+            self.assertFalse(m_ntwx["wall_affected"])
+            self.assertEqual(m_ntwx["wall_contacts_total_geometries"], 0)
+            self.assertEqual(m_ntwx["wall_contacts_total_discarded_geometries"], 1)
+
+            # 2. Barrier-offset cross-window contact (w20 at RC=-0.50, s=5.65 vs w25 r3=5.60):
+            #    u_harm = 12.5 kcal/mol (< 50 kcal/mol), delta_w = 1.48e-10 (< 1e-8).
+            #    MUST be refused when w25 is sampled (N_25 > 0), and allowed when w25 is unsampled (N_25 == 0).
+            run_bo = td_path / "run_barrier_offset"
+            self._build_synthetic_run(run_bo, "gas", "d1_bo", [20, 25], n_part=100, sum_wall=True)
+            w20 = run_bo / "gas" / "w20"
+            p1_20 = w20 / "rc_prod_part01.dat"
+            patched_20 = [
+                f"{60:8d} {-0.500:10.3f} {5.650:10.3f}" if ln.split() and ln.split()[0] == "60" else ln
+                for ln in p1_20.read_text(encoding="utf-8").splitlines()
+            ]
+            p1_20.write_text("\n".join(patched_20) + "\n", encoding="utf-8")
+            _write_snapshot(
+                w20 / "snapshots" / "part01" / "step_000060",
+                syms, _geom_with_bonds(base_pos, 2.575, 3.075),
+                part=1, md_step=60, local_step=60, dt_ps=0.001, phase="gas",
+            )
+
+            out_bo_prod = td_path / "ext_bo_prod"
+            with self.assertRaises(ValueError) as ctx_bo:
+                d_extract.extract(d_extract.parse_args([
+                    str(run_bo), "--phase", "gas", "--outdir", str(out_bo_prod),
+                    "--ensemble", "production", "--allow-missing-windows", "--equil-ps", "0.02",
+                ]))
+            self.assertIn("cross_window_pairs=", str(ctx_bo.exception))
+            self.assertFalse(out_bo_prod.exists())
+
+            # Remove w25 so N_25 == 0 (unsampled target window under --allow-missing-windows):
+            # w25 does not enter WHAM's denominator -> production extraction MUST pass!
+            import shutil
+            shutil.rmtree(run_bo / "gas" / "w25")
+            m_bo_single = d_extract.extract(d_extract.parse_args([
+                str(run_bo), "--phase", "gas", "--outdir", str(td_path / "ext_bo_single"),
+                "--ensemble", "production", "--allow-missing-windows", "--equil-ps", "0.02",
+            ]))
+            self.assertFalse(m_bo_single["wall_affected"])
+            self.assertEqual(m_bo_single["wall_cross_window_contacts"]["n_cross_window_pairs_full"], 0)
+
     def test_tampered_disang_and_3col_wall_off_refused_before_writing(self):
         with tempfile.TemporaryDirectory() as td:
             td_path = Path(td)

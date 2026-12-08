@@ -718,6 +718,78 @@ def iter_netcdf_trajectory_bonds(nc_path: Path, bond_indices_1based, chunk_size:
         raise ValueError(f"{nc_path}: corrupt NetCDF trajectory ({exc})") from exc
 
 
+def _read_netcdf_times_ps(nc_path: Path, n_frames: int):
+    """Return 1D float64 array of NetCDF ``time`` values (ps) if present and finite, else None."""
+    from scipy.io import netcdf_file
+
+    try:
+        with netcdf_file(str(nc_path), "r", mmap=False) as nc:
+            if "time" not in nc.variables:
+                return None
+            arr = np.asarray(nc.variables["time"][:], dtype=np.float64)
+            if arr.ndim == 1 and len(arr) == n_frames and np.all(np.isfinite(arr)):
+                return arr
+    except Exception:
+        return None
+    return None
+
+
+def _read_part_ntwx(wdir: Path, part_idx: int, window_meta: dict | None = None):
+    """Return positive integer ``ntwx`` stride for a production part from its .in file or window_meta."""
+    tag = f"{int(part_idx):02d}"
+    for fname in (f"prod_part{tag}.in", "prod.in", "prod_restart.in"):
+        p = wdir / fname
+        if p.is_file():
+            try:
+                m = re.search(r"\bntwx\s*=\s*(\d+)", p.read_text(encoding="utf-8", errors="replace"), re.IGNORECASE)
+                if m and int(m.group(1)) > 0:
+                    return int(m.group(1))
+            except Exception:
+                pass
+    if isinstance(window_meta, dict) and window_meta.get("ntwx"):
+        try:
+            val = int(window_meta["ntwx"])
+            if val > 0:
+                return val
+        except (TypeError, ValueError):
+            pass
+    return None
+
+
+def _resolve_netcdf_frame_steps(
+    nc_path: Path,
+    n_frames: int,
+    wdir: Path,
+    part_idx: int,
+    part_start,
+    part_end,
+    dt_ps: float,
+    window_meta: dict | None = None,
+) -> np.ndarray | None:
+    """Resolve global MD step numbers for frames in ``prod_partNN.nc``.
+
+    Priority:
+      1. Stored NetCDF ``time`` variable (converted using ``dt_ps``; handles both cumulative
+         and part-local clocks accurately even when ``nstlim`` is not divisible by ``ntwx``).
+      2. Explicit Amber ``ntwx`` output stride from ``prod_partNN.in`` / ``prod.in`` / ``window_meta``.
+      3. Fallback uniform interpolation across ``(part_start, part_end]`` only when neither is available.
+    """
+    if n_frames <= 0:
+        return np.zeros(0, dtype=np.float64)
+    times_ps = _read_netcdf_times_ps(nc_path, n_frames)
+    if times_ps is not None and dt_ps > 0.0:
+        if part_start is not None and int(part_start) > 0 and float(times_ps[0]) < float(part_start) * dt_ps - 1e-6:
+            return float(part_start) + times_ps / float(dt_ps)
+        return times_ps / float(dt_ps)
+    ntwx = _read_part_ntwx(wdir, part_idx, window_meta=window_meta)
+    if ntwx is not None and ntwx > 0 and part_start is not None:
+        return float(part_start) + (np.arange(n_frames, dtype=np.float64) + 1.0) * float(ntwx)
+    if part_start is not None and part_end is not None:
+        idx = np.arange(n_frames, dtype=np.float64) + 1.0
+        return float(part_start) + idx * (float(int(part_end) - int(part_start)) / float(n_frames))
+    return None
+
+
 def inspect_window_reactive_bonds(
     wdir: Path,
     snaps,
@@ -728,6 +800,8 @@ def inspect_window_reactive_bonds(
     wall_r3=None,
     min_retained_step=None,
     equil_ps: float = 0.0,
+    dt_ps: float = 0.001,
+    window_meta: dict | None = None,
 ):
     """Inspect reactive-bond distances across eq/prod restarts, captures, and NetCDF trajectories.
 
@@ -878,6 +952,9 @@ def inspect_window_reactive_bonds(
         if nc_path.is_file():
             nc_chunks = list(iter_netcdf_trajectory_bonds(nc_path, bond_indices_1based))
             n_nc_total = sum(len(mb_arr) for _, _, _, _, mb_arr in nc_chunks)
+            nc_frame_steps = _resolve_netcdf_frame_steps(
+                nc_path, n_nc_total, wdir, part_idx, part_start, part_end, dt_ps, window_meta=window_meta
+            )
             for frame_offset, db_arr, df_arr, ds_arr, mb_arr in nc_chunks:
                 _update_bounds(
                     float(np.min(db_arr)),
@@ -895,18 +972,17 @@ def inspect_window_reactive_bonds(
                     if np.any(hit_arr):
                         if min_retained_step is None:
                             n_wall_contacts_discarded_nc_frames += int(np.sum(hit_arr))
+                        elif nc_frame_steps is not None:
+                            chunk_steps = nc_frame_steps[frame_offset : frame_offset + len(ds_arr)]
+                            ret_mask = (chunk_steps >= float(min_retained_step) - 1e-9) & (
+                                chunk_steps * float(dt_ps) >= float(equil_ps) - 1e-12
+                            )
+                            n_wall_contacts_nc_frames += int(np.sum(hit_arr & ret_mask))
+                            n_wall_contacts_discarded_nc_frames += int(np.sum(hit_arr & (~ret_mask)))
                         elif part_start is not None and int(part_start) >= int(min_retained_step):
                             n_wall_contacts_nc_frames += int(np.sum(hit_arr))
                         elif part_end is not None and int(part_end) < int(min_retained_step):
                             n_wall_contacts_discarded_nc_frames += int(np.sum(hit_arr))
-                        elif part_start is not None and part_end is not None and n_nc_total > 0:
-                            frame_idx = np.arange(frame_offset, frame_offset + len(ds_arr), dtype=np.float64) + 1.0
-                            frame_steps = float(part_start) + frame_idx * (
-                                float(int(part_end) - int(part_start)) / float(n_nc_total)
-                            )
-                            ret_mask = frame_steps >= float(min_retained_step) - 1e-9
-                            n_wall_contacts_nc_frames += int(np.sum(hit_arr & ret_mask))
-                            n_wall_contacts_discarded_nc_frames += int(np.sum(hit_arr & (~ret_mask)))
                         else:
                             n_wall_contacts_nc_frames += int(np.sum(hit_arr))
                 n_warn_above_threshold += int(np.sum(mb_arr > warn_min_bond))
@@ -1507,6 +1583,8 @@ def compute_cross_window_wall_contacts(
     cen = np.asarray(centers, dtype=np.float64)
     r3 = np.asarray(wall_r3_per_window, dtype=np.float64)
     win_cols = np.arange(n_windows, dtype=np.int64)[None, :]
+    # Only sampled target windows (N_j > 0) enter WHAM's denominator (relevant under --allow-missing-windows).
+    active_target_mask = (np.bincount(win_i, minlength=n_windows) > 0)[None, :]
     kt = float(R_KCAL_MOL_K) * float(temperature_k)
 
     n_pairs = 0
@@ -1531,7 +1609,7 @@ def compute_cross_window_wall_contacts(
 
         u_harm = 0.5 * float(k_harmonic) * (rc_c[:, None] - cen[None, :]) ** 2
         excess = s_c[:, None] - r3[None, :]
-        raw_hit = excess > 0.0
+        raw_hit = (excess > 0.0) & active_target_mask
         if np.any(raw_hit):
             is_cross = win_c[:, None] != win_cols
             n_raw_cross_pairs += int(np.sum(raw_hit & is_cross))
@@ -1773,6 +1851,12 @@ def extract(args):
         # Evaluate reactive-bond integrity across eq/prod restarts, all captures, and .nc trajectories.
         # Full dissociation history includes eq/discarded frames; wall contacts are separated by phase.
         wall_r3_w = float(wall_cfg["r3_per_window"][w]) if wall_cfg["enabled"] else None
+        wmeta_path = wdir / "window_meta.json"
+        wmeta = (
+            json.loads(wmeta_path.read_text(encoding="utf-8"))
+            if wmeta_path.is_file()
+            else None
+        )
         integrity = inspect_window_reactive_bonds(
             wdir,
             snaps,
@@ -1783,6 +1867,8 @@ def extract(args):
             wall_r3=wall_r3_w,
             min_retained_step=min_retained_step,
             equil_ps=float(args.equil_ps),
+            dt_ps=float(dt_ps),
+            window_meta=wmeta,
         )
         if integrity["n_dissociated_total"] > 0:
             dissociated_windows.append(int(w))
@@ -2234,6 +2320,7 @@ def extract(args):
     wall_contact_windows = (
         sorted(
             set(own_wall_contact_windows)
+            | set(int(w) for w in wall_cross_window_contacts["affected_windows"])
             | set(int(w) for w in wall_cross_window_contacts["significant_affected_windows"])
         )
         if wall_cfg["enabled"]
@@ -2243,6 +2330,7 @@ def extract(args):
         wall_cfg["enabled"]
         and (
             len(own_wall_contact_windows) > 0
+            or int(wall_cross_window_contacts["n_cross_window_pairs_full"]) > 0
             or int(wall_cross_window_contacts["n_significant_cross_window_pairs_full"]) > 0
         )
     )
@@ -2270,6 +2358,7 @@ def extract(args):
             f"dumpave_contacts={total_dumpave_contacts}, "
             f"retained_contacts={total_retained_contacts}, "
             f"geometry_contacts={total_geom_contacts}, "
+            f"cross_window_pairs={wall_cross_window_contacts['n_cross_window_pairs_full']}, "
             f"significant_cross_window_pairs={wall_cross_window_contacts['n_significant_cross_window_pairs_full']}, "
             f"max_delta_boltzmann_weight={wall_cross_window_contacts['max_delta_boltzmann_weight']:.3e}"
             + (f"; per-window: {'; '.join(win_wall_details)}" if win_wall_details else "")
