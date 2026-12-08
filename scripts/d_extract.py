@@ -48,6 +48,10 @@ _XYZFILE_RE = re.compile(r"^\s*\*\s*xyzfile\s+\S+\s+\S+\s+(\S+)", re.IGNORECASE)
 _XYZ_INLINE_RE = re.compile(r"^\s*\*\s*xyz\s+\S+\s+\S+", re.IGNORECASE)
 _PC_RE = re.compile(r'^\s*%pointcharges\s+"?([^"\s]+)"?', re.IGNORECASE)
 
+NETCDF_MAGIC = (b"CDF\x01", b"CDF\x02")
+DEFAULT_MAX_MIN_BOND_A = 3.0
+DEFAULT_WARN_MIN_BOND_A = 2.5
+
 
 def sha256_file(path: Path) -> str:
     h = hashlib.sha256()
@@ -440,6 +444,376 @@ def compute_rc(pos: np.ndarray, iat_1based, rstwt) -> float:
     return w0 * d1 + w1 * d2
 
 
+def extract_reactive_bond_indices(rc_raw: dict):
+    """Extract 1-based reactive-bond atom indices ``(O3, C4, C1, C6)`` from ``rc.json``.
+
+    Uses 1-based ``atom_order_1based`` (or ``atoms``) matching ``d_prepare.py``'s 1-based
+    convention and cross-checks against ``amber_disang.iat`` when both are present.
+    """
+    from_atoms = None
+    atoms_map = rc_raw.get("atom_order_1based")
+    if not isinstance(atoms_map, dict):
+        atoms_map = rc_raw.get("atoms")
+    if isinstance(atoms_map, dict):
+        required = ("O3", "C4", "C1", "C6")
+        if all(k in atoms_map for k in required):
+            vals = [atoms_map[k] for k in required]
+            if not all(_is_int(v) and v > 0 for v in vals):
+                raise ValueError(
+                    f"rc.json: reactive bond indices O3/C4/C1/C6 must be positive 1-based ints, got {vals!r}"
+                )
+            from_atoms = tuple(int(v) for v in vals)
+
+    from_iat = None
+    disang = rc_raw.get("amber_disang")
+    if isinstance(disang, dict) and disang.get("iat") is not None:
+        iat = disang.get("iat")
+        if not isinstance(iat, list) or len(iat) != 4 or not all(_is_int(v) and v > 0 for v in iat):
+            raise ValueError(f"rc.json: amber_disang.iat must be 4 positive 1-based ints, got {iat!r}")
+        from_iat = tuple(int(v) for v in iat)
+
+    if from_atoms is not None and from_iat is not None and from_atoms != from_iat:
+        raise ValueError(
+            f"rc.json: reactive bond indices (O3,C4,C1,C6)={from_atoms} disagree with "
+            f"amber_disang.iat={from_iat}"
+        )
+
+    indices = from_atoms if from_atoms is not None else from_iat
+    if indices is None:
+        raise ValueError(
+            "rc.json: missing reactive bond atom indices (need 1-based atom_order_1based O3/C4/C1/C6 "
+            "or amber_disang.iat)"
+        )
+    if len(set(indices)) != 4:
+        raise ValueError(f"rc.json: reactive bond atom indices must be distinct, got {indices!r}")
+    return indices
+
+
+def compute_reactive_bonds(pos: np.ndarray, bond_indices_1based):
+    """Compute ``(d_break_A, d_form_A, d_sum_A, min_reactive_bond_A)`` for one frame ``(N, 3)``.
+
+    Converts 1-based ``(O3, C4, C1, C6)`` to 0-based ``idx - 1`` and validates finiteness.
+    """
+    arr = np.asarray(pos, dtype=float)
+    if arr.ndim != 2 or arr.shape[1] != 3:
+        raise ValueError(f"Expected coordinate array of shape (N, 3), got {arr.shape}")
+    i_o3, i_c4, i_c1, i_c6 = [int(idx) - 1 for idx in bond_indices_1based]
+    max_idx = max(i_o3, i_c4, i_c1, i_c6)
+    if arr.shape[0] <= max_idx:
+        raise ValueError(
+            f"Coordinate array has {arr.shape[0]} atom(s), fewer than required 1-based index {max_idx + 1}"
+        )
+    if not np.all(np.isfinite(arr)):
+        raise ValueError("Non-finite coordinates encountered")
+    d_break = float(np.linalg.norm(arr[i_o3] - arr[i_c4]))
+    d_form = float(np.linalg.norm(arr[i_c1] - arr[i_c6]))
+    return d_break, d_form, d_break + d_form, min(d_break, d_form)
+
+
+def is_netcdf_file(path: Path) -> bool:
+    """Return True if path starts with Amber NetCDF classic/64-bit magic bytes."""
+    if not path or not path.is_file():
+        return False
+    with path.open("rb") as fh:
+        return fh.read(4) in NETCDF_MAGIC
+
+
+def _parse_ascii_rst7_floats(line: str):
+    """Parse floats from an Amber ASCII .rst7 line (fixed 12-char columns or whitespace-separated)."""
+    vals = []
+    for i in range(0, len(line), 12):
+        tok = line[i : i + 12].strip()
+        if tok:
+            for sub in tok.split():
+                vals.append(float(sub))
+    return vals
+
+
+def read_rst7_coordinates(rst7_path: Path) -> np.ndarray:
+    """Read finite Cartesian coordinates ``(natoms, 3)`` from a NetCDF or ASCII Amber ``.rst7``."""
+    if not rst7_path or not rst7_path.is_file():
+        raise FileNotFoundError(f"Restart file not found: {rst7_path}")
+    if rst7_path.stat().st_size == 0:
+        raise ValueError(f"{rst7_path}: empty restart file")
+
+    if is_netcdf_file(rst7_path):
+        from scipy.io import netcdf_file
+
+        try:
+            with netcdf_file(str(rst7_path), "r", mmap=False) as nc:
+                if "coordinates" not in nc.variables:
+                    raise ValueError("missing 'coordinates' variable")
+                coords = np.asarray(nc.variables["coordinates"][:], dtype=float)
+        except ValueError:
+            raise
+        except Exception as exc:
+            raise ValueError(f"{rst7_path}: unreadable NetCDF restart ({exc})") from exc
+        if coords.ndim != 2 or coords.shape[0] == 0 or coords.shape[1] != 3:
+            raise ValueError(f"{rst7_path}: invalid NetCDF coordinate shape {coords.shape}")
+        if not np.all(np.isfinite(coords)):
+            raise ValueError(f"{rst7_path}: non-finite coordinates in NetCDF restart")
+        return coords
+
+    try:
+        lines = rst7_path.read_text(encoding="utf-8").splitlines()
+    except Exception as exc:
+        raise ValueError(f"{rst7_path}: unreadable ASCII restart ({exc})") from exc
+    while len(lines) > 2 and not lines[-1].strip():
+        lines.pop()
+    if len(lines) < 3:
+        raise ValueError(f"{rst7_path}: truncated ASCII restart (fewer than 3 lines)")
+    try:
+        natoms = int(lines[1].split()[0])
+    except (IndexError, ValueError) as exc:
+        raise ValueError(f"{rst7_path}: invalid atom count line ({exc})") from exc
+    if natoms <= 0:
+        raise ValueError(f"{rst7_path}: invalid atom count {natoms}")
+    coord_lines = (natoms + 1) // 2
+    if len(lines) < 2 + coord_lines:
+        raise ValueError(
+            f"{rst7_path}: truncated ASCII restart (expected >= {2 + coord_lines} lines, found {len(lines)})"
+        )
+    vals = []
+    try:
+        for line in lines[2 : 2 + coord_lines]:
+            vals.extend(_parse_ascii_rst7_floats(line))
+    except ValueError as exc:
+        raise ValueError(f"{rst7_path}: malformed coordinate values ({exc})") from exc
+    if len(vals) < 3 * natoms:
+        raise ValueError(
+            f"{rst7_path}: expected {3 * natoms} coordinate floats, found {len(vals)}"
+        )
+    coords = np.asarray(vals[: 3 * natoms], dtype=float).reshape(natoms, 3)
+    if not np.all(np.isfinite(coords)):
+        raise ValueError(f"{rst7_path}: non-finite coordinates in ASCII restart")
+    return coords
+
+
+def iter_netcdf_trajectory_bonds(nc_path: Path, bond_indices_1based, chunk_size: int = 256):
+    """Yield ``(frame_offset, d_break, d_form, d_sum, min_bond)`` chunks for an Amber ``.nc`` file.
+
+    Gracefully yields nothing if ``nc_path`` does not exist, is 0 bytes, or has 0 frames.
+    Raises ``ValueError`` if the file is corrupt, has invalid shape, or contains non-finite coordinates.
+    """
+    if not nc_path or not nc_path.is_file():
+        return
+    if nc_path.stat().st_size == 0:
+        return
+    if not is_netcdf_file(nc_path):
+        raise ValueError(f"{nc_path}: corrupt NetCDF trajectory (invalid magic header)")
+
+    from scipy.io import netcdf_file
+
+    i_o3, i_c4, i_c1, i_c6 = [int(idx) - 1 for idx in bond_indices_1based]
+    max_idx = max(i_o3, i_c4, i_c1, i_c6)
+    try:
+        with netcdf_file(str(nc_path), "r", mmap=False) as nc:
+            if "coordinates" not in nc.variables:
+                raise ValueError(f"{nc_path}: NetCDF trajectory missing 'coordinates' variable")
+            var = nc.variables["coordinates"]
+            shape = var.shape
+            if len(shape) != 3 or shape[2] != 3:
+                raise ValueError(f"{nc_path}: invalid NetCDF trajectory coordinate shape {shape}")
+            n_frames, n_atoms, _ = shape
+            if n_frames == 0:
+                return
+            if n_atoms <= max_idx:
+                raise ValueError(
+                    f"{nc_path}: NetCDF trajectory has {n_atoms} atom(s), fewer than required index {max_idx + 1}"
+                )
+            for start in range(0, n_frames, chunk_size):
+                end = min(n_frames, start + chunk_size)
+                chunk = np.asarray(var[start:end], dtype=float)
+                if not np.all(np.isfinite(chunk)):
+                    raise ValueError(
+                        f"{nc_path}: non-finite coordinates in NetCDF trajectory frames [{start}:{end})"
+                    )
+                d_break = np.linalg.norm(chunk[:, i_o3, :] - chunk[:, i_c4, :], axis=1)
+                d_form = np.linalg.norm(chunk[:, i_c1, :] - chunk[:, i_c6, :], axis=1)
+                d_sum = d_break + d_form
+                min_bond = np.minimum(d_break, d_form)
+                yield start, d_break, d_form, d_sum, min_bond
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError(f"{nc_path}: corrupt NetCDF trajectory ({exc})") from exc
+
+
+def inspect_window_reactive_bonds(
+    wdir: Path,
+    snaps,
+    accepted_parts,
+    bond_indices_1based,
+    max_min_bond: float,
+    warn_min_bond: float,
+):
+    """Inspect reactive-bond distances across eq/prod restarts, captures, and NetCDF trajectories.
+
+    Annotates each snapshot record in ``snaps`` in place with ``d_break_A``, ``d_form_A``,
+    ``d_sum_A``, and ``min_reactive_bond_A``. Returns per-window reactive-bond statistics and
+    ``first_dissociation`` metadata.
+    """
+    d_break_min = d_break_max = None
+    d_form_min = d_form_max = None
+    d_sum_min = d_sum_max = None
+    min_bond_min = min_bond_max = None
+
+    n_geometries_checked = 0
+    n_warn_above_threshold = 0
+    n_dissociated_captures = 0
+    n_dissociated_restarts = 0
+    n_dissociated_nc_frames = 0
+    first_dissociation = None
+
+    def _rel(path: Path) -> str:
+        try:
+            return path.relative_to(wdir).as_posix()
+        except ValueError:
+            return path.name
+
+    def _update_bounds(b_lo, b_hi, f_lo, f_hi, s_lo, s_hi, m_lo, m_hi):
+        nonlocal d_break_min, d_break_max, d_form_min, d_form_max
+        nonlocal d_sum_min, d_sum_max, min_bond_min, min_bond_max
+        d_break_min = b_lo if d_break_min is None else min(d_break_min, b_lo)
+        d_break_max = b_hi if d_break_max is None else max(d_break_max, b_hi)
+        d_form_min = f_lo if d_form_min is None else min(d_form_min, f_lo)
+        d_form_max = f_hi if d_form_max is None else max(d_form_max, f_hi)
+        d_sum_min = s_lo if d_sum_min is None else min(d_sum_min, s_lo)
+        d_sum_max = s_hi if d_sum_max is None else max(d_sum_max, s_hi)
+        min_bond_min = m_lo if min_bond_min is None else min(min_bond_min, m_lo)
+        min_bond_max = m_hi if min_bond_max is None else max(min_bond_max, m_hi)
+
+    def _record_single(d_break, d_form, d_sum, min_bond, kind, source, path_label, part, step):
+        nonlocal n_geometries_checked, n_warn_above_threshold
+        nonlocal n_dissociated_captures, n_dissociated_restarts, first_dissociation
+        _update_bounds(d_break, d_break, d_form, d_form, d_sum, d_sum, min_bond, min_bond)
+        n_geometries_checked += 1
+        if min_bond > warn_min_bond:
+            n_warn_above_threshold += 1
+        if min_bond > max_min_bond:
+            if kind == "capture":
+                n_dissociated_captures += 1
+            else:
+                n_dissociated_restarts += 1
+            if first_dissociation is None:
+                first_dissociation = {
+                    "source": source,
+                    "path": path_label,
+                    "part": int(part),
+                    "step": None if step is None else int(step),
+                    "frame_index": None,
+                    "d_break_A": round(float(d_break), 6),
+                    "d_form_A": round(float(d_form), 6),
+                    "min_reactive_bond_A": round(float(min_bond), 6),
+                }
+
+    # 1. Equilibration boundary restart (eq.rst7) if present
+    eq_rst = wdir / "eq.rst7"
+    if eq_rst.is_file():
+        coords = read_rst7_coordinates(eq_rst)
+        d_break, d_form, d_sum, min_bond = compute_reactive_bonds(coords, bond_indices_1based)
+        _record_single(d_break, d_form, d_sum, min_bond, "restart", "restart", eq_rst.name, 0, 0)
+
+    # Group valid production captures by part in ascending step order
+    snaps_by_part: dict[int, list] = {}
+    for rec in sorted(snaps, key=lambda r: (int(r["part"]), int(r["md_step"]), int(r["local_step"]))):
+        snaps_by_part.setdefault(int(rec["part"]), []).append(rec)
+
+    # 2. Per accepted production part: captures -> NetCDF trajectory -> boundary restart
+    for prec in sorted(accepted_parts, key=lambda r: int(r["part"])):
+        part_idx = int(prec["part"])
+        tag = f"{part_idx:02d}"
+
+        for rec in snaps_by_part.get(part_idx, []):
+            d_break, d_form, d_sum, min_bond = compute_reactive_bonds(rec["pos"], bond_indices_1based)
+            rec["d_break_A"] = d_break
+            rec["d_form_A"] = d_form
+            rec["d_sum_A"] = d_sum
+            rec["min_reactive_bond_A"] = min_bond
+            _record_single(
+                d_break,
+                d_form,
+                d_sum,
+                min_bond,
+                "capture",
+                "snapshot",
+                _rel(rec["dir"]),
+                part_idx,
+                rec["md_step"],
+            )
+
+        nc_path = wdir / f"prod_part{tag}.nc"
+        if nc_path.is_file():
+            for frame_offset, db_arr, df_arr, ds_arr, mb_arr in iter_netcdf_trajectory_bonds(
+                nc_path, bond_indices_1based
+            ):
+                _update_bounds(
+                    float(np.min(db_arr)),
+                    float(np.max(db_arr)),
+                    float(np.min(df_arr)),
+                    float(np.max(df_arr)),
+                    float(np.min(ds_arr)),
+                    float(np.max(ds_arr)),
+                    float(np.min(mb_arr)),
+                    float(np.max(mb_arr)),
+                )
+                n_geometries_checked += int(len(mb_arr))
+                n_warn_above_threshold += int(np.sum(mb_arr > warn_min_bond))
+                bad_idx = np.flatnonzero(mb_arr > max_min_bond)
+                if bad_idx.size > 0:
+                    n_dissociated_nc_frames += int(bad_idx.size)
+                    if first_dissociation is None:
+                        k = int(bad_idx[0])
+                        first_dissociation = {
+                            "source": "nc_trajectory",
+                            "path": nc_path.name,
+                            "part": part_idx,
+                            "step": None,
+                            "frame_index": int(frame_offset + k),
+                            "d_break_A": round(float(db_arr[k]), 6),
+                            "d_form_A": round(float(df_arr[k]), 6),
+                            "min_reactive_bond_A": round(float(mb_arr[k]), 6),
+                        }
+
+        part_rst = wdir / f"prod_part{tag}.rst7"
+        if part_rst.is_file():
+            coords = read_rst7_coordinates(part_rst)
+            d_break, d_form, d_sum, min_bond = compute_reactive_bonds(coords, bond_indices_1based)
+            _record_single(
+                d_break,
+                d_form,
+                d_sum,
+                min_bond,
+                "restart",
+                "restart",
+                part_rst.name,
+                part_idx,
+                prec.get("end_step"),
+            )
+
+    def _r6(val):
+        return None if val is None else round(float(val), 6)
+
+    n_dissociated_total = n_dissociated_captures + n_dissociated_restarts + n_dissociated_nc_frames
+    return {
+        "d_break_min_A": _r6(d_break_min),
+        "d_break_max_A": _r6(d_break_max),
+        "d_form_min_A": _r6(d_form_min),
+        "d_form_max_A": _r6(d_form_max),
+        "d_sum_min_A": _r6(d_sum_min),
+        "d_sum_max_A": _r6(d_sum_max),
+        "min_reactive_bond_min_A": _r6(min_bond_min),
+        "min_reactive_bond_max_A": _r6(min_bond_max),
+        "n_geometries_checked": int(n_geometries_checked),
+        "n_warn_above_threshold": int(n_warn_above_threshold),
+        "n_dissociated_captures": int(n_dissociated_captures),
+        "n_dissociated_restarts": int(n_dissociated_restarts),
+        "n_dissociated_nc_frames": int(n_dissociated_nc_frames),
+        "n_dissociated_total": int(n_dissociated_total),
+        "first_dissociation": first_dissociation,
+    }
+
+
 def discover_snapshots(wdir: Path, dt_ps: float, phase: str, accepted_parts):
     """Find and validate completed captured snapshots under ``<wdir>/snapshots/``.
 
@@ -830,6 +1204,19 @@ def _verify_hamiltonian_provenance(
 
 
 def extract(args):
+    max_min_bond = float(args.max_min_bond)
+    warn_min_bond = float(args.warn_min_bond)
+    allow_dissociated = bool(args.allow_dissociated)
+    if allow_dissociated and args.ensemble == "production":
+        raise ValueError(
+            "--allow-dissociated cannot be combined with --ensemble production; "
+            "pass --ensemble diagnostic for quarantined diagnostic exports"
+        )
+    if not math.isfinite(max_min_bond) or max_min_bond <= 0.0:
+        raise ValueError(f"--max-min-bond must be finite and > 0, got {args.max_min_bond!r}")
+    if not math.isfinite(warn_min_bond) or warn_min_bond <= 0.0:
+        raise ValueError(f"--warn-min-bond must be finite and > 0, got {args.warn_min_bond!r}")
+
     run_dir = Path(args.run_dir)
     rc_path = Path(args.rc_json) if args.rc_json else (run_dir / "rc.json")
     if not rc_path.is_file():
@@ -840,6 +1227,7 @@ def extract(args):
     rc_sha256 = sha256_file(rc_path)
     iat = rc_raw["amber_disang"]["iat"]
     rstwt = rc_raw["amber_disang"]["rstwt"]
+    bond_indices_1based = extract_reactive_bond_indices(rc_raw)
 
     run_manifest_path = run_dir / "run_manifest.json"
     if args.ensemble == "production" and not run_manifest_path.is_file():
@@ -884,6 +1272,8 @@ def extract(args):
     warnings_list = []
     missing_windows = []
     empty_windows = []
+    dissociated_windows = []
+    dissociated_reports = []
     all_incomplete_parts = {}
     all_incomplete_captures = {}
     all_accepted_parts = []
@@ -923,6 +1313,36 @@ def extract(args):
             warnings_list.append(f"window {w} ({win_tag}): no completed production parts / DUMPAVE entries found")
             continue
 
+        dt_ps = dump["dt_ps"]
+        accepted_part_nums = [int(pr["part"]) for pr in dump["accepted_parts"]]
+
+        # Load completed snapshots belonging to accepted parts; reject malformed/incomplete captures
+        snaps, incomplete_caps = discover_snapshots(wdir, dt_ps, phase, accepted_part_nums)
+        if incomplete_caps:
+            all_incomplete_captures[win_tag] = incomplete_caps
+            warnings_list.append(
+                f"window {w} ({win_tag}): rejected {len(incomplete_caps)} incomplete/unaccepted capture(s)"
+            )
+
+        # Evaluate reactive-bond integrity across eq/prod restarts, all captures, and .nc trajectories
+        integrity = inspect_window_reactive_bonds(
+            wdir,
+            snaps,
+            dump["accepted_parts"],
+            bond_indices_1based,
+            max_min_bond=max_min_bond,
+            warn_min_bond=warn_min_bond,
+        )
+        if integrity["n_dissociated_total"] > 0:
+            dissociated_windows.append(int(w))
+            dissociated_reports.append((int(w), win_tag, integrity))
+        elif integrity["n_warn_above_threshold"] > 0:
+            warnings_list.append(
+                f"window {w} ({win_tag}): {integrity['n_warn_above_threshold']} geometry/frame(s) "
+                f"exceeded warn_min_bond={warn_min_bond:.2f} A "
+                f"(max min_reactive_bond={integrity['min_reactive_bond_max_A']:.4f} A)"
+            )
+
         frac_cut = int(math.floor(args.equil_frac * n_total))
         time_mask = dump["time_ps"] >= args.equil_ps - 1e-12
         idx_mask = np.arange(n_total) >= frac_cut
@@ -938,7 +1358,6 @@ def extract(args):
 
         tau_samples = integrated_autocorrelation_samples(rc_post)
         dump_stride = dump["dump_stride_steps"]
-        dt_ps = dump["dt_ps"]
         tau_steps = tau_samples * dump_stride
         tau_ps = tau_steps * dt_ps
         stride_samples = max(1, int(math.ceil(2.0 * tau_samples)))
@@ -959,15 +1378,6 @@ def extract(args):
             for p, ls, gs, val in zip(dump["part"], dump["local_step"], dump["global_step"], dump["rc"])
         }
         min_post_step = int(steps_post[0])
-        accepted_part_nums = [int(pr["part"]) for pr in dump["accepted_parts"]]
-
-        # Load completed snapshots belonging to accepted parts; reject malformed/incomplete captures
-        snaps, incomplete_caps = discover_snapshots(wdir, dt_ps, phase, accepted_part_nums)
-        if incomplete_caps:
-            all_incomplete_captures[win_tag] = incomplete_caps
-            warnings_list.append(
-                f"window {w} ({win_tag}): rejected {len(incomplete_caps)} incomplete/unaccepted capture(s)"
-            )
 
         post_snaps = [
             s for s in snaps
@@ -1043,8 +1453,11 @@ def extract(args):
                 "source_id": source_id,
                 "window_id": int(w),
                 "rc": float(rc_val),
+                "d_break_A": float(rec["d_break_A"]),
+                "d_form_A": float(rec["d_form_A"]),
+                "min_reactive_bond_A": float(rec["min_reactive_bond_A"]),
                 "phase": phase,
-                "selected": 1,
+                "selected": 0 if allow_dissociated else 1,
                 "step": int(rec["md_step"]),
                 "time_ps": float(rec["time_ps"]),
                 "part": int(rec["part"]),
@@ -1067,6 +1480,9 @@ def extract(args):
                     "step": int(rec["md_step"]),
                     "time_ps": round(float(rec["time_ps"]), 9),
                     "rc": round(float(rc_val), 8),
+                    "d_break_A": round(float(rec["d_break_A"]), 6),
+                    "d_form_A": round(float(rec["d_form_A"]), 6),
+                    "min_reactive_bond_A": round(float(rec["min_reactive_bond_A"]), 6),
                     "dumpave_rc": None if dumpave_rc is None else round(float(dumpave_rc), 6),
                     "rc_diff_A": None if rc_diff is None else round(float(rc_diff), 8),
                     "dumpave_matched": bool(dumpave_matched),
@@ -1102,6 +1518,7 @@ def extract(args):
                 "unmatched_snapshot_steps": unmatched_steps,
                 "rc_mean": round(float(np.mean(rc_post)), 6),
                 "rc_std": round(float(np.std(rc_post)), 6),
+                **integrity,
             }
         )
 
@@ -1115,6 +1532,49 @@ def extract(args):
     )
     if hamiltonian_prov["mismatches"]:
         warnings_list.extend(hamiltonian_prov["mismatches"])
+
+    # Enforce reactive-bond integrity gate across ALL evaluated windows BEFORE writing any outputs
+    integrity_gate_passed = len(dissociated_windows) == 0
+    integrity_gate_bypassed = bool(allow_dissociated)
+    if dissociated_reports:
+        offending_details = []
+        for w_id, w_tag, integ in dissociated_reports:
+            fd = integ["first_dissociation"]
+            loc = (
+                f"step={fd['step']}"
+                if fd["step"] is not None
+                else f"frame_index={fd['frame_index']}"
+            )
+            offending_details.append(
+                f"{w_tag} (window_id={w_id}, max_min_bond={integ['min_reactive_bond_max_A']:.4f} A, "
+                f"n_dissociated={integ['n_dissociated_total']} "
+                f"[captures={integ['n_dissociated_captures']}, "
+                f"restarts={integ['n_dissociated_restarts']}, "
+                f"nc={integ['n_dissociated_nc_frames']}], "
+                f"first={fd['source']}:{fd['path']} part={fd['part']} {loc} "
+                f"d_break={fd['d_break_A']:.4f} A d_form={fd['d_form_A']:.4f} A "
+                f"min={fd['min_reactive_bond_A']:.4f} A)"
+            )
+        gate_msg = (
+            f"Reactive-bond integrity gate failed for {phase}: "
+            f"{len(dissociated_windows)} window(s) exceeded max_min_bond={max_min_bond:.3f} A "
+            f"(dissociated_windows={dissociated_windows}): "
+            + "; ".join(offending_details)
+        )
+        if not integrity_gate_bypassed:
+            raise ValueError(
+                f"{gate_msg}. Pass --allow-dissociated for explicit diagnostic bypass only."
+            )
+        bypass_msg = f"DIAGNOSTIC BYPASS (--allow-dissociated): {gate_msg}"
+        warnings_list.append(bypass_msg)
+        sys.stderr.write(f"WARNING: {bypass_msg}\n")
+    elif integrity_gate_bypassed:
+        bypass_msg = (
+            "DIAGNOSTIC BYPASS (--allow-dissociated) active; 0 dissociated windows detected, "
+            "marking ensemble_status='diagnostic_bypassed'."
+        )
+        warnings_list.append(bypass_msg)
+        sys.stderr.write(f"WARNING: {bypass_msg}\n")
 
     # Enforce complete window coverage in production mode unless --allow-missing-windows is passed
     if missing_windows or empty_windows:
@@ -1154,6 +1614,8 @@ def extract(args):
         phase=np.array(phase),
         run_id=np.array(str(run_id)),
         ensemble=np.array(str(args.ensemble)),
+        integrity_gate_passed=np.array(bool(integrity_gate_passed)),
+        integrity_gate_bypassed=np.array(bool(integrity_gate_bypassed)),
         n_per_window=np.bincount(full_win, minlength=len(centers)),
     )
     np.savez(
@@ -1166,16 +1628,25 @@ def extract(args):
         phase=np.array(phase),
         run_id=np.array(str(run_id)),
         ensemble=np.array(str(args.ensemble)),
+        integrity_gate_passed=np.array(bool(integrity_gate_passed)),
+        integrity_gate_bypassed=np.array(bool(integrity_gate_bypassed)),
         n_per_window=np.bincount(decorr_win, minlength=len(centers)),
         tau_ps_per_window=tau_ps_arr,
         stride_steps_per_window=stride_steps_arr,
     )
 
-    # Quick WHAM check via pmf.py
-    wham_check = run_wham_check(
-        full_rc, full_win, centers, k_harmonic, temperature_k,
-        nbins=args.wham_bins, ts_window=tuple(args.wham_ts_window),
-    )
+    # Quick WHAM check via pmf.py (skipped when bypassing dissociated windows)
+    if integrity_gate_bypassed and dissociated_windows:
+        wham_check = {
+            "status": "skipped_dissociated_bypass",
+            "dissociated_windows": list(dissociated_windows),
+            "reactant_edge_warning": None,
+        }
+    else:
+        wham_check = run_wham_check(
+            full_rc, full_win, centers, k_harmonic, temperature_k,
+            nbins=args.wham_bins, ts_window=tuple(args.wham_ts_window),
+        )
     if wham_check.get("reactant_edge_warning"):
         warnings_list.append(wham_check["reactant_edge_warning"])
         sys.stderr.write(f"WARNING: {wham_check['reactant_edge_warning']}\n")
@@ -1216,11 +1687,17 @@ def extract(args):
         "schema": "stage_d_extraction_manifest_v1",
         "run_id": str(run_id),
         "ensemble": str(args.ensemble),
+        "ensemble_status": "diagnostic_bypassed" if integrity_gate_bypassed else str(args.ensemble),
         "selection": str(args.selection),
         "phase": phase,
         "temperature_K": float(temperature_k),
         "k_harmonic": float(k_harmonic),
         "k_amber": float(0.5 * k_harmonic),
+        "max_min_bond_A": float(max_min_bond),
+        "warn_min_bond_A": float(warn_min_bond),
+        "integrity_gate_bypassed": bool(integrity_gate_bypassed),
+        "integrity_gate_passed": bool(integrity_gate_passed),
+        "dissociated_windows": dissociated_windows,
         "rc_json": {
             "n_windows": int(len(centers)),
             "range_A": [float(centers.min()), float(centers.max())],
@@ -1276,6 +1753,12 @@ def parse_args(argv=None):
     p.add_argument("--seed", type=int, default=2026, help="RNG seed for uniform random subsampling")
     p.add_argument("--rc-tol", type=float, default=0.002,
                    help="Max allowed |RC(snapshot) - RC(DUMPAVE)| in Angstrom (default 0.002)")
+    p.add_argument("--max-min-bond", type=float, default=DEFAULT_MAX_MIN_BOND_A,
+                   help="Max allowed min(d(O3-C4), d(C1-C6)) in Angstrom before failing integrity gate (default 3.0)")
+    p.add_argument("--warn-min-bond", type=float, default=DEFAULT_WARN_MIN_BOND_A,
+                   help="Early-warning threshold on min(d(O3-C4), d(C1-C6)) in Angstrom (default 2.5)")
+    p.add_argument("--allow-dissociated", action="store_true",
+                   help="Explicit diagnostic bypass when reactive-bond integrity gate detects dissociation")
     p.add_argument("--allow-missing-windows", action="store_true",
                    help="Allow missing or empty post-equilibration windows in --ensemble production")
     p.add_argument("--wham-bins", type=int, default=80)
@@ -1293,6 +1776,12 @@ def main(argv=None) -> int:
         return 1
     if args.n_per_window < 1:
         sys.stderr.write("ERROR: --n-per-window must be >= 1\n")
+        return 1
+    if not math.isfinite(args.max_min_bond) or args.max_min_bond <= 0.0:
+        sys.stderr.write("ERROR: --max-min-bond must be finite and > 0\n")
+        return 1
+    if not math.isfinite(args.warn_min_bond) or args.warn_min_bond <= 0.0:
+        sys.stderr.write("ERROR: --warn-min-bond must be finite and > 0\n")
         return 1
     try:
         manifest = extract(args)

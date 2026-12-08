@@ -47,22 +47,63 @@ def _load_reactant_geom():
     return syms, np.asarray(coords, dtype=float)
 
 
-def _geom_with_rc(base_pos: np.ndarray, target_rc: float) -> np.ndarray:
-    """Shift atom C4 (index 3) along O3->C4 vector so d(O3-C4) - d(C1-C6) == target_rc."""
+def _geom_with_bonds(base_pos: np.ndarray, d_break: float, d_form: float) -> np.ndarray:
+    """Place C4 (index 3) at distance d_break from O3 (index 2) and C6 (index 5) at d_form from C1 (index 0)."""
     pos = base_pos.copy()
-    d_c1_c6 = float(np.linalg.norm(pos[0] - pos[5]))
-    desired_o3_c4 = target_rc + d_c1_c6
-    vec = pos[3] - pos[2]
-    vec = vec / np.linalg.norm(vec)
-    # Keep desired bond length positive by adjusting C1-C6 if needed
-    if desired_o3_c4 < 0.8:
-        desired_o3_c4 = 1.4
-        desired_c1_c6 = desired_o3_c4 - target_rc
-        v16 = pos[5] - pos[0]
-        v16 = v16 / np.linalg.norm(v16)
-        pos[5] = pos[0] + desired_c1_c6 * v16
-    pos[3] = pos[2] + desired_o3_c4 * vec
+    v_break = pos[3] - pos[2]
+    v_break = v_break / np.linalg.norm(v_break)
+    v_form = pos[5] - pos[0]
+    v_form = v_form / np.linalg.norm(v_form)
+    pos[3] = pos[2] + float(d_break) * v_break
+    pos[5] = pos[0] + float(d_form) * v_form
     return pos
+
+
+def _geom_with_rc(base_pos: np.ndarray, target_rc: float) -> np.ndarray:
+    """Build an intact geometry with d(O3-C4) - d(C1-C6) == target_rc and min(d_break, d_form) <= 2.0 A."""
+    if target_rc <= -1.0:
+        d_break = 1.43
+        d_form = d_break - target_rc
+    elif target_rc >= 1.0:
+        d_form = 1.53
+        d_break = d_form + target_rc
+    else:
+        d_break = 2.0 + 0.5 * target_rc
+        d_form = 2.0 - 0.5 * target_rc
+    return _geom_with_bonds(base_pos, d_break, d_form)
+
+
+def _write_ascii_rst7(path: Path, coords: np.ndarray, title: str = "rst7"):
+    arr = np.asarray(coords, dtype=float).reshape(-1, 3)
+    flat = arr.reshape(-1)
+    lines = [title, f"{len(arr):5d}"]
+    for i in range(0, len(flat), 6):
+        lines.append("".join(f"{val:12.7f}" for val in flat[i : i + 6]))
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _write_nc_rst7(path: Path, coords: np.ndarray, version: int = 2):
+    arr = np.asarray(coords, dtype=np.float64).reshape(-1, 3)
+    with netcdf_file(str(path), "w", version=version) as nc:
+        nc.Conventions = "AMBERRESTART"
+        nc.ConventionVersion = "1.0"
+        nc.createDimension("atom", arr.shape[0])
+        nc.createDimension("spatial", 3)
+        v = nc.createVariable("coordinates", "d", ("atom", "spatial"))
+        v[:] = arr
+
+
+def _write_nc_traj(path: Path, frames_coords, version: int = 2):
+    arr = np.asarray(frames_coords, dtype=np.float32)
+    with netcdf_file(str(path), "w", version=version) as nc:
+        nc.Conventions = "AMBER"
+        nc.ConventionVersion = "1.0"
+        nc.createDimension("frame", arr.shape[0])
+        nc.createDimension("atom", arr.shape[1])
+        nc.createDimension("spatial", 3)
+        v = nc.createVariable("coordinates", "f", ("frame", "atom", "spatial"))
+        if arr.shape[0] > 0:
+            v[:] = arr
 
 
 def _write_snapshot(step_dir: Path, symbols, pos, part: int, md_step: int, dt_ps: float,
@@ -763,12 +804,14 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
                 series[i] = 0.6 * series[i - 1] + rng.normal(0.0, 0.032)
             rc_vals = rc0 + mean_shift + series
 
+            # Equilibration & Part 1 boundary restarts
+            _write_ascii_rst7(wdir / "eq.rst7", _geom_with_rc(base_pos, float(rc_vals[0])), title="eq")
             # Part 1 (with duplicate step-0 row to test irest=0 dedup)
             p1_lines = [f"{0:8d} {rc_vals[0]:10.3f}"] + [
                 f"{st:8d} {rc_vals[st]:10.3f}" for st in range(n_part)
             ]
             (wdir / "rc_prod_part01.dat").write_text("\n".join(p1_lines) + "\n", encoding="utf-8")
-            (wdir / "prod_part01.rst7").write_text("part01\n1\n0.0 0.0 0.0\n", encoding="utf-8")
+            _write_ascii_rst7(wdir / "prod_part01.rst7", _geom_with_rc(base_pos, float(rc_vals[n_part - 1])), title="part01")
             (wdir / "part01_done.json").write_text(
                 json.dumps({
                     "part": 1,
@@ -797,7 +840,7 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
                 f"{st:8d} {rc_vals[n_part + st]:10.3f}" for st in range(n_part)
             ]
             (wdir / "rc_prod_part02.dat").write_text("\n".join(p2_lines) + "\n", encoding="utf-8")
-            (wdir / "prod_part02.rst7").write_text("part02\n1\n0.0 0.0 0.0\n", encoding="utf-8")
+            _write_ascii_rst7(wdir / "prod_part02.rst7", _geom_with_rc(base_pos, float(rc_vals[-1])), title="part02")
             (wdir / "part02_done.json").write_text(
                 json.dumps({
                     "part": 2,
@@ -856,6 +899,12 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
                 ]))
                 self.assertTrue(manifest["hamiltonian_provenance"]["verified"])
                 self.assertEqual(manifest["hamiltonian_provenance"]["n_parts_checked"], 6)
+                self.assertTrue(manifest["integrity_gate_passed"])
+                self.assertFalse(manifest["integrity_gate_bypassed"])
+                self.assertEqual(manifest["ensemble_status"], "production")
+                self.assertEqual(manifest["dissociated_windows"], [])
+                self.assertAlmostEqual(manifest["max_min_bond_A"], 3.0)
+                self.assertAlmostEqual(manifest["warn_min_bond_A"], 2.5)
                 self.assertEqual(len(manifest["missing_windows"]), 43)
                 # Verify sparse window w10 kept <= 3 without padding
                 pw = {r["window_id"]: r for r in manifest["per_window"]}
@@ -906,6 +955,11 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
                 extxyz = out_rand / "frames.extxyz"
                 pc_file = out_rand / "frames_pc.npz"
                 frames = b2_io.read_extxyz(str(extxyz))
+                for fr in frames:
+                    self.assertIn("d_break_A", fr["info"])
+                    self.assertIn("d_form_A", fr["info"])
+                    self.assertIn("min_reactive_bond_A", fr["info"])
+                    self.assertLessEqual(float(fr["info"]["min_reactive_bond_A"]), 3.0)
                 pcs = b2_io.load_pc(str(pc_file)) if phase == "water" else {}
                 b2_out = td_path / f"b2_{phase}"
                 b2_out.mkdir()
@@ -1689,6 +1743,372 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
                 self.assertIn(expected_irest, p1_in)
                 p1_done = json.loads((run_nc_init / "gas" / "w04" / "part01_done.json").read_text(encoding="utf-8"))
                 self.assertEqual(p1_done["irest"], 1 if with_vel else 0)
+
+    def test_integrity_gate_dissociated_snapshot_and_bypass(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            run_dir = td_path / "run_w21"
+            self._build_synthetic_run(run_dir, "water", "d1_w21", [21], n_part=400)
+
+            syms, base_pos = _load_reactant_geom()
+            w21 = run_dir / "water" / "w21"
+            # Plant a w21-like dissociated snapshot: d(O3-C4)=13.15 A, d(C1-C6)=13.58 A, RC=-0.43 A
+            dissoc_pos = _geom_with_bonds(base_pos, 13.15, 13.58)
+            self.assertAlmostEqual(
+                d_extract.compute_rc(dissoc_pos, [3, 4, 1, 6], [1.0, -1.0]), -0.43, places=6
+            )
+            # Align DUMPAVE step 200 to RC = -0.430 so the RC cross-check passes and only the integrity gate catches it
+            p1_path = w21 / "rc_prod_part01.dat"
+            p1_lines = p1_path.read_text(encoding="utf-8").splitlines()
+            new_p1 = [
+                f"{200:8d} {-0.430:10.3f}" if line.strip().startswith("200 ") else line
+                for line in p1_lines
+            ]
+            p1_path.write_text("\n".join(new_p1) + "\n", encoding="utf-8")
+            sdir = w21 / "snapshots" / "part01" / "step_000200"
+            _write_snapshot(
+                sdir, syms, dissoc_pos, part=1, md_step=200, local_step=200, dt_ps=0.001, phase="water"
+            )
+
+            # Default extraction MUST fail fast and write NO .npz / frames.extxyz / manifest
+            out_fail = td_path / "ext_fail"
+            with self.assertRaises(ValueError) as ctx:
+                d_extract.extract(d_extract.parse_args([
+                    str(run_dir), "--phase", "water", "--outdir", str(out_fail),
+                    "--ensemble", "production", "--allow-missing-windows",
+                ]))
+            msg = str(ctx.exception)
+            self.assertIn("w21", msg)
+            self.assertIn("13.1500", msg)
+            self.assertIn("step=200", msg)
+            self.assertFalse((out_fail / "water_ml_full.npz").exists())
+            self.assertFalse((out_fail / "water_ml_decorr.npz").exists())
+            self.assertFalse((out_fail / "frames.extxyz").exists())
+            self.assertFalse((out_fail / "frames_pc.npz").exists())
+            self.assertFalse((out_fail / "extraction_manifest.json").exists())
+
+            # CLI main() must exit non-zero and leave no output files
+            rc_code = d_extract.main([
+                str(run_dir), "--phase", "water", "--outdir", str(td_path / "ext_cli_fail"),
+                "--ensemble", "production", "--allow-missing-windows",
+            ])
+            self.assertNotEqual(rc_code, 0)
+            self.assertFalse((td_path / "ext_cli_fail" / "water_ml_full.npz").exists())
+            self.assertFalse((td_path / "ext_cli_fail" / "frames.extxyz").exists())
+
+            # --allow-dissociated combined with --ensemble production MUST fail before writing anything
+            out_prod_bypass = td_path / "ext_prod_bypass"
+            with self.assertRaises(ValueError) as ctx_pb:
+                d_extract.extract(d_extract.parse_args([
+                    str(run_dir), "--phase", "water", "--outdir", str(out_prod_bypass),
+                    "--ensemble", "production", "--allow-missing-windows", "--allow-dissociated",
+                ]))
+            self.assertIn("--ensemble diagnostic", str(ctx_pb.exception))
+            self.assertFalse(out_prod_bypass.exists())
+            rc_pb = d_extract.main([
+                str(run_dir), "--phase", "water", "--outdir", str(out_prod_bypass),
+                "--ensemble", "production", "--allow-missing-windows", "--allow-dissociated",
+            ])
+            self.assertNotEqual(rc_pb, 0)
+            self.assertFalse(out_prod_bypass.exists())
+
+            # Explicit --ensemble diagnostic --allow-dissociated bypass succeeds and quarantines downstream artifacts
+            out_bypass = td_path / "ext_bypass"
+            manifest = d_extract.extract(d_extract.parse_args([
+                str(run_dir), "--phase", "water", "--outdir", str(out_bypass),
+                "--ensemble", "diagnostic", "--allow-missing-windows", "--allow-dissociated",
+            ]))
+            self.assertTrue((out_bypass / "water_ml_full.npz").is_file())
+            self.assertTrue((out_bypass / "frames.extxyz").is_file())
+            for npz_name in ("water_ml_full.npz", "water_ml_decorr.npz"):
+                z = np.load(out_bypass / npz_name)
+                self.assertEqual(str(z["ensemble"]), "diagnostic")
+                self.assertTrue(bool(z["integrity_gate_bypassed"]))
+                self.assertFalse(bool(z["integrity_gate_passed"]))
+            disk_manifest = json.loads((out_bypass / "extraction_manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(disk_manifest["ensemble"], "diagnostic")
+            self.assertTrue(disk_manifest["integrity_gate_bypassed"])
+            self.assertFalse(disk_manifest["integrity_gate_passed"])
+            self.assertEqual(disk_manifest["ensemble_status"], "diagnostic_bypassed")
+            self.assertEqual(disk_manifest["dissociated_windows"], [21])
+            self.assertEqual(disk_manifest["wham_check"]["status"], "skipped_dissociated_bypass")
+            self.assertEqual(disk_manifest["wham_check"]["dissociated_windows"], [21])
+            self.assertAlmostEqual(disk_manifest["max_min_bond_A"], 3.0)
+            self.assertAlmostEqual(disk_manifest["warn_min_bond_A"], 2.5)
+
+            pw21 = disk_manifest["per_window"][0]
+            self.assertEqual(pw21["window_id"], 21)
+            self.assertEqual(pw21["n_dissociated_captures"], 1)
+            self.assertEqual(pw21["n_dissociated_restarts"], 0)
+            self.assertEqual(pw21["n_dissociated_nc_frames"], 0)
+            self.assertEqual(pw21["n_dissociated_total"], 1)
+            self.assertEqual(pw21["n_warn_above_threshold"], 1)
+            self.assertAlmostEqual(pw21["d_break_max_A"], 13.15, places=4)
+            self.assertAlmostEqual(pw21["d_form_max_A"], 13.58, places=4)
+            self.assertAlmostEqual(pw21["d_sum_max_A"], 26.73, places=4)
+            self.assertAlmostEqual(pw21["min_reactive_bond_max_A"], 13.15, places=4)
+            fd = pw21["first_dissociation"]
+            self.assertIsNotNone(fd)
+            self.assertEqual(fd["source"], "snapshot")
+            self.assertEqual(fd["part"], 1)
+            self.assertEqual(fd["step"], 200)
+            self.assertAlmostEqual(fd["d_break_A"], 13.15, places=4)
+            self.assertAlmostEqual(fd["d_form_A"], 13.58, places=4)
+            self.assertAlmostEqual(fd["min_reactive_bond_A"], 13.15, places=4)
+
+            # Verify extxyz carries reactive-bond info keys, selected=0 quarantine, and is refused by Stage E
+            disk_frames = b2_io.read_extxyz(str(out_bypass / "frames.extxyz"))
+            self.assertGreater(len(disk_frames), 0)
+            labeled_frames = []
+            dummy_ml = {}
+            for fr in disk_frames:
+                self.assertIn("d_break_A", fr["info"])
+                self.assertIn("d_form_A", fr["info"])
+                self.assertIn("min_reactive_bond_A", fr["info"])
+                self.assertEqual(int(fr["info"]["selected"]), 0)
+                fr_copy = dict(fr)
+                fr_copy["info"] = dict(fr["info"], level="r2SCAN-3c", energy_vac=-7000.0, e_int=-0.1)
+                labeled_frames.append(fr_copy)
+                dummy_ml[str(fr["info"]["frame_id"])] = {"e_vac_mace": -7000.0, "e_int_emle": -0.1}
+            centers, k_harm, temp_k = make_stage_e_input.read_rc_json(str(REAL_RC_JSON))
+            with self.assertRaises(make_stage_e_input.InputError) as ctx_se:
+                make_stage_e_input.build(
+                    labeled_frames, dummy_ml, centers=centers, kappa=k_harm,
+                    ensemble="diagnostic", run_id="d1_w21", temperature=temp_k, skip_pc_check=True,
+                )
+            self.assertIn("selected = 0", str(ctx_se.exception))
+
+    def test_integrity_gate_reports_all_offending_windows(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            run_dir = td_path / "run_multi"
+            self._build_synthetic_run(run_dir, "gas", "d1_multi", [4, 20, 21, 22], n_part=400)
+
+            syms, base_pos = _load_reactant_geom()
+
+            # Offender 1: w20 dissociated captured snapshot at part01 step 150 (d_break=5.20, d_form=5.70, RC=-0.50)
+            w20 = run_dir / "gas" / "w20"
+            p1_20 = w20 / "rc_prod_part01.dat"
+            p1_20.write_text(
+                "\n".join(
+                    f"{150:8d} {-0.500:10.3f}" if ln.strip().startswith("150 ") else ln
+                    for ln in p1_20.read_text(encoding="utf-8").splitlines()
+                ) + "\n",
+                encoding="utf-8",
+            )
+            _write_snapshot(
+                w20 / "snapshots" / "part01" / "step_000150",
+                syms, _geom_with_bonds(base_pos, 5.20, 5.70),
+                part=1, md_step=150, local_step=150, dt_ps=0.001, phase="gas",
+            )
+
+            # Offender 2: w22 dissociated NetCDF (CDF\x02) boundary restart prod_part02.rst7 (d_break=8.10, d_form=8.40)
+            w22 = run_dir / "gas" / "w22"
+            _write_nc_rst7(w22 / "prod_part02.rst7", _geom_with_bonds(base_pos, 8.10, 8.40), version=2)
+            self.assertEqual((w22 / "prod_part02.rst7").read_bytes()[:4], b"CDF\x02")
+
+            out_fail = td_path / "ext_multi_fail"
+            with self.assertRaises(ValueError) as ctx:
+                d_extract.extract(d_extract.parse_args([
+                    str(run_dir), "--phase", "gas", "--outdir", str(out_fail),
+                    "--ensemble", "production", "--allow-missing-windows",
+                ]))
+            msg = str(ctx.exception)
+            # BOTH offending windows must appear in the single error report; intact windows must not
+            self.assertIn("w20", msg)
+            self.assertIn("5.2000", msg)
+            self.assertIn("step=150", msg)
+            self.assertIn("w22", msg)
+            self.assertIn("8.1000", msg)
+            self.assertIn("prod_part02.rst7", msg)
+            self.assertIn("[20, 22]", msg)
+            self.assertNotIn("w04", msg)
+            self.assertNotIn("w21", msg)
+            self.assertFalse(out_fail.exists())
+
+    def test_integrity_gate_netcdf_trajectory_and_corrupt_nc(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            run_dir = td_path / "run_nc"
+            self._build_synthetic_run(run_dir, "gas", "d1_nc", [21], n_part=400)
+
+            _, base_pos = _load_reactant_geom()
+            w21 = run_dir / "gas" / "w21"
+            intact_frame = _geom_with_bonds(base_pos, 1.95, 2.35)
+            dissoc_frame = _geom_with_bonds(base_pos, 6.40, 6.80)
+
+            # Captured snapshots & restarts are ALL intact; only prod_part01.nc frame 2 is dissociated
+            _write_nc_traj(w21 / "prod_part01.nc", np.stack([intact_frame, intact_frame, dissoc_frame, intact_frame]))
+            # Empty (0-frame) prod_part02.nc must be skipped gracefully
+            _write_nc_traj(w21 / "prod_part02.nc", np.zeros((0, len(base_pos), 3), dtype=np.float32))
+
+            out_fail = td_path / "ext_nc_fail"
+            with self.assertRaises(ValueError) as ctx:
+                d_extract.extract(d_extract.parse_args([
+                    str(run_dir), "--phase", "gas", "--outdir", str(out_fail),
+                    "--ensemble", "production", "--allow-missing-windows",
+                ]))
+            msg = str(ctx.exception)
+            self.assertIn("w21", msg)
+            self.assertIn("prod_part01.nc", msg)
+            self.assertIn("frame_index=2", msg)
+            self.assertIn("6.4000", msg)
+            self.assertFalse(out_fail.exists())
+
+            # Bypass records exact nc dissociation counts & first_dissociation (diagnostic mode required)
+            out_ok = td_path / "ext_nc_bypass"
+            manifest = d_extract.extract(d_extract.parse_args([
+                str(run_dir), "--phase", "gas", "--outdir", str(out_ok),
+                "--ensemble", "diagnostic", "--allow-missing-windows", "--allow-dissociated",
+            ]))
+            self.assertEqual(manifest["wham_check"]["status"], "skipped_dissociated_bypass")
+            pw = manifest["per_window"][0]
+            self.assertEqual(pw["n_dissociated_captures"], 0)
+            self.assertEqual(pw["n_dissociated_restarts"], 0)
+            self.assertEqual(pw["n_dissociated_nc_frames"], 1)
+            self.assertEqual(pw["n_dissociated_total"], 1)
+            fd = pw["first_dissociation"]
+            self.assertEqual(fd["source"], "nc_trajectory")
+            self.assertEqual(fd["path"], "prod_part01.nc")
+            self.assertEqual(fd["part"], 1)
+            self.assertEqual(fd["frame_index"], 2)
+            self.assertIsNone(fd["step"])
+            self.assertAlmostEqual(fd["d_break_A"], 6.40, places=3)
+            self.assertAlmostEqual(fd["d_form_A"], 6.80, places=3)
+
+            # Non-finite coordinates in prod_part01.nc MUST raise ValueError even with --allow-dissociated
+            nan_frame = intact_frame.copy()
+            nan_frame[2, 0] = np.nan
+            _write_nc_traj(w21 / "prod_part01.nc", np.stack([intact_frame, nan_frame]))
+            with self.assertRaises(ValueError) as ctx_nan:
+                d_extract.extract(d_extract.parse_args([
+                    str(run_dir), "--phase", "gas", "--outdir", str(td_path / "ext_nc_nan"),
+                    "--ensemble", "diagnostic", "--allow-missing-windows", "--allow-dissociated",
+                ]))
+            self.assertIn("non-finite", str(ctx_nan.exception).lower())
+
+            # Corrupt NetCDF file MUST raise ValueError
+            (w21 / "prod_part01.nc").write_bytes(b"NOT_A_NETCDF_FILE")
+            with self.assertRaises(ValueError) as ctx_corrupt:
+                d_extract.extract(d_extract.parse_args([
+                    str(run_dir), "--phase", "gas", "--outdir", str(td_path / "ext_nc_corrupt"),
+                    "--ensemble", "diagnostic", "--allow-missing-windows", "--allow-dissociated",
+                ]))
+            self.assertIn("corrupt", str(ctx_corrupt.exception).lower())
+
+    def test_integrity_gate_1based_atom_indexing_asymmetric(self):
+        rc_raw = json.loads(REAL_RC_JSON.read_text(encoding="utf-8"))
+        indices = d_extract.extract_reactive_bond_indices(rc_raw)
+        self.assertEqual(indices, (3, 4, 1, 6))  # 1-based: O3=3, C4=4, C1=1, C6=6
+
+        # Build an asymmetric 14-atom coordinate array where:
+        #   1-based O3(idx 2)-C4(idx 3) = 1.80 A, C1(idx 0)-C6(idx 5) = 2.20 A  -> intact (min=1.80 A)
+        #   0-based-as-1-based (idx 3-4) = 12.00 A, (idx 1-6) = 15.00 A          -> would look dissociated!
+        coords_intact = np.zeros((14, 3), dtype=float)
+        coords_intact[0] = [0.0, 0.0, 0.0]    # atom 1 (C1)
+        coords_intact[1] = [0.0, 10.0, 0.0]   # atom 2 (C2)
+        coords_intact[2] = [0.0, 0.0, 1.0]    # atom 3 (O3)
+        coords_intact[3] = [1.80, 0.0, 1.0]   # atom 4 (C4) -> d(O3-C4) = 1.80
+        coords_intact[4] = [13.80, 0.0, 1.0]  # atom 5 (C5) -> d(idx3-idx4) = 12.00
+        coords_intact[5] = [2.20, 0.0, 0.0]   # atom 6 (C6) -> d(C1-C6) = 2.20
+        coords_intact[6] = [0.0, 25.0, 0.0]   # atom 7 (H7) -> d(idx1-idx6) = 15.00
+        d_break, d_form, d_sum, min_b = d_extract.compute_reactive_bonds(coords_intact, indices)
+        self.assertAlmostEqual(d_break, 1.80, places=6)
+        self.assertAlmostEqual(d_form, 2.20, places=6)
+        self.assertAlmostEqual(d_sum, 4.00, places=6)
+        self.assertAlmostEqual(min_b, 1.80, places=6)
+
+        # Converse: 1-based O3-C4 = 5.50 A, C1-C6 = 5.90 A (dissociated), while shifted idx 3-4 = 1.20 A & idx 1-6 = 1.30 A
+        coords_dissoc = np.zeros((14, 3), dtype=float)
+        coords_dissoc[0] = [0.0, 0.0, 0.0]    # atom 1 (C1)
+        coords_dissoc[1] = [0.0, 0.0, 0.0]    # atom 2 (C2)
+        coords_dissoc[2] = [0.0, 0.0, 1.0]    # atom 3 (O3)
+        coords_dissoc[3] = [5.50, 0.0, 1.0]   # atom 4 (C4) -> d(O3-C4) = 5.50
+        coords_dissoc[4] = [6.70, 0.0, 1.0]   # atom 5 (C5) -> d(idx3-idx4) = 1.20
+        coords_dissoc[5] = [5.90, 0.0, 0.0]   # atom 6 (C6) -> d(C1-C6) = 5.90
+        coords_dissoc[6] = [1.30, 0.0, 0.0]   # atom 7 (H7) -> d(idx1-idx6) = 1.30
+        d_break2, d_form2, _, min_b2 = d_extract.compute_reactive_bonds(coords_dissoc, indices)
+        self.assertAlmostEqual(d_break2, 5.50, places=6)
+        self.assertAlmostEqual(d_form2, 5.90, places=6)
+        self.assertAlmostEqual(min_b2, 5.50, places=6)
+
+        # End-to-end check inside d_extract via eq.rst7: coords_intact passes, coords_dissoc fails
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            run_dir = td_path / "run_idx"
+            self._build_synthetic_run(run_dir, "gas", "d1_idx", [21], n_part=400)
+            w21 = run_dir / "gas" / "w21"
+            _write_ascii_rst7(w21 / "eq.rst7", coords_intact, title="asym_intact")
+            m_ok = d_extract.extract(d_extract.parse_args([
+                str(run_dir), "--phase", "gas", "--outdir", str(td_path / "ext_idx_ok"),
+                "--ensemble", "production", "--allow-missing-windows",
+            ]))
+            self.assertTrue(m_ok["integrity_gate_passed"])
+
+            _write_ascii_rst7(w21 / "eq.rst7", coords_dissoc, title="asym_dissoc")
+            with self.assertRaises(ValueError) as ctx:
+                d_extract.extract(d_extract.parse_args([
+                    str(run_dir), "--phase", "gas", "--outdir", str(td_path / "ext_idx_fail"),
+                    "--ensemble", "production", "--allow-missing-windows",
+                ]))
+            self.assertIn("5.5000", str(ctx.exception))
+            self.assertIn("eq.rst7", str(ctx.exception))
+
+    def test_integrity_gate_intact_geometries_and_warn_threshold(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            run_dir = td_path / "run_warn"
+            self._build_synthetic_run(run_dir, "gas", "d1_warn", [0, 21], n_part=400)
+
+            syms, base_pos = _load_reactant_geom()
+            # Window 0: intact extended reactant (1.43, 5.90 A) in eq.rst7 & prod_part01.rst7 -> passes, 0 warnings
+            w0 = run_dir / "gas" / "w00"
+            ext_react = _geom_with_bonds(base_pos, 1.43, 5.90)
+            _write_ascii_rst7(w0 / "eq.rst7", ext_react, title="ext_react")
+            _write_ascii_rst7(w0 / "prod_part01.rst7", ext_react, title="ext_react_p1")
+
+            # Window 21: intact TS (1.97, 2.31 A) in eq.rst7 + one early-warning capture at min(2.70, 3.10) = 2.70 A
+            w21 = run_dir / "gas" / "w21"
+            ts_pos = _geom_with_bonds(base_pos, 1.97, 2.31)
+            _write_ascii_rst7(w21 / "eq.rst7", ts_pos, title="ts_intact")
+
+            warn_pos = _geom_with_bonds(base_pos, 2.70, 3.10)  # RC = -0.40, min = 2.70 in (2.5, 3.0]
+            p1_21 = w21 / "rc_prod_part01.dat"
+            p1_21.write_text(
+                "\n".join(
+                    f"{100:8d} {-0.400:10.3f}" if ln.strip().startswith("100 ") else ln
+                    for ln in p1_21.read_text(encoding="utf-8").splitlines()
+                ) + "\n",
+                encoding="utf-8",
+            )
+            _write_snapshot(
+                w21 / "snapshots" / "part01" / "step_000100",
+                syms, warn_pos, part=1, md_step=100, local_step=100, dt_ps=0.001, phase="gas",
+            )
+
+            out_dir = td_path / "ext_warn_ok"
+            manifest = d_extract.extract(d_extract.parse_args([
+                str(run_dir), "--phase", "gas", "--outdir", str(out_dir),
+                "--ensemble", "production", "--allow-missing-windows",
+            ]))
+            self.assertTrue(manifest["integrity_gate_passed"])
+            self.assertFalse(manifest["integrity_gate_bypassed"])
+            self.assertEqual(manifest["ensemble_status"], "production")
+            self.assertEqual(manifest["dissociated_windows"], [])
+
+            pw = {r["window_id"]: r for r in manifest["per_window"]}
+            # Window 0 extended reactant: d_form=5.90 A but min=1.43 A -> 0 warnings, 0 dissociations
+            self.assertEqual(pw[0]["n_warn_above_threshold"], 0)
+            self.assertEqual(pw[0]["n_dissociated_total"], 0)
+            self.assertIsNone(pw[0]["first_dissociation"])
+            self.assertAlmostEqual(pw[0]["d_form_max_A"], 5.90, places=4)
+            self.assertLessEqual(pw[0]["min_reactive_bond_max_A"], 2.5)
+
+            # Window 21 TS + 1 warning frame at min=2.70 A -> passes, n_warn_above_threshold == 1
+            self.assertEqual(pw[21]["n_warn_above_threshold"], 1)
+            self.assertEqual(pw[21]["n_dissociated_total"], 0)
+            self.assertIsNone(pw[21]["first_dissociation"])
+            self.assertAlmostEqual(pw[21]["min_reactive_bond_max_A"], 2.70, places=4)
 
 
 if __name__ == "__main__":
