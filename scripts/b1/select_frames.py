@@ -53,18 +53,30 @@ def lattice(lengths, angles):
 _SHIFTS = np.array([[i, j, k] for i in (-1, 0, 1) for j in (-1, 0, 1) for k in (-1, 0, 1)], float)
 
 
-def image_molecules(xyz, mol_first, mol_index, center, L):
-    """Translate every molecule (by lattice vectors) so its first atom is the nearest image
-    of `center`. mol_first: index of the first atom of each molecule; mol_index: molecule of
-    each atom. Returns new coordinates of the atoms listed in mol_index order."""
+def image_near_solute(mm_xyz, mol_start, solute_xyz, L):
+    """Place every MM molecule (rigidly, by one lattice translation) in the periodic image
+    whose closest site is nearest to any solute atom.
+
+    mm_xyz: (N, 3) MM sites, molecules contiguous; mol_start: index of each molecule's first
+    site in mm_xyz. Returns (imaged sites (N, 3), per-molecule min site-solute distance (M,)).
+    Candidate images: the 27 cells around the image of the first site nearest the solute
+    centroid, which contains the true nearest image for cells whose shortest lattice vector
+    exceeds the solute size plus the cut-off."""
+    mol_index = np.repeat(np.arange(len(mol_start)), np.diff(np.append(mol_start, len(mm_xyz))))
     Linv = np.linalg.inv(L)
-    v = xyz[mol_first] - center
-    f = v @ Linv
-    f -= np.round(f)
-    cand = (f[:, None, :] + _SHIFTS[None, :, :]) @ L          # (M, 27, 3)
-    best = cand[np.arange(len(v)), np.argmin((cand ** 2).sum(-1), axis=1)]
-    shift = best - v                                            # lattice translation per molecule
-    return shift[mol_index]
+    center = solute_xyz.mean(axis=0)
+    f = (mm_xyz[mol_start] - center) @ Linv
+    base = mm_xyz - (np.round(f) @ L)[mol_index]          # first site of each molecule near the centroid
+    best_d = np.full(len(mol_start), np.inf)
+    best_s = np.zeros((len(mol_start), 3))
+    for s in _SHIFTS @ L:
+        pos = base + s
+        dsite = np.sqrt(((pos[:, None, :] - solute_xyz[None, :, :]) ** 2).sum(-1)).min(axis=1)
+        dmol = np.minimum.reduceat(dsite, mol_start)
+        better = dmol < best_d
+        best_d[better] = dmol[better]
+        best_s[better] = s
+    return base + best_s[mol_index], best_d
 
 
 def autocorr_time(x, dt):
@@ -111,7 +123,9 @@ def parse_args(argv=None):
     p.add_argument("--cutoff", type=float, default=12.0, help="point-charge cut-off, A (water)")
     p.add_argument("--min-spacing", type=float, default=2.0, help="candidate spacing in units of tau")
     p.add_argument("--seed", type=int, default=12)
-    p.add_argument("--windows", help="comma-separated window indices (default: all with prod.nc)")
+    p.add_argument("--windows", help="comma-separated window indices (default: all in windows.json)")
+    p.add_argument("--allow-partial", action="store_true",
+                   help="skip incomplete windows instead of refusing to write any output")
     return p.parse_args(argv)
 
 
@@ -129,18 +143,37 @@ def main(argv=None):
     rc_idx = {k: v - 1 for k, v in atoms.items()}
     if phase == "water":
         mm_res = res[mm]
-        mol_first = np.array([mm[np.argmax(mm_res == r)] for r in np.unique(mm_res)])
-        mol_index = np.searchsorted(np.unique(mm_res), mm_res)
+        if np.any(np.diff(mm_res) < 0):
+            sys.exit("MM residues are not contiguous in the prmtop")
+        mol_start = np.flatnonzero(np.r_[True, np.diff(mm_res) != 0])
 
-    wanted = {int(i) for i in a.windows.split(",")} if a.windows else None
+    wins = meta["windows"]
+    if a.windows:
+        wanted = {int(i) for i in a.windows.split(",")}
+        unknown = wanted - {w["window_id"] for w in wins}
+        if unknown:
+            sys.exit(f"unknown window ids: {sorted(unknown)}")
+        wins = [w for w in wins if w["window_id"] in wanted]
+    status = {w["window_id"]: bc.window_status(os.path.join(a.windows_dir, w["dir"])) for w in wins}
+    bad = {i: s for i, s in status.items() if s != "complete"}
+    if bad:
+        for i, s in sorted(bad.items()):
+            print(f"w{i:02d}: {s}", file=sys.stderr)
+        if not a.allow_partial:
+            sys.exit(f"{len(bad)} of {len(wins)} windows incomplete; no output written "
+                     "(use --allow-partial to skip them)")
+        wins = [w for w in wins if w["window_id"] not in bad]
     os.makedirs(a.outdir, exist_ok=True)
-    out_xyz = open(os.path.join(a.outdir, f"{phase}.extxyz"), "w")
+    final = {"xyz": os.path.join(a.outdir, f"{phase}.extxyz"),
+             "pc": os.path.join(a.outdir, "water_pc.npz"),
+             "json": os.path.join(a.outdir, f"{phase}_select.json")}
+    tmp = {k: v + ".tmp" for k, v in final.items()}
+    tmp["pc"] = os.path.join(a.outdir, "water_pc.tmp.npz")  # savez appends .npz otherwise
+    out_xyz = open(tmp["xyz"], "w")
     pc_ids, pc_q, pc_pos, summary = [], [], [], []
-    for w in meta["windows"]:
+    for w in wins:
         i = w["window_id"]
         nc_path = os.path.join(a.windows_dir, w["dir"], "prod.nc")
-        if (wanted is not None and i not in wanted) or not os.path.exists(nc_path):
-            continue
         with netcdf_file(nc_path, "r", mmap=False) as nc:
             xyz = np.array(nc.variables["coordinates"][:], float)
             t = np.array(nc.variables["time"][:], float)
@@ -166,11 +199,8 @@ def main(argv=None):
             write_extxyz(out_xyz, symbols, xyz[f, solute], info)
             if phase == "water" and f in sel:
                 L = lattice(box[0][f], box[1][f])
-                center = xyz[f, solute].mean(axis=0)
-                pos_mm = xyz[f, mm] + image_molecules(xyz[f], mol_first, mol_index, center, L)
-                dmin = np.min(np.linalg.norm(pos_mm[:, None, :] - xyz[f, solute][None, :, :], axis=2), axis=1)
-                keep_mol = np.unique(mol_index[dmin <= a.cutoff])
-                keep = np.isin(mol_index, keep_mol)
+                pos_mm, dmol = image_near_solute(xyz[f, mm], mol_start, xyz[f, solute], L)
+                keep = np.repeat(dmol <= a.cutoff, np.diff(np.append(mol_start, len(mm))))
                 pc_ids.append(fid)
                 pc_q.append(q_all[mm][keep])
                 pc_pos.append(pos_mm[keep])
@@ -182,12 +212,18 @@ def main(argv=None):
     out_xyz.close()
     if phase == "water":
         offset = np.concatenate([[0], np.cumsum([len(q) for q in pc_q])]).astype(np.int64)
-        np.savez_compressed(os.path.join(a.outdir, "water_pc.npz"), frame_id=np.array(pc_ids),
+        np.savez_compressed(tmp["pc"], frame_id=np.array(pc_ids),
                             offset=offset,
                             q=np.concatenate(pc_q) if pc_q else np.zeros(0),
                             pos=np.concatenate(pc_pos) if pc_pos else np.zeros((0, 3)))
-    with open(os.path.join(a.outdir, f"{phase}_select.json"), "w") as fh:
-        json.dump({"phase": phase, "cutoff_A": a.cutoff, "seed": a.seed, "windows": summary}, fh, indent=1)
+    with open(tmp["json"], "w") as fh:
+        json.dump({"phase": phase, "cutoff_A": a.cutoff, "seed": a.seed,
+                   "skipped_incomplete": {f"w{i:02d}": s for i, s in sorted(bad.items())},
+                   "windows": summary}, fh, indent=1)
+    for k in ("xyz", "pc", "json"):  # publish only after every file is complete
+        if k == "pc" and phase != "water":
+            continue
+        os.replace(tmp[k], final[k])
 
 
 if __name__ == "__main__":

@@ -10,6 +10,7 @@ Units: kcal/mol/A^2.
 """
 
 import json
+import os
 import math
 import re
 
@@ -119,3 +120,53 @@ def residue_of_atoms(top):
     for r in range(len(ptr) - 1):
         res += [r] * (ptr[r + 1] - ptr[r])
     return res
+
+
+# ----------------------------------------------------------------------------- completion
+def _namelist_int(text, key):
+    m = re.search(rf"\b{key}\s*=\s*(\d+)", text)
+    return int(m.group(1)) if m else None
+
+
+def expected_prod_frames(window_dir):
+    """Number of trajectory frames and RC lines a finished production run writes."""
+    with open(os.path.join(window_dir, "prod.in")) as fh:
+        txt = fh.read()
+    nstlim, ntwx, istep1 = (_namelist_int(txt, k) for k in ("nstlim", "ntwx", "istep1"))
+    return nstlim // ntwx, nstlim // istep1
+
+
+def window_status(window_dir):
+    """'complete' only if run_windows.sh marked the production run done, sander reported a
+    normal finish, and prod.nc / prod_rc.dat hold the expected number of frames.
+    Otherwise a short reason (string starting with 'incomplete:')."""
+    def bad(why):
+        return f"incomplete: {why}"
+    if not os.path.exists(os.path.join(window_dir, "prod.done")):
+        return bad("no prod.done marker (production not run or not finished)")
+    out = os.path.join(window_dir, "prod.out")
+    if not os.path.exists(out):
+        return bad("no prod.out")
+    with open(out) as fh:
+        if "Final Performance Info" not in fh.read():
+            return bad("prod.out has no normal-termination block")
+    n_frames, n_rc = expected_prod_frames(window_dir)
+    rc_path = os.path.join(window_dir, "prod_rc.dat")
+    if not os.path.exists(rc_path):
+        return bad("no prod_rc.dat")
+    with open(rc_path) as fh:
+        got_rc = sum(1 for ln in fh if ln.strip())
+    if got_rc != n_rc:
+        return bad(f"prod_rc.dat has {got_rc} lines, expected {n_rc}")
+    nc = os.path.join(window_dir, "prod.nc")
+    if not os.path.exists(nc):
+        return bad("no prod.nc")
+    try:
+        from scipy.io import netcdf_file
+        with netcdf_file(nc, "r", mmap=False) as f:
+            got = f.variables["coordinates"].shape[0]
+    except Exception as exc:  # unreadable trajectory
+        return bad(f"prod.nc unreadable ({exc})")
+    if got != n_frames:
+        return bad(f"prod.nc has {got} frames, expected {n_frames}")
+    return "complete"

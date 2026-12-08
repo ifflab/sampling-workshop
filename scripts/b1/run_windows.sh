@@ -10,12 +10,13 @@
 #       so this fits a job array (index = $SLURM_ARRAY_TASK_ID).
 #
 # Environment: SANDER (default: sander on PATH).
-# Wall time of every step is appended to <window>/timings.txt.
+# Wall time of every step is appended to <window>/timings.txt. A finished production run
+# leaves <window>/prod.done; select_frames.py and check_coverage.py require it.
 #
 # SLURM template for production (fill in the placeholders for your cluster):
 #   #!/bin/bash
 #   #SBATCH --job-name=b1-prod
-#   #SBATCH --array=0-36
+#   #SBATCH --array=0-45        # one task per window of system/rc.json (46 windows)
 #   #SBATCH --ntasks=1 --cpus-per-task=1
 #   #SBATCH --time=<hh:mm:ss>
 #   #SBATCH --partition=<partition> --qos=<qos>
@@ -62,8 +63,10 @@ seed)
 prod)
     d=$(wd "$4")
     [ -f "$d/seed.rst7" ] || { echo "window $4 has no seed: run the seed step first" >&2; exit 1; }
+    rm -f "$d/prod.done"                  # cleared at the start of every (re)run
     run "$d" eq.in seed.rst7 eq
-    run "$d" prod.in eq.rst7 prod ;;
+    run "$d" prod.in eq.rst7 prod
+    grep -q "Final Performance Info" "$d/prod.out" && touch "$d/prod.done" ;;
 *)
     echo "usage: $0 seed|prod <windows_dir> <prmtop> ..." >&2; exit 2 ;;
 esac

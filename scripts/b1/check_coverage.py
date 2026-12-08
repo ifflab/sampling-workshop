@@ -17,6 +17,9 @@ import sys
 
 import numpy as np
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import b1common as bc  # noqa: E402
+
 
 def read_dumpave(path):
     d = np.loadtxt(path, ndmin=2)
@@ -29,6 +32,8 @@ def parse_args(argv=None):
     p.add_argument("--out", default=None, help="output prefix (default <windows_dir>/coverage)")
     p.add_argument("--bin", type=float, default=0.02, help="A")
     p.add_argument("--min-overlap", type=float, default=0.03, help="flag neighbours below this")
+    p.add_argument("--include-partial", action="store_true",
+                   help="also histogram windows whose production is incomplete (reported separately)")
     return p.parse_args(argv)
 
 
@@ -36,13 +41,19 @@ def main(argv=None):
     a = parse_args(argv)
     meta = json.load(open(os.path.join(a.windows_dir, "windows.json")))
     out = a.out or os.path.join(a.windows_dir, "coverage")
-    series = {}
+    series, incomplete = {}, {}
     for w in meta["windows"]:
-        f = os.path.join(a.windows_dir, w["dir"], "prod_rc.dat")
+        wd = os.path.join(a.windows_dir, w["dir"])
+        st = bc.window_status(wd)
+        if st != "complete":
+            incomplete[w["window_id"]] = st
+            if not a.include_partial:
+                continue
+        f = os.path.join(wd, "prod_rc.dat")
         if os.path.exists(f) and os.path.getsize(f) > 0:
             series[w["window_id"]] = (w["center"], read_dumpave(f))
     if not series:
-        sys.exit("no prod_rc.dat found")
+        sys.exit("no usable window found")
     centers = [w["center"] for w in meta["windows"]]
     lo = min(min(centers), min(s.min() for _, s in series.values())) - a.bin
     hi = max(max(centers), max(s.max() for _, s in series.values())) + a.bin
@@ -67,7 +78,11 @@ def main(argv=None):
     gaps = [float(x) for x in xb[inside & (total == 0)]]
     missing = [w["window_id"] for w in meta["windows"] if w["window_id"] not in series]
 
+    for r in rows:
+        r["complete"] = r["window_id"] not in incomplete
     res = {"phase": meta["phase"], "bin_A": a.bin, "windows": rows, "missing_windows": missing,
+           "incomplete_windows": {f"w{i:02d}": st for i, st in sorted(incomplete.items())},
+           "partial_included": bool(a.include_partial),
            "empty_bins_A": gaps, "flags": flags}
     with open(out + ".json", "w") as fh:
         json.dump(res, fh, indent=1)
@@ -75,6 +90,8 @@ def main(argv=None):
         print(f"w{r['window_id']:02d} c={r['center']:+.2f} mean={r['mean']:+.3f} std={r['std']:.3f} "
               f"[{r['min']:+.2f},{r['max']:+.2f}] overlap_next={r.get('overlap_next', float('nan')):.3f}")
     print(f"missing windows: {missing}; empty bins inside the grid: {len(gaps)}")
+    for i, st in sorted(incomplete.items()):
+        print(f"INCOMPLETE w{i:02d}: {st}" + (" (included)" if a.include_partial and i in series else ""))
     for f in flags:
         print("FLAG:", f)
     try:
