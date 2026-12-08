@@ -127,12 +127,16 @@ class TestStageDPrepare(unittest.TestCase):
                 "--run-id", "weights_check", "--rc-json", str(REAL_RC_JSON), "--outdir", str(outdir),
                 "--mace-model", str(descriptor), "--phase", "gas", "--device", "cpu", "--windows", "4",
             ])
-            for phase in ("both", "water"):
-                args.phase = phase
-                with self.assertRaisesRegex(ValueError, "--phase gas"):
-                    d_prepare.prepare(args)
-            args.phase = "gas"
+            args.phase = "both"
             manifest = d_prepare.prepare(args)
+            water = outdir / "water/w04"
+            config = (water / "emle_config.yaml").read_text()
+            self.assertIn("external_backend: d_orca_capture.mace_water_vacuum_backend", config)
+            self.assertIn("method: electrostatic", config)
+            self.assertNotIn("mace_model:", config)
+            self.assertEqual(manifest["embedding_field_convention"], "sander_atomwise_12A")
+            self.assertEqual(json.loads((water / "window_meta.json").read_text())["mace_energy_origin"],
+                             "elemental_offsets_excluded")
             sha = d_prepare.sha256_file(descriptor)
             self.assertEqual(manifest["mace_model_sha256"], sha)
             wdir = outdir / "gas/w04"
@@ -960,6 +964,7 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
                     "--ensemble", "production",
                     "--run-id", "d1_test",
                     "--selection", "random",
+                    "--mace-model-sha256", "a" * 64,
                 ]
                 if phase == "water":
                     emle_json = td_path / "emle_water.json"
