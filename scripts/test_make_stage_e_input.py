@@ -270,6 +270,29 @@ def main():
     check("malformed model digest refused",
           raises(lambda: mk.build(f, md, p, CENTERS, KAPPA, "random", ensemble="diagnostic",
                                   mace_model_sha256="deadbeef"), "64-digit"))
+    # partial identification and malformed table digests (a single valid row must not identify the run)
+    ks = list(md)
+    md_one = {k: dict(v, mace_model_sha256=(H1 if i == 0 else None)) for i, (k, v) in enumerate(md.items())}
+    check("production with one identified row and the rest blank refused",
+          raises(lambda: mk.build(f, md_one, p, CENTERS, KAPPA, "random", ensemble="production", run_id="r"),
+                 "must be identified"))
+    md_blank = {k: dict(v, mace_model_sha256=(H1 if i == 0 else "")) for i, (k, v) in enumerate(md.items())}
+    check("empty-string digests (csv/npz blanks) count as missing",
+          raises(lambda: mk.build(f, md_blank, p, CENTERS, KAPPA, "random", ensemble="production", run_id="r"),
+                 "must be identified"))
+    o, w = mk.build(f, md_one, p, CENTERS, KAPPA, "random", ensemble="production", run_id="r",
+                    mace_model_sha256=H1)
+    check("a matching run-wide stamp fills the blank rows", str(o["mace_model_sha256"]) == H1)
+    check("a stamp still rejects a conflicting row",
+          raises(lambda: mk.build(f, md_one, p, CENTERS, KAPPA, "random", ensemble="production", run_id="r",
+                                  mace_model_sha256=H2), "more than one MACE model digest"))
+    md_bad = {k: dict(v, mace_model_sha256=("deadbeef" if i == 0 else H1)) for i, (k, v) in enumerate(md.items())}
+    check("a malformed digest in the table is refused",
+          raises(lambda: mk.build(f, md_bad, p, CENTERS, KAPPA, "random", ensemble="production", run_id="r"),
+                 "64-digit"))
+    o, w = mk.build(f, md_one, p, CENTERS, KAPPA, "random", ensemble="diagnostic")
+    check("diagnostic with partial identification only warns",
+          any("their model is not identified" in x for x in w))
     o, w = mk.build(f, md, p, CENTERS, KAPPA, "random", ensemble="diagnostic")
     check("diagnostic without a digest warns and records an empty digest",
           str(o["mace_model_sha256"]) == "" and any("vacuum Hamiltonian is not identified" in x for x in w))

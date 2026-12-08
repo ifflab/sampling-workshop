@@ -61,6 +61,9 @@ PRODUCTION_REJECT_PREFIXES = ("b1",)  # source_id prefixes of stage B1 (DFTB2/MM
 DIGEST_DECIMALS = 8
 
 
+_SHA256 = re.compile("[a-f0-9]{64}")
+
+
 class InputError(ValueError):
     pass
 
@@ -305,21 +308,30 @@ def build(frames, ml, pc=None, centers=None, kappa=None, selection="unknown", sk
 
     # One vacuum Hamiltonian for the whole input: the model digest is its identity (stage D records it
     # as mace_model_sha256). Two models in one reweighting would make dE meaningless.
-    models = {ml[fid].get("mace_model_sha256") for fid in ids} - {None}
-    if mace_model_sha256:
-        if not re.fullmatch("[a-f0-9]{64}", mace_model_sha256):
-            raise InputError("--mace-model-sha256 must be a 64-digit lowercase hex SHA-256")
-        models.add(mace_model_sha256)
+    row_models = [ml[fid].get("mace_model_sha256") or None for fid in ids]  # "" (blank cell / npz) = missing
+    for fid, m in zip(ids, row_models):
+        if m is not None and not _SHA256.fullmatch(m):
+            raise InputError(f"{fid}: mace_model_sha256 {m!r} is not a 64-digit lowercase hex SHA-256")
+    if mace_model_sha256 and not _SHA256.fullmatch(mace_model_sha256):
+        raise InputError("--mace-model-sha256 must be a 64-digit lowercase hex SHA-256")
+    models = {m for m in row_models if m is not None} | ({mace_model_sha256} if mace_model_sha256 else set())
     if len(models) > 1:
         raise InputError("more than one MACE model digest in the input "
                          f"({', '.join(sorted(m[:12] for m in models))}...): v1 and v2 (or any two models) "
                          "must never be mixed in one reweighting")
+    n_unidentified = 0 if mace_model_sha256 else sum(m is None for m in row_models)
     if ensemble == "production" and not models:
         raise InputError("a production ensemble needs the MACE model digest (a mace_model_sha256 column in "
                          "the stage C table, or --mace-model-sha256 from the stage D manifest)")
+    if ensemble == "production" and n_unidentified:
+        raise InputError(f"{n_unidentified}/{len(ids)} frames have no mace_model_sha256 in the table and no "
+                         "--mace-model-sha256 stamp: every frame of a production input must be identified")
     mace_digest = next(iter(models)) if models else ""
     if not models:
         warnings.append("no MACE model digest given: the vacuum Hamiltonian is not identified")
+    elif n_unidentified:
+        warnings.append(f"{n_unidentified}/{len(ids)} frames have no mace_model_sha256 (and no stamp): "
+                        "their model is not identified")
 
     n_digest = 0
     for fr, fid in zip(frames, ids):
