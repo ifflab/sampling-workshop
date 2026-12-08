@@ -13,6 +13,24 @@ End-to-end Stage D workflow (Proposal #33) for running restartable Amber `sander
 
 ## 1. Prepare Umbrella Sampling Inputs
 
+Gas windows can run the published Stage C tensor weights on CPU or CUDA. Use
+`--phase gas --mace-model models/stage-c-gas-v1/weights.json --mace-commit <model-commit>`
+with `d_prepare.py`. Keep `weights.json` and `state_dict.npz` together in the source directory.
+Preparation validates the archive digest and stages both files under the run directory
+with the gas callback and its loader. The gas server reconstructs MACE from those files
+and returns total vacuum energy and its gradient. The run manifest records the descriptor
+SHA-256 as `mace_model_sha256` and the archive SHA-256 as `mace_weights_sha256`.
+Each restart marker carries the descriptor digest, which also binds the expected archive
+digest. The runner verifies the adjacent archive before accepting a restart.
+Water windows use the existing EMLE `backend: mace` model interface.
+
+In a CPU check with AmberTools 24, EMLE engine 2.2.0.dev7, MACE 0.3.17 and float32,
+the gas callback completed two four-step parts at 1 fs in window w04. On all eight
+captured geometries, the largest differences from an independent ASE evaluation
+were 1.28 × 10⁻¹¹ eV in total energy and 3.60 × 10⁻⁷ eV/Å in any force component.
+The run used the staged descriptor and archive with CUDA hidden and the native
+`.model` absent. These values describe interface agreement on the eight frames.
+
 ```bash
 python3 scripts/d_prepare.py \
   --rc-json system/rc.json \

@@ -119,6 +119,61 @@ def _write_snapshot(step_dir: Path, symbols, pos, part: int, md_step: int, dt_ps
 
 
 class TestStageDPrepare(unittest.TestCase):
+    def test_portable_gas_weights_and_copied_backend(self):
+        descriptor = REPO_ROOT / "models/stage-c-gas-v1/weights.json"
+        with tempfile.TemporaryDirectory() as td:
+            outdir = Path(td) / "run"
+            args = d_prepare.parse_args([
+                "--run-id", "weights_check", "--rc-json", str(REAL_RC_JSON), "--outdir", str(outdir),
+                "--mace-model", str(descriptor), "--phase", "gas", "--device", "cpu", "--windows", "4",
+            ])
+            for phase in ("both", "water"):
+                args.phase = phase
+                with self.assertRaisesRegex(ValueError, "--phase gas"):
+                    d_prepare.prepare(args)
+            args.phase = "gas"
+            manifest = d_prepare.prepare(args)
+            sha = d_prepare.sha256_file(descriptor)
+            self.assertEqual(manifest["mace_model_sha256"], sha)
+            wdir = outdir / "gas/w04"
+            meta = json.loads((wdir / "window_meta.json").read_text())
+            self.assertFalse(Path(meta["mace_model"]).is_absolute())
+            staged = (wdir / meta["mace_model"]).resolve()
+            self.assertEqual(staged.parent, outdir.resolve() / "mace_weights" / sha)
+            self.assertEqual(staged.read_bytes(), descriptor.read_bytes())
+            archive = staged.with_name("state_dict.npz")
+            self.assertEqual(d_prepare.sha256_file(archive), manifest["mace_weights_sha256"])
+            self.assertEqual((outdir / "c_mace_weights.py").read_bytes(), (SCRIPTS_DIR / "c_mace_weights.py").read_bytes())
+
+            # Model emle-server removing plugin_path after its module import. The
+            # test calculator checks that this copied callback resolves its own adjacent loader.
+            (outdir / "c_mace_weights.py").write_text(
+                "def load_calculator(path, device, dtype):\n"
+                "    assert path.endswith('weights.json') and (device, dtype) == ('cpu', 'float32')\n"
+                "    return 'portable'\n"
+            )
+            probe = """
+import os, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import d_orca_capture
+sys.path.pop(0)
+class Atoms:
+    def get_potential_energy(self):
+        assert self.calc == 'portable'
+        return 27.211386245988
+    def get_forces(self):
+        return [[1., -2., 0.]]
+os.environ['EMLE_GAS_MACE_MODEL'] = sys.argv[2]
+os.environ['EMLE_GAS_DEVICE'] = 'cpu'
+os.environ['EMLE_GAS_DTYPE'] = 'float32'
+energy, gradient = d_orca_capture.mace_vacuum_backend(Atoms())
+assert energy == 1 and abs(gradient[0, 1] - 2 * 0.529177210903 / 27.211386245988) < 1e-15
+assert 'mace.calculators' not in sys.modules
+"""
+            subprocess.run([sys.executable, "-I", "-B", "-c", probe, str(outdir), str(staged)],
+                           cwd=wdir, check=True)
+
     def test_rc_json_validation_guards(self):
         base = json.loads(REAL_RC_JSON.read_text(encoding="utf-8"))
         with tempfile.TemporaryDirectory() as td:

@@ -1,0 +1,69 @@
+{
+  "architecture": {
+    "MLP_irreps": "16x0e",
+    "apply_cutoff": true,
+    "atomic_energies": [
+      [
+        -654.0750732421875,
+        -408.7969055175781,
+        -81.75938415527344
+      ]
+    ],
+    "atomic_inter_scale": [
+      0.9266848564147949
+    ],
+    "atomic_inter_shift": [
+      0.0
+    ],
+    "atomic_numbers": [
+      1,
+      6,
+      8
+    ],
+    "avg_num_neighbors": 12.754328727722168,
+    "correlation": 2,
+    "cueq_config": null,
+    "distance_transform": null,
+    "edge_irreps": null,
+    "embedding_specs": null,
+    "gate": "silu",
+    "heads": [
+      "Default"
+    ],
+    "hidden_irreps": "32x0e+32x1o",
+    "interaction_cls": "RealAgnosticResidualInteractionBlock",
+    "interaction_cls_first": "RealAgnosticInteractionBlock",
+    "max_ell": 3,
+    "num_bessel": 8,
+    "num_elements": 3,
+    "num_interactions": 2,
+    "num_polynomial_cutoff": 5,
+    "pair_repulsion": false,
+    "r_max": 5.0,
+    "radial_MLP": [
+      64,
+      64,
+      64
+    ],
+    "radial_type": "bessel",
+    "readout_cls": "NonLinearReadoutBlock",
+    "use_agnostic_product": false,
+    "use_edge_irreps_first": false,
+    "use_embedding_readout": false,
+    "use_last_readout_only": false,
+    "use_reduced_cg": false,
+    "use_so3": false
+  },
+  "dtype": "float32",
+  "format": "stage-c-gas-v1-mace-npz-v1",
+  "model_class": "ScaleShiftMACE",
+  "source_model_sha256": "67df93eb8482866f33b1dd16baa4ebf29c138e79555235e215d68fbd4f6e9869",
+  "versions": {
+    "e3nn": "0.4.4",
+    "mace-torch": "0.3.17"
+  },
+  "weights": {
+    "file": "state_dict.npz",
+    "sha256": "2017ac7e851468673f64e6a7329008ff4bb08bdcad6ae6996734474371d09a1a"
+  }
+}

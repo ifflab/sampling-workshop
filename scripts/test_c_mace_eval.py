@@ -1,15 +1,89 @@
 """Check Stage C vacuum metrics and snapshot IDs without loading a MACE model."""
 
 import csv
+import hashlib
 import io
 import math
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 import numpy as np
 
+import c_mace_eval
 from c_mace_eval import evaluate, frame_errors, summarize, vacuum_reference
+
+
+class PinnedModelTest(unittest.TestCase):
+    def test_portable_pair_stays_at_one_commit_and_bypasses_native_model_loader(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo = root / "repo"
+            repo.mkdir()
+            stage = root / "stage"
+            stage.mkdir()
+
+            def git(*args):
+                return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
+
+            git("init", "-q")
+            model = repo / "models" / "gas"
+            model.mkdir(parents=True)
+            name = "models/gas/weights.json"
+            archive = "models/gas/state_dict.npz"
+            descriptor_bytes, tensor_bytes = b'{"fixture":1}', b"synthetic tensor archive"
+            (repo / name).write_bytes(descriptor_bytes)
+            (repo / archive).write_bytes(tensor_bytes)
+            (model / "legacy.model").write_bytes(b"native fixture")
+            git("add", "models")
+            git("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "first")
+            first = git("rev-parse", "HEAD")
+            git("update-ref", "refs/remotes/origin/main", first)
+            (repo / name).write_bytes(b'{"fixture":2}')
+            (repo / archive).write_bytes(b"changed working-tree archive")
+            git("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qam", "second")
+            second = git("rev-parse", "HEAD")
+
+            copy_blob = c_mace_eval.copy_model_blob
+
+            def advance_main(commit, path, target):
+                result = copy_blob(commit, path, target)
+                if path.name == "weights.json":
+                    git("update-ref", "refs/remotes/origin/main", second)
+                return result
+
+            portable_loader = Mock()
+            modules = {"c_mace_weights": portable_loader, "mace.calculators": None}
+            with patch.object(c_mace_eval, "REPO", repo), patch.dict(sys.modules, modules), \
+                    patch.object(c_mace_eval, "copy_model_blob", side_effect=advance_main):
+                calc, meta = c_mace_eval.load_main_calculator(name, stage, "cpu")
+            self.assertIs(calc, portable_loader.load_calculator.return_value)
+            portable_loader.load_calculator.assert_called_once_with(stage / "weights.json", device="cpu", dtype="float32")
+            self.assertEqual((stage / "weights.json").read_bytes(), descriptor_bytes)
+            self.assertEqual((stage / "state_dict.npz").read_bytes(), tensor_bytes)
+            self.assertEqual(meta, {
+                "path": name, "git_commit": first, "git_blob": git("rev-parse", f"{first}:{name}"),
+                "descriptor_sha256": hashlib.sha256(descriptor_bytes).hexdigest(),
+                "state_dict_path": archive, "state_dict_git_blob": git("rev-parse", f"{first}:{archive}"),
+                "state_dict_sha256": hashlib.sha256(tensor_bytes).hexdigest(),
+            })
+
+            native = Mock()
+            legacy = "models/gas/legacy.model"
+            with patch.object(c_mace_eval, "REPO", repo), \
+                    patch.dict(sys.modules, {"mace.calculators": native, "c_mace_weights": None}):
+                _, meta = c_mace_eval.load_main_calculator(legacy, stage, "cpu")
+            native.MACECalculator.assert_called_once_with(model_paths=[str(stage / "legacy.model")], device="cpu")
+            self.assertEqual(meta, {"path": legacy, "git_commit": second,
+                                    "git_blob": git("rev-parse", f"{second}:{legacy}")})
+
+    def test_untracked_paths_are_rejected(self):
+        for invalid in ("other/weights.json", "models/../weights.json", "models/other.json", "models/state_dict.npz"):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "under models"):
+                c_mace_eval.copy_main_model(invalid, Path("unused"))
 
 
 class SnapshotIntegrationTest(unittest.TestCase):
