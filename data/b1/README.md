@@ -2,7 +2,7 @@
 
 | file | content |
 |---|---|
-| `gas.extxyz` | 9,200 decorrelated candidates (200 per window × 46), 2,300 flagged `selected=1` (50 per window) |
+| `gas.extxyz` | 8,894 decorrelated candidates, 2,285 flagged `selected=1`: 200/50 per window, except w17 (35/35, tau_int 1.44 ps) and w18 (59/50, tau_int 0.81 ps) |
 | `gas_select.json` | per-window frames, tau_int, stride, candidates, selected, RC mean/std |
 | `gas_coverage.json` | `check_coverage.py` output: per-window RC statistics and neighbour overlap |
 | `gas_windows.json` | `make_windows.py` record: centres, k_amber/k_harmonic, MD settings, seeding chain |
