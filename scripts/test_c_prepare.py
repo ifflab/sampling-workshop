@@ -30,6 +30,58 @@ def fixture(group, step=0, phase="gas"):
 
 
 class PrepareTest(unittest.TestCase):
+    def test_benchmarked_versions_require_opt_in_and_retain_each_frame_level(self):
+        old = "r2SCAN-3c / ORCA 6.1.0"
+        new = "r2SCAN-3c / ORCA 6.1.1"
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / "labels.extxyz"
+            frames = []
+            for phase, levels in (("gas", (old, new, old)), ("water", (new, old, new))):
+                for group in range(3):
+                    for step, level in enumerate(levels):
+                        atoms = fixture(group, step, phase)
+                        atoms.info["level"] = level
+                        frames.append(atoms)
+            expected = {atoms.info["frame_id"]: atoms.info["level"] for atoms in frames}
+            write(source, frames)
+
+            out = root / "prepared"
+            with self.assertRaisesRegex(ValueError, "reference level"):
+                c_prepare.prepare([source], out)
+            self.assertFalse(out.exists())
+            c_prepare.prepare([source], out, allow_benchmarked_orca_versions=True)
+
+            with (out / "split_manifest.csv").open(encoding="utf-8", newline="") as stream:
+                rows = list(csv.DictReader(stream))
+            self.assertEqual(len(rows), len(expected))
+            self.assertEqual({row["frame_id"]: row["level"] for row in rows}, expected)
+            summary = json.loads((out / "coverage.json").read_text(encoding="utf-8"))
+            self.assertEqual(summary["accepted_levels"], [old, new])
+            self.assertEqual(summary["actual_levels"], [old, new])
+            self.assertIsNone(summary["level"])
+            for split in c_prepare.SPLITS:
+                records = read(out / f"{split}.extxyz", index=":")
+                by_id = {a.info["frame_id"]: a.info["level"] for a in records}
+                self.assertEqual(by_id, {r["frame_id"]: expected[r["frame_id"]]
+                                          for r in rows if r["split"] == split})
+                self.assertEqual(summary["splits"][split]["gas"]["level_counts"], {old: 2, new: 1})
+                self.assertEqual(summary["splits"][split]["water"]["level_counts"], {old: 1, new: 2})
+
+    def test_benchmarked_versions_reject_other_methods_and_unbenchmarked_versions(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source, out = root / "labels.extxyz", root / "prepared"
+            frames = [fixture(i) for i in range(3)]
+            for invalid in ("PBE0 / ORCA 6.1.1", "r2SCAN-3c / ORCA 6.1.2",
+                            "r2SCAN-3c / ORCA 6.1.10"):
+                with self.subTest(level=invalid):
+                    frames[-1].info["level"] = invalid
+                    write(source, frames)
+                    with self.assertRaises(ValueError):
+                        c_prepare.prepare([source], out, allow_benchmarked_orca_versions=True)
+                    self.assertFalse(out.exists())
+
     def test_grouped_reproducible_round_trip(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

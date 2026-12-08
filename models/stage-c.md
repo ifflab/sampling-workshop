@@ -15,6 +15,8 @@ python scripts/c_prepare.py data/gas.extxyz data/water.extxyz --out prepared --s
 python scripts/c_train.py --prepared prepared --run-dir c-run --data-commit B2_COMMIT --device cuda --minutes 90
 ```
 
+By default, `c_prepare.py` requires `r2SCAN-3c / ORCA 6.1.0` on every frame. For an all-6.1.1 batch, pass `--level "r2SCAN-3c / ORCA 6.1.1"`. For a mixed batch, pass `--allow-benchmarked-orca-versions` to accept exactly those two r2SCAN-3c levels. Each frame keeps its original `level`, and the split report counts frames by level in each split. The cross-cluster comparison covered eight single points. [ORCA benchmark in #4](https://github.com/ifflab/sampling-workshop/issues/4#issuecomment-7516615895)
+
 Preparation warns when a phase within a split has no frames in a reaction-coordinate region. It writes all splits and reports their counts in `coverage.json`. Training defaults to `--dtype float32`. Use `--dtype float64` for double precision. The selected precision is recorded in `training.json` under `settings.default_dtype`.
 
 Keep each source trajectory or independent block in one split. Inspect `prepared/split_manifest.csv` and `prepared/coverage.json` for the phase and reaction-coordinate coverage of each split before fitting. The coverage record includes SHA-256 hashes for the original B2 input files and the optional stage A geometry. The geometry check verifies the ordered element sequence. Verify the identities of same-element atoms against the agreed mapping upstream. The runner reads only the training and validation files. It uses the training-set average to set the energy offset for this fixed composition. Atom-specific offsets cannot be identified from a single stoichiometry.
@@ -38,6 +40,8 @@ The embedding command requires `emle-engine` with its default model resources. I
 ## Evaluate stage D frames for a production PMF
 
 Use equilibrated frames sampled by the stage D ML/MM umbrella run, selected independently of prediction error within each window. Have B2 label those frames and retain their frame IDs, source IDs, and water point-charge sidecar. Verify the MACE model revision and EMLE parameters against the sampling run. The B1 DFTB/MM holdout serves model validation and diagnostic comparisons.
+
+Stage E requires one common reference `level` per phase analysis. Use the same ORCA version for all production labels within each phase.
 
 The commands below take the original B2 outputs directly. Replace `data/water.extxyz` and its sidecar with the files for the stage D run. Both predictors read the same solute geometries. MACE evaluates the solute in vacuum and uses the sidecar to identify the water snapshot. EMLE evaluates the electrostatic interaction with those sites.
 
