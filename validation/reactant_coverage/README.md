@@ -35,6 +35,16 @@ Preserve existing `source_id`/window identities: append stable new identifiers
 or publish an explicit versioned mapping, rather than renumbering old data
 when prepending centres. Use one fixed Hamiltonian per production trajectory.
 
+The B1 owner confirmed in #42 that `load_rc` currently requires strictly
+increasing centres and chains by index. Therefore **do not append negative
+centres to the existing `umbrella.centers` array**. A separate extension table
+is the preferred coordinated follow-up: keep base IDs 0–45 intact; assign
+extension IDs 46 onward, with an explicit phase and centre for each ID. For
+example, IDs 46–65 can map to -2.6,-2.7,...,-4.5 Å in both phases, and IDs
+66–68 to -4.6,-4.7,-4.8 Å in water. B1 must chain by physical RC order and
+Stage E must load the same global-ID-to-centre/kappa mapping. This schema is
+a proposal for the stage owners, not an implemented interface in this PR.
+
 Prefer the existing 0.1 Å / k_harmonic=100 convention initially. A lower-cost
 alternative worth a pilot is **0.2 Å / k_harmonic=50 (k_Amber=25)** for the
 extension: gas -4.5 Å adds 10 centres; water -4.9 Å adds 12 centres (rounded
