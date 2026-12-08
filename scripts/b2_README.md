@@ -30,3 +30,16 @@ Forces are minus the ORCA gradient. GAFF2 Lennard-Jones is in no label; it is co
 The `.engrad` layout, the `%pointcharges` file (`q x y z`, A) and the `* xyz 0 1` input are written from
 ORCA's documented formats and are tested against mock files only (`python3 scripts/test_b2.py`). The first real
 test is the stage X cross-check with a local ORCA 6.1.0.
+
+## Forces in the field
+For water frames `forces_emb` is minus the ORCA gradient on the **QM atoms** of the in-field single point.
+The gradient on the point charges (`.pcgrad`) is not read; it is not a label for the solute.
+
+## To check on real ORCA output before production (stage X)
+`e_int = energy_emb - energy_vac` is only the QM-embedding interaction if ORCA's final single-point energy
+with point charges leaves out the point charge - point charge self-energy. Check one water frame: compute
+`emb - vac` with the full charge set and again with all charges scaled by 0.5. A pure QM-charge interaction is
+close to linear in the charges (plus a small polarisation term), so the scaled value is about half; a
+charge-charge term would scale by 4. If a charge-charge term is present, subtract sum_i<j q_i q_j / r_ij
+(computed from `emb.pc`) in `b2_parse.py` before writing `energy_emb`; that change would follow in a separate
+pull request together with the result of the check.
