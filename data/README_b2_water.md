@@ -1,0 +1,25 @@
+# Stage B2 water QM/MM labels (proposal #70 row 4; frames from PR #101)
+
+| File | Source frames | Frames written | Failed |
+|---|---|---|---|
+| `water.extxyz` | `data/b1/water.extxyz`, frames with `selected=1` (2254 of 8797) | 2254 | 0 |
+| `water_pc.npz` | point charges as given to ORCA, read back from each `emb.pc` | 2254 | 0 |
+
+- Inputs: `scripts/b2_make_inputs.py --pc data/b1/water_pc.npz --keywords-from system/orca/reactant.inp` and
+  `scripts/b2_parse.py --phase water --orca-versions 6.1.0` at main commit 7bdcb25. Level `r2SCAN-3c TightSCF EnGrad`,
+  RKS, charge 0, singlet, ORCA 6.1.0. Each frame has a vacuum (`vac`) and an in-field (`emb`) single point.
+- Field: atom-wise 12 Å point charges from B1 (`embedding_field_convention=sander_atomwise_12A`, #100), 1041–1164
+  sites per frame. No `DoEQ`: `energy_emb` holds no charge-charge term. `e_int = energy_emb - energy_vac`.
+- Run: MareNostrum 5, SLURM job 49914625 (qos gp_debug, 36 cores, one core per single point, 41 min); timing job
+  49914518 (33 s per frame for vac + emb on one core). All 4508 jobs terminated normally with converged SCF.
+- Frame IDs and geometries match the 2254 `selected=1` records of `data/b1/water.extxyz` exactly; charges and
+  positions in `water_pc.npz` are bit-identical to `data/b1/water_pc.npz` for every frame.
+- H topology (`b1common.h_moves` vs `system/orca/reactant.inp`, #83): no frame has a moved H.
+- 298 frames print ORCA's `Small HOMO/LUMO gap` warning in at least one job (212 vac, 286 emb outputs; smallest
+  gap 0.059 Eh).
+- Windows 16 and 17 have 18 and 36 frames (long tau_int in B1, see `data/b1/README.md`), not 50. Their
+  per-window means have larger errors than the other windows.
+- Energies relative to the folded gas reactant (`system/energies.json`, `reactant`): ΔE_vac −10.9 to +45.8,
+  ΔE_emb −40.1 to +42.6, e_int −38.8 to +3.7 kcal/mol. Per-window means: ΔE_emb peaks at window 20 (RC −0.65 Å,
+  +26.3) and e_int becomes more negative from about −6 (reactant side) to about −13 (product side).
+- Date: 2026-12-09.
