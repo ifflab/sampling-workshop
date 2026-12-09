@@ -1,0 +1,2 @@
+ML/MM: barrier 26.18 +/- 1.04 (valid 147/200, TS top -0.410 A); dF_rxn -17.86 +/- 1.22 (valid 144/200)
+DFT/MM: barrier 25.28 +/- 1.03 (valid 147/200, TS top -0.559 A); dF_rxn -18.68 +/- 1.28 (valid 144/200)
