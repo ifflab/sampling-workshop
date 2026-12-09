@@ -1,0 +1,55 @@
+{
+  "status": "PRELIMINARY (MACE gas v2; superseded by #116)",
+  "main_commit": "10cbc0a9106ac6233e9b021b182fc414d7e5c9f5",
+  "inputs_sha256": {
+    "data/d_water_openmm_labels/water.extxyz": "4a843bf18ce61c7aca68e096e5bebb7f15d8728a07982de9ccd8efbb3677ffef",
+    "data/d_water_openmm_labels/water_pc.npz": "1190c14aa7992da28139b2eca46cee12bc6967e0ff03a6913bac1f4ddf61a6c7",
+    "data/d_water_openmm/frames.extxyz": "61e0571eda4185433e7b983377b57410f9dfdd4be61d0796f6094658509df1f9",
+    "data/d_water_openmm/frames_pc.npz": "8554d22f88d28a3b95c90201e94c89efb62bfddfdfdc2a210c36a272ccaf2d5b",
+    "data/d_water_openmm/extraction_manifest.json": "bf1c3841b474a4e5e5f44ec7c36088447aaf2f048e95478f776d3b8d196c26ff",
+    "models/stage-c-gas-v2/weights.json": "91a7d5417a78946fc3f10494a58a7ed1c18f2d08741b6cc12d19a03e960c0aa8",
+    "models/stage-c-gas-v2/state_dict.npz": "7e4bc4b9450b4f65dc45d56e42663119cd744021b79160fd3e3d41ef1465fa14",
+    "system/rc.json": "12b449d19f061fbd750068450d615bd46fc5002b5bd8f166e8af7528ae97de41",
+    "system/reactant.xyz": "57f6b62726407f2a974a85a6849f656fcbda13d2cea0aec53726930bbe5cdb14",
+    "system/product.xyz": "05b17a95fdbdbe5a6123411905acdbdf7a249e696d2c9c8185db25021edfba34",
+    "scripts/c_mace_eval.py": "72ad401d0f6c1f7c2034c66d50376f8f1fc2270f6c299cd30ef6d32812e4592d",
+    "scripts/c_emle.py": "b4706f867218ca2a393e9df778bcc77c616a491355b7a1c157c10083fe208fd0",
+    "scripts/make_stage_e_input.py": "b72b6be1030c5e7a9008d1b0c3fc65579a7cc562509ea7cd5878c40f3133794a",
+    "scripts/pmf.py": "d322683d7cfd679c37fece9d893a2a0602795eea47a381d3a666a05cc2730191",
+    "scripts/reweight.py": "4acfbfc69ef6a0519aa51f235834f79261409f8ea7ad956aeb8b5b4190127c80",
+    "scripts/d_extract.py": "6b1b5bbb039472274d888c49719eb744b9a945f66779a318137a99467d5b5804",
+    "results/gas_v2_prelim/tabulate.py": "2c79c342ff41922c4d6913d620abbfcb74d9b570da40f22919121f5f8d661e9e",
+    "results/gas_v2_prelim/topology_check.py": "5ab3bddc097ceacc13ee7efa6af3997fd65ba45a0ff108f9f232aba4c6c3c7af"
+  },
+  "mace_model_sha256": "91a7d5417a78946fc3f10494a58a7ed1c18f2d08741b6cc12d19a03e960c0aa8",
+  "emle_model": "default:emle_qm7_aev.mat, sha256 0dcfdfa58b72d3c53a27105f073bc41661197ff6a2f60dbd2c46d4e8f5c87922 (same file as stage D)",
+  "stage_c": {
+    "mace": {"script": "scripts/c_mace_eval.py --charges", "device": "cpu", "dtype": "float32 (as stage D)"},
+    "emle": {"script": "scripts/c_emle.py", "device": "cpu", "dtype": "float64", "model": "emle.models.EMLE default (electrostatic, species alpha)"},
+    "check": "MACE + EMLE minus server_energy_Eh is the constant sum(E0) = -7358.0981 eV for all 920 frames; max deviation 0.012 kcal/mol, SD 0.004 (check_server.txt); MM site counts equal the stage D manifest"
+  },
+  "software": {
+    "mace": {"mace-torch": "0.3.17", "e3nn": "0.4.4", "torch": "2.12.0", "numpy": "2.4.6", "scipy": "1.17.1", "ase": "3.29.0", "matplotlib": "3.11.2", "python": "3.11"},
+    "emle": {"emle-engine": "1.0.0+700.g4925a37 (stage D used 1.0.0+660.g2d51459)", "torchani": "2.9.0", "torch": "2.13.0", "ase": "3.29.0", "numpy": "2.5.3", "python": "3.12"}
+  },
+  "make_stage_e_input": {
+    "run_id": "d1_water_omm_prelim",
+    "ensemble": "production",
+    "selection": "random",
+    "grid": "base, 46 windows, centres -2.5..2.0 A, k_harmonic 100 kcal/mol/A^2, 300 K (system/rc.json, no --phase)",
+    "exclusions": "none (topology_check.txt: 0 problem windows, largest bond ratio 1.13)"
+  },
+  "pmf": {
+    "bootstrap": 200,
+    "seed": 0,
+    "bins": "0.05 A (default), range = observed rc; check with 0.1 A (--bins 48)",
+    "ts_window_A": [-1.0, 0.5]
+  },
+  "outputs_sha256": {
+    "input_water.npz": "7135383eaa6324151c042e45d1726fd9dbfd2cffd23690e79e3809abdc8b4a80",
+    "stage_c/mace_frames.csv": "b7090dc84f95aff15f8869270783be55ad1eef3d186491dd7867f7356aff683b",
+    "stage_c/emle.json": "d36d73e48cd52791a70a99e51e3ab413c29ec6ea9df5e8ffaa4b74bf7d04caf2",
+    "pmf_water.csv": "5d55fa0639beb82fd4431dd3d633f564fcb23cff5010866eb2804d874261a09a",
+    "windows_water.csv": "e2a70812e18d14c9323b33dfef220b923a8bcd310d7385a8ac8c68fc06e9642a"
+  }
+}
