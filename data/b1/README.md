@@ -151,3 +151,36 @@ ML/MM run (#55) can start from them. Production frames and coverage follow in a 
 - Amber 24 sander (GCC 11.1 build), on one CentOS 7 / Skylake core (Vives job 4114951), 150–155 s per seed,
   1 h 56 min for the chain.
 - Base grid only: the water extension windows 46–68 of #76 are not included.
+
+## Water production frames, windows 0–45: `water.extxyz` (#12, #44)
+
+DFTB2/MM umbrella production on the base water grid (`rc.json` ids 0–45, RC −2.5 … +2.0 Å),
+started from the 46 seeds in `water_seeds/`. Same settings as those seeds: DFTB2/mio-1-1 solute,
+OPC3 water with electrostatic embedding, PME with `qm_ewald=1`, `qmcut=8`, NVT, 300 K Langevin
+(γ = 2 ps⁻¹), 1 fs, k_amber = 50 kcal/mol/Å². Per window: 20 ps eq + 100 ps prod, `ntwx=100`
+(1,000 frames).
+
+| file | content |
+|---|---|
+| `water.extxyz` | 8,797 decorrelated candidates, 2,254 flagged `selected=1`: 200/50 per window, except w16 (18/18, tau_int 2.81 ps), w17 (36/36, tau_int 1.36 ps) and w23 (143/50, tau_int 0.31 ps) |
+| `water_pc.npz` | point charges and positions of the MM sites around the solute, for the 2,254 selected frames: **atom-wise** 12 Å field (`--pc-selection atomwise`, "sander_atomwise_12A"), 1,041–1,164 sites per frame, not neutral (net −13.0 … +13.9 e) |
+| `water_select.json` | per-window frames, tau_int, stride, candidates, selected, RC mean/std; `pc_selection` and `embedding_field_convention` |
+| `water_coverage.json` | `check_coverage.py` output: per-window RC statistics and neighbour overlap |
+| `water_windows.json` | `make_windows.py` record: centres, k_amber/k_harmonic, MD settings, seeding chain |
+
+- Two commits. The MD (make_windows, seeding, eq, prod) used `main` 20ec57b. `check_coverage.py` and
+  `select_frames.py` came from `main` 564dd24, which includes #100 (atom-wise point charges by
+  default). `select_frames.py` defaults otherwise: `--max-per-window 200 --n-select 50 --min-spacing 2
+  --seed 12 --cutoff 12`.
+- Two clusters, one seeding chain. All 46 seeds come from one serial chain (see the seeds section).
+  Windows 0–5 ran eq + prod on a CentOS 7 / Skylake cluster (Amber 24 sander, GCC 11.1 build,
+  2.5–2.7 h per window on one core). Windows 6–45 ran on MareNostrum 5 GPP (Amber 24 sander,
+  Intel/IMPI build, 1.8–2.8 h per window, one core each). On both machines the input files differ
+  only in the DFTB parameter directory path, and the 63 mio-1-1 files have identical checksums.
+- All 46 windows ended normally (`prod.done`). Coverage has 0 empty bins from −2.77 to +2.29 Å; the
+  minimum neighbour overlap is 0.25 (w20→w21), then 0.27 (w23→w24). No windows are missing.
+- Near the TS the RC means sit well off their centres: −0.11 … −0.21 Å in w12–w20 (reactant side) and
+  +0.12 … +0.49 Å in w22–w34 (largest w24, centre −0.10 Å, mean +0.39 Å). The k = 50 restraint does
+  not hold the RC on the steep part of the water free-energy profile, but neighbouring windows still
+  overlap.
+- Base grid only: the water extension windows 46–68 of #76 are not included.
