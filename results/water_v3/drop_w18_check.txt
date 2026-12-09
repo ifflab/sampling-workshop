@@ -1,0 +1,4 @@
+0.050 A, all    (6506 frames): ML/MM 25.74 (base 24.50, TS -0.470); DFT/MM 27.45 (base 26.85, TS -0.321)
+0.050 A, no w18 (6500 frames): ML/MM 25.62 (base 24.38, TS -0.470); DFT/MM 27.42 (base 26.82, TS -0.321)
+0.100 A, all    (6506 frames): ML/MM 26.10 (base 24.72, TS -0.466); DFT/MM 26.32 (base 26.32, TS -0.466)
+0.100 A, no w18 (6500 frames): ML/MM 25.99 (base 24.61, TS -0.466); DFT/MM 26.30 (base 26.30, TS -0.466)

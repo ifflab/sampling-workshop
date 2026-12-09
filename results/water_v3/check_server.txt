@@ -1,0 +1,1 @@
+6506 frames: stage C (MACE + EMLE) - server_energy_Eh = -7357.8296 eV (constant sum E0); max |deviation| 0.0105 kcal/mol, SD 0.0037; MM site count differs from the stage D manifest in 0 frames

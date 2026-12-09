@@ -1,0 +1,1 @@
+6506 frames; dE = E2027 - E2026: mean 1.539, SD 0.819 kcal/mol

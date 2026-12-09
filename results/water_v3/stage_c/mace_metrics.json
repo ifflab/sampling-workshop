@@ -1,0 +1,39 @@
+{
+  "model": {
+    "path": "models/stage-c-gas-v3/weights.json",
+    "git_commit": "a7e74270d95c9b32251b94b428b99caaa85b653b",
+    "git_blob": "3fb35f7b99ff1376e4e931a6137b498ec2f8872e",
+    "mace_model_sha256": "51942e808bd4e702ee126a789cb1cdcb0ebb551f8fd0d8c4a7c994aa6e2a96ec",
+    "descriptor_sha256": "51942e808bd4e702ee126a789cb1cdcb0ebb551f8fd0d8c4a7c994aa6e2a96ec",
+    "state_dict_path": "models/stage-c-gas-v3/state_dict.npz",
+    "state_dict_git_blob": "cd8ce8212b7e16844c417ea82861de278279682e",
+    "state_dict_sha256": "1c2d4f9a0282ef5ddf6919882ae0d76f276f42ae1321b6ad6c13f1f3caf8a001"
+  },
+  "test_sha256": "6f4602306802896f68e8f1ffa7e54bc20273a7cd9ab139e344e8aa68f01b5422",
+  "overall": {
+    "n_frames": 6506,
+    "n_sources": 66,
+    "n_windows": 66,
+    "n_force_components": 273252,
+    "rc_min_A": -4.4262020138291085,
+    "rc_max_A": 2.19155447890091,
+    "energy_mae_eV": 0.0578249003895456,
+    "energy_rmse_eV": 0.06332596096128804,
+    "force_component_mae_eV_per_A": 0.03487804763846784,
+    "force_component_rmse_eV_per_A": 0.04953137331335502
+  },
+  "by_phase": {
+    "water": {
+      "n_frames": 6506,
+      "n_sources": 66,
+      "n_windows": 66,
+      "n_force_components": 273252,
+      "rc_min_A": -4.4262020138291085,
+      "rc_max_A": 2.19155447890091,
+      "energy_mae_eV": 0.0578249003895456,
+      "energy_rmse_eV": 0.06332596096128804,
+      "force_component_mae_eV_per_A": 0.03487804763846784,
+      "force_component_rmse_eV_per_A": 0.04953137331335502
+    }
+  }
+}
