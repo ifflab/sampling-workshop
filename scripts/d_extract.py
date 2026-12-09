@@ -57,6 +57,12 @@ DEFAULT_WALL_CROSS_BIAS_CUTOFF_KCAL = 50.0
 DEFAULT_WALL_BOLTZMANN_TOL = 1e-8
 DEFAULT_NEIGHBOR_OVERLAP_BIN_A = 0.02
 DEFAULT_MIN_NEIGHBOR_OVERLAP = 0.03
+# Whole-molecule topology gate (#102 guard 4): every H keeps the heavy atom it has in the
+# stage A reactant, no H is farther than DEFAULT_MAX_XH_A from any heavy atom, and no two
+# heavy atoms are closer than DEFAULT_MIN_HEAVY_PAIR_A.
+DEFAULT_TOPOLOGY_REF = Path(__file__).resolve().parents[1] / "system" / "reactant.xyz"
+DEFAULT_MAX_XH_A = 1.6
+DEFAULT_MIN_HEAVY_PAIR_A = 1.0
 R_KCAL_MOL_K = 0.00198720425864083
 
 
@@ -1099,6 +1105,85 @@ def inspect_window_reactive_bonds(
     }
 
 
+def load_topology_reference(path: Path):
+    """Return ``(symbols, {h_index0: heavy_index0})`` from a reference XYZ (nearest heavy atom per H)."""
+    path = Path(path)
+    if not path.is_file():
+        raise FileNotFoundError(f"topology reference not found: {path}")
+    symbols, pos = _read_xyz_file(path)
+    ref = h_heavy_partners(symbols, pos)
+    if not ref:
+        raise ValueError(f"{path}: topology reference has no hydrogen atoms")
+    return list(symbols), {h: j for h, (j, _) in ref.items()}
+
+
+def h_heavy_partners(symbols, pos):
+    """Map each H index (0-based) to ``(nearest heavy-atom index, distance in A)``."""
+    pos = np.asarray(pos, dtype=float)
+    heavy = [i for i, s in enumerate(symbols) if s.upper() != "H"]
+    if not heavy:
+        return {}
+    hpos = pos[heavy]
+    out = {}
+    for i, s in enumerate(symbols):
+        if s.upper() != "H":
+            continue
+        d = np.sqrt(((hpos - pos[i]) ** 2).sum(axis=1))
+        k = int(np.argmin(d))
+        out[i] = (heavy[k], float(d[k]))
+    return out
+
+
+def frame_topology_problems(symbols, pos, ref_symbols, ref_partners, max_xh: float, min_heavy_pair: float):
+    """List whole-molecule topology violations of one QM geometry (empty list = intact).
+
+    Checks: element order matches the reference; every H's nearest heavy atom is its reference
+    partner and lies within ``max_xh``; every heavy-atom pair is at least ``min_heavy_pair`` apart.
+    Labels are 1-based (``H13:C6->C5``) to match rc.json and stage A numbering.
+    """
+    symbols = [str(x) for x in symbols]
+    if [x.upper() for x in symbols] != [x.upper() for x in ref_symbols]:
+        return [f"element order {''.join(symbols)} != reference {''.join(ref_symbols)}"]
+    pos = np.asarray(pos, dtype=float)
+    problems = []
+    for h, (j, d) in sorted(h_heavy_partners(symbols, pos).items()):
+        j_ref = ref_partners[h]
+        if j != j_ref:
+            problems.append(
+                f"H{h + 1}:{symbols[j_ref]}{j_ref + 1}->{symbols[j]}{j + 1} ({d:.2f} A)"
+            )
+        elif d > max_xh:
+            problems.append(f"H{h + 1}-{symbols[j]}{j + 1} {d:.2f} A > {max_xh:.2f} A")
+    heavy = [i for i, s in enumerate(symbols) if s.upper() != "H"]
+    for a, i in enumerate(heavy):
+        for k in heavy[a + 1 :]:
+            d = float(np.linalg.norm(pos[i] - pos[k]))
+            if d < min_heavy_pair:
+                problems.append(
+                    f"{symbols[i]}{i + 1}-{symbols[k]}{k + 1} {d:.2f} A < {min_heavy_pair:.2f} A"
+                )
+    return problems
+
+
+def inspect_window_topology(snaps, ref_symbols, ref_partners, max_xh: float, min_heavy_pair: float):
+    """Apply :func:`frame_topology_problems` to every accepted capture of a window."""
+    n_bad = 0
+    first = None
+    for rec in sorted(snaps, key=lambda r: (int(r["part"]), int(r["md_step"]))):
+        probs = frame_topology_problems(
+            rec["symbols"], rec["pos"], ref_symbols, ref_partners, max_xh, min_heavy_pair
+        )
+        if probs:
+            n_bad += 1
+            if first is None:
+                first = {"part": int(rec["part"]), "step": int(rec["md_step"]), "problems": probs}
+    return {
+        "n_topology_checked": int(len(snaps)),
+        "n_topology_broken": int(n_bad),
+        "first_topology_break": first,
+    }
+
+
 def discover_snapshots(wdir: Path, dt_ps: float, phase: str, accepted_parts):
     """Find and validate completed captured snapshots under ``<wdir>/snapshots/``.
 
@@ -1888,6 +1973,15 @@ def extract(args):
     rstwt = rc_info["rstwt"]
     bond_indices_1based = extract_reactive_bond_indices(rc_raw)
 
+    max_xh = float(getattr(args, "max_xh", DEFAULT_MAX_XH_A))
+    min_heavy_pair = float(getattr(args, "min_heavy_pair", DEFAULT_MIN_HEAVY_PAIR_A))
+    if not math.isfinite(max_xh) or max_xh <= 0.0:
+        raise ValueError(f"--max-xh must be finite and > 0, got {max_xh!r}")
+    if not math.isfinite(min_heavy_pair) or min_heavy_pair <= 0.0:
+        raise ValueError(f"--min-heavy-pair must be finite and > 0, got {min_heavy_pair!r}")
+    topo_ref_path = Path(getattr(args, "topology_ref", None) or DEFAULT_TOPOLOGY_REF)
+    topo_ref_symbols, topo_ref_partners = load_topology_reference(topo_ref_path)
+
     run_manifest_path = run_dir / "run_manifest.json"
     if args.ensemble == "production" and not run_manifest_path.is_file():
         raise ValueError(f"run_manifest.json not found in {run_dir} (required for --ensemble production)")
@@ -1945,6 +2039,8 @@ def extract(args):
     empty_windows = []
     dissociated_windows = []
     dissociated_reports = []
+    topology_broken_windows = []
+    topology_reports = []
     all_incomplete_parts = {}
     all_incomplete_captures = {}
     all_accepted_parts = []
@@ -2081,6 +2177,12 @@ def extract(args):
             dt_ps=float(dt_ps),
             window_meta=wmeta,
         )
+        integrity.update(
+            inspect_window_topology(snaps, topo_ref_symbols, topo_ref_partners, max_xh, min_heavy_pair)
+        )
+        if integrity["n_topology_broken"] > 0:
+            topology_broken_windows.append(int(w))
+            topology_reports.append((int(w), win_tag, integrity))
         if integrity["n_dissociated_total"] > 0:
             dissociated_windows.append(int(w))
             dissociated_reports.append((int(w), win_tag, integrity))
@@ -2386,6 +2488,28 @@ def extract(args):
         )
         warnings_list.append(bypass_msg)
         sys.stderr.write(f"WARNING: {bypass_msg}\n")
+
+    # Whole-molecule topology gate (#102 guard 4): refuse production, warn in diagnostic mode
+    topology_gate_passed = len(topology_broken_windows) == 0
+    if topology_reports:
+        details = []
+        for w_id, w_tag, integ in topology_reports:
+            ft = integ["first_topology_break"]
+            details.append(
+                f"{w_tag} (window_id={w_id}, {integ['n_topology_broken']}/{integ['n_topology_checked']} "
+                f"capture(s); first part={ft['part']} step={ft['step']}: {', '.join(ft['problems'][:4])})"
+            )
+        topo_msg = (
+            f"Topology gate failed for {phase}: {len(topology_broken_windows)} window(s) "
+            f"{topology_broken_windows} have captures with a moved/detached H (max X-H {max_xh:.2f} A) "
+            f"or heavy atoms closer than {min_heavy_pair:.2f} A: " + "; ".join(details)
+        )
+        if args.ensemble == "production":
+            raise ValueError(
+                f"{topo_msg}. Drop or rerun these windows; --ensemble diagnostic only warns."
+            )
+        warnings_list.append(f"DIAGNOSTIC: {topo_msg}")
+        sys.stderr.write(f"WARNING: {topo_msg}\n")
 
     # Enforce complete window coverage in production mode unless --allow-missing-windows is passed
     if missing_windows or empty_windows:
@@ -2746,6 +2870,11 @@ def extract(args):
         "integrity_gate_bypassed": bool(integrity_gate_bypassed),
         "integrity_gate_passed": bool(integrity_gate_passed),
         "dissociated_windows": dissociated_windows,
+        "topology_gate_passed": bool(topology_gate_passed),
+        "topology_broken_windows": topology_broken_windows,
+        "topology_reference": {"file": topo_ref_path.name, "sha256": sha256_file(topo_ref_path)},
+        "max_xh_A": float(max_xh),
+        "min_heavy_pair_A": float(min_heavy_pair),
         "wall_enabled": bool(wall_cfg["enabled"]),
         "wall_affected": bool(wall_affected),
         "wall_margin_A": wall_cfg["margin_A"],
@@ -2839,6 +2968,12 @@ def parse_args(argv=None):
                    help="Early-warning threshold on min(d(O3-C4), d(C1-C6)) in Angstrom (default 2.5)")
     p.add_argument("--allow-dissociated", action="store_true",
                    help="Explicit diagnostic bypass when reactive-bond integrity gate detects dissociation")
+    p.add_argument("--topology-ref", default=None,
+                   help="Reference XYZ for the H -> heavy-atom topology gate (default: system/reactant.xyz)")
+    p.add_argument("--max-xh", type=float, default=DEFAULT_MAX_XH_A,
+                   help="Max distance (A) from any H to its heavy atom before the topology gate fails (default 1.6)")
+    p.add_argument("--min-heavy-pair", type=float, default=DEFAULT_MIN_HEAVY_PAIR_A,
+                   help="Min allowed heavy-atom pair distance (A) in captures (default 1.0)")
     p.add_argument("--allow-missing-windows", action="store_true",
                    help="Allow missing or empty post-equilibration windows in --ensemble production")
     p.add_argument("--wham-bins", type=int, default=80)

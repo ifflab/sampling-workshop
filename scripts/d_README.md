@@ -152,6 +152,16 @@ Gate thresholds and behavior:
 - `--allow-dissociated`: explicit diagnostic bypass only — **refused before writing if combined with `--ensemble production`**. Must be paired with `--ensemble diagnostic`, stamps `ensemble="diagnostic"` (plus `integrity_gate_passed`/`integrity_gate_bypassed`) into `<phase>_ml_*.npz`, writes `selected=0` on every frame in `frames.extxyz` (so `make_stage_e_input.py` refuses bypassed frames), skips ordinary WHAM (`wham_check.status="skipped_dissociated_bypass"`) when dissociated windows are present, and records `integrity_gate_bypassed: true`, `integrity_gate_passed: false`, `ensemble_status: "diagnostic_bypassed"`, `dissociated_windows`, and per-window dissociation counts / `first_dissociation` metadata in `extraction_manifest.json`.
 - **Periodic-imaging note (water)**: in the canonical `system/water.prmtop`, all 14 solute atoms belong to a single Amber molecule (`ATOMS_PER_MOLECULE[0] == 14`), so Amber `iwrap=1` wraps by whole molecule without splitting the solute across periodic boundaries; raw Euclidean distances on `inpfile.xyz`, `.rst7`, and `.nc` coordinates therefore match minimum-image intramolecular distances.
 
+### Whole-Molecule Topology Gate (#102 guard 4)
+
+The reactive-bond gate only sees `d(O3-C4)` and `d(C1-C6)`, and the wall gate only sees `s`. The D gas v2 run (#103) showed two model failures they miss: H atoms leaving the molecule while the heavy-atom frame stays intact (r1 w00: H13/H14 drift 33–130 Å away), and a heavy-atom collapse inside an energy hole (r0 w18: C5–C6 = 0.18 Å). So `d_extract.py` also checks **every accepted capture** of every window against the stage A reactant (`--topology-ref`, default `system/reactant.xyz`):
+- the element order matches the reference;
+- each H's nearest heavy atom is the same as in the reference (catches detachment and H migration such as H9 C2→C6);
+- each H lies within `--max-xh` (default `1.6` Å) of that heavy atom;
+- every heavy-atom pair is at least `--min-heavy-pair` (default `1.0` Å) apart.
+
+In `--ensemble production` a window with any broken capture fails the extraction before any output is written, and the error lists every such window with its first offending part/step and the violations (for example `H13:C6->O3 (32.11 A)` or `C5-C6 0.18 A < 1.00 A`). There is no bypass flag: drop or rerun the window. In `--ensemble diagnostic` the failure is a warning. The manifest records `topology_gate_passed`, `topology_broken_windows`, `topology_reference` (file name and SHA-256), `max_xh_A` and `min_heavy_pair_A`, and each window's `n_topology_checked`, `n_topology_broken` and `first_topology_break`. Restarts and NetCDF frames are not part of this check; the captures are the frames that get labelled.
+
 ### Sum-Wall Contact Gate & Sampling Caveats
 
 - **Exact Amber flat-bottom upper wall functional form**: for window $j$ with onset $r_{3,j} = |\text{RC}_{0,j}| + m$, switch width $w = r_{4,j} - r_{3,j}$ (`wall_width_A`, default `1.0 Å`), and Amber restraint constant $k_{\text{amber}}$ (`wall_k_amber`, default `50.0 kcal/(mol·Å²)`, `rk3 = k_amber`, `rk2 = 0.0`):
