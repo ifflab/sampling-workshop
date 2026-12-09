@@ -1,0 +1,10 @@
+Traceback (most recent call last):
+  File "./scripts/pmf.py", line 338, in <module>
+    sys.exit(main())
+             ^^^^^^
+  File "./scripts/pmf.py", line 327, in main
+    x, F, _ = wham(d["rc"], d["window"], d["centers"], d["kappas"], kT, edges)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "./scripts/pmf.py", line 77, in wham
+    raise EmptyWindowError("a window has no (weighted) samples inside the histogram range")
+EmptyWindowError: a window has no (weighted) samples inside the histogram range

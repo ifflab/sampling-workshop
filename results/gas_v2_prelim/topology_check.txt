@@ -1,0 +1,9 @@
+reactant bonds: {'C1-C2': 1.332, 'C2-O3': 1.361, 'C4-C5': 1.498, 'C5-C6': 1.327}
+product bonds:  {'C1-C2': 1.504, 'C2-O3': 1.208, 'C4-C5': 1.33, 'C5-C6': 1.497}
+
+data/d_gas_v2/r2/frames.extxyz: 920 frames; windows with problems: []
+  largest bond ratio: 1.150 (d-gas-v2wall-r2_gas_w24_s009400 C5-C6)
+
+data/d_gas_v2/r3/frames.extxyz: 920 frames; windows with problems: [32]
+  w32: 20 frames, e.g. d-gas-v2wall-r3_gas_w32_s000900: ['C2-O3 5.76x ref']
+  largest bond ratio: 5.832 (d-gas-v2wall-r3_gas_w32_s002100 C2-O3)

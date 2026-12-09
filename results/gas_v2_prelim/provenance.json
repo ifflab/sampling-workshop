@@ -1,0 +1,87 @@
+{
+  "status": "PRELIMINARY",
+  "main_commit": "468a2fc2844fc5034ccadb0a76ba83723d7af85d",
+  "inputs_sha256": {
+    "data/d_gas_v2_labels/r2.extxyz": "e25781ccabceb723e50abfdc501fb20f55cd05324d0ef95af905dfae3513eb22",
+    "data/d_gas_v2_labels/r3.extxyz": "0b86ae6dea1bb0ac79531ecf6763978dd724fde45ecc5068cc4a9b2f2d00dcfd",
+    "data/d_gas_v2/r2/frames.extxyz": "dac092eace759d1636ebe0592b63d07d2358f98af8d06d1bc3261576bf65dfa9",
+    "data/d_gas_v2/r3/frames.extxyz": "2509d90f0a53b9e6cde334b6489beb10c93cca3d98c3401b5c1561259c85fe8b",
+    "data/d_gas_v2/r2/extraction_manifest.json": "c2f57b9808bcce290c417bf63d3a52ca915d8e0691c71517f63375d6af8b13de",
+    "data/d_gas_v2/r3/extraction_manifest.json": "fd731c6b470018b5204d7bc06abc1e3a5543cbf6ef358b531eec8c3c07f6800f",
+    "models/stage-c-gas-v2/weights.json": "91a7d5417a78946fc3f10494a58a7ed1c18f2d08741b6cc12d19a03e960c0aa8",
+    "models/stage-c-gas-v2/state_dict.npz": "7e4bc4b9450b4f65dc45d56e42663119cd744021b79160fd3e3d41ef1465fa14",
+    "system/rc.json": "12b449d19f061fbd750068450d615bd46fc5002b5bd8f166e8af7528ae97de41",
+    "system/reactant.xyz": "57f6b62726407f2a974a85a6849f656fcbda13d2cea0aec53726930bbe5cdb14",
+    "system/product.xyz": "05b17a95fdbdbe5a6123411905acdbdf7a249e696d2c9c8185db25021edfba34",
+    "scripts/c_mace_eval.py": "72ad401d0f6c1f7c2034c66d50376f8f1fc2270f6c299cd30ef6d32812e4592d",
+    "scripts/make_stage_e_input.py": "b72b6be1030c5e7a9008d1b0c3fc65579a7cc562509ea7cd5878c40f3133794a",
+    "scripts/pmf.py": "d322683d7cfd679c37fece9d893a2a0602795eea47a381d3a666a05cc2730191",
+    "scripts/reweight.py": "4acfbfc69ef6a0519aa51f235834f79261409f8ea7ad956aeb8b5b4190127c80",
+    "scripts/d_extract.py": "6204b0560c0c84bac8bd1e7388a1f2b634773654b0b8f4603e6e37eaa2210cae"
+  },
+  "mace_model_sha256": "91a7d5417a78946fc3f10494a58a7ed1c18f2d08741b6cc12d19a03e960c0aa8",
+  "stage_c": {
+    "script": "scripts/c_mace_eval.py",
+    "device": "cpu",
+    "dtype": "float32 (fixed in c_mace_eval.load_main_calculator; same as stage D)",
+    "check": "predicted energies equal the stage D server_energy_Eh in extraction_manifest.json to < 1e-9 kcal/mol for all 1840 frames"
+  },
+  "software": {
+    "mace-torch": "0.3.17",
+    "e3nn": "0.4.4",
+    "torch": "2.12.0",
+    "numpy": "2.4.6",
+    "scipy": "1.17.1",
+    "ase": "3.29.0",
+    "python": "3.11"
+  },
+  "replicas": [
+    "d-gas-v2wall-r2",
+    "d-gas-v2wall-r3"
+  ],
+  "not_in_data": {
+    "r0": "v2 energy hole at w18 (#102)",
+    "r1": "w00 lost C6 H atoms (#103)"
+  },
+  "exclusions": [
+    {
+      "replica": "d-gas-v2wall-r3",
+      "window": 32,
+      "n_frames": 20,
+      "reason": "C2-O3 bond broken in all 20 frames (C2-O3 2.88-7.05 A, 2.4-5.8x the 1.208 A product reference); r2SCAN-3c - MACE = +180.7 to +210.0 kcal/mol (#107)",
+      "how": "filter_windows.py drops the 20 frames from the label file before make_stage_e_input.py; the stage C table keeps them"
+    }
+  ],
+  "topology_screen": {
+    "d_extract_whole_molecule_gate": "0 broken frames in r2 and r3 (max X-H 1.6 A, min heavy pair 1.0 A, reference system/reactant.xyz)",
+    "heavy_atom_bonds": "C1-C2, C2-O3, C4-C5, C5-C6 < 1.3x reference (reactant.xyz for centre < 0, product.xyz for centre >= 0); only r3 w32 fails"
+  },
+  "make_stage_e_input": {
+    "ensemble": "production",
+    "selection": "random",
+    "grid": "base, 46 windows, centres -2.5..2.0 A, k_harmonic 100 kcal/mol/A^2, 300 K (system/rc.json, no --phase)",
+    "combined": "merge_npz.py concatenates the per-replica outputs (same grid, model digest, level); frames of the same window id are pooled"
+  },
+  "pmf": {
+    "bootstrap": 200,
+    "seed": 0,
+    "bins": "0.05 A, range = observed rc",
+    "ts_window_A": [
+      -1.0,
+      0.5
+    ]
+  },
+  "outputs_sha256": {
+    "input_r2.npz": "6425bff25e4a9aa3d52a1bfaa4288ab6021e5945e197cdd23f317e30262b0330",
+    "input_r3.npz": "dcc3082697ecf4e92d3fc3432f0163be465e247f9eb3943b61a958ea58332891",
+    "input_r2r3.npz": "069f4f3679c7cba7e61929be4e61ff03142496cfd5766f94f330be98a66516ef",
+    "stage_c_r2/mace_frames.csv": "797b383d933923cce52c28bd33db7ff3efa6ccf0297bbe34b59d9bcb9e446e1b",
+    "stage_c_r3/mace_frames.csv": "1c3888ebc7a8d996eda45864d457f03d3aec0718ef646dfccb2374c6e39706b8",
+    "pmf_r2r3.csv": "6787a9b34ba75d52c9c035a3f6636065b0759af95f230bd231a61e510e371358",
+    "pmf_r2.csv": "527803db9d83af564806116be6e94a61b177d0bc2fdb94202a97b0dee6848964",
+    "pmf_r3.csv": "d21b8b8874618cfb9876062e83ff5fcb1563950fb2870caf9bd2c67c83cd3a06",
+    "windows_r2r3.csv": "89e0b202163d1e7a37d4c6d3b26c3778aebed7624db0fe945b1ec6c95bea0e07",
+    "windows_r2.csv": "42bb3b163f323bf5901b683c75ea649235aee080b3b35fb070bc826c87cfe325",
+    "windows_r3.csv": "97942b1e2b5ebbc054f64741db8996f57dc226897e5fe919cb8ac98cf8340cc9"
+  }
+}
