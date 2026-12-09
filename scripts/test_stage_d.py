@@ -2415,6 +2415,7 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
             self.assertAlmostEqual(min_done["min_lowest_energy_kcal"], -251.0)
             self.assertAlmostEqual(min_done["min_uphill_kcal"], 0.0)
             self.assertEqual(min_done["min_uphill_tol_kcal"], 5.0)
+            self.assertEqual(min_done["min_energies_parsed"], 5)   # 3 CG rows + 2 polish rows
             self.assertTrue((w4 / "eq_done.json").is_file())
             self.assertTrue((w4 / "part01_done.json").is_file())
             p1_done_ok = json.loads((w4 / "part01_done.json").read_text(encoding="utf-8"))
