@@ -63,6 +63,10 @@ DEFAULT_MIN_NEIGHBOR_OVERLAP = 0.03
 DEFAULT_TOPOLOGY_REF = Path(__file__).resolve().parents[1] / "system" / "reactant.xyz"
 DEFAULT_MAX_XH_A = 1.6
 DEFAULT_MIN_HEAVY_PAIR_A = 1.0
+# Heavy-atom bonds of the reference (pairs closer than REFERENCE_BOND_CUTOFF_A) other than the two
+# reactive bonds must stay below DEFAULT_MAX_BOND_RATIO x their reference length (r3 w32, #107).
+REFERENCE_BOND_CUTOFF_A = 1.75
+DEFAULT_MAX_BOND_RATIO = 1.35
 R_KCAL_MOL_K = 0.00198720425864083
 
 
@@ -1134,11 +1138,40 @@ def h_heavy_partners(symbols, pos):
     return out
 
 
-def frame_topology_problems(symbols, pos, ref_symbols, ref_partners, max_xh: float, min_heavy_pair: float):
+def load_reference_heavy_bonds(path: Path, exclude_pairs=(), cutoff: float = REFERENCE_BOND_CUTOFF_A):
+    """Return ``[(i, j, d_ref)]`` (0-based) for heavy-atom pairs bonded in the reference XYZ.
+
+    A pair counts as bonded when its reference distance is below ``cutoff``. ``exclude_pairs``
+    holds 0-based pairs (in either order) to skip, normally the two reactive bonds from rc.json.
+    """
+    symbols, pos = _read_xyz_file(Path(path))
+    skip = {tuple(sorted((int(a), int(b)))) for a, b in exclude_pairs}
+    heavy = [i for i, s in enumerate(symbols) if s.upper() != "H"]
+    bonds = []
+    for a, i in enumerate(heavy):
+        for k in heavy[a + 1 :]:
+            d = float(np.linalg.norm(pos[i] - pos[k]))
+            if d < cutoff and (i, k) not in skip:
+                bonds.append((i, k, d))
+    return bonds
+
+
+def frame_topology_problems(
+    symbols,
+    pos,
+    ref_symbols,
+    ref_partners,
+    max_xh: float,
+    min_heavy_pair: float,
+    ref_bonds=None,
+    max_bond_ratio: float = DEFAULT_MAX_BOND_RATIO,
+):
     """List whole-molecule topology violations of one QM geometry (empty list = intact).
 
     Checks: element order matches the reference; every H's nearest heavy atom is its reference
-    partner and lies within ``max_xh``; every heavy-atom pair is at least ``min_heavy_pair`` apart.
+    partner and lies within ``max_xh``; every heavy-atom pair is at least ``min_heavy_pair`` apart;
+    and, when ``ref_bonds`` (from :func:`load_reference_heavy_bonds`) is given, every bonded
+    heavy-atom pair stays below ``max_bond_ratio`` times its reference length.
     Labels are 1-based (``H13:C6->C5``) to match rc.json and stage A numbering.
     """
     symbols = [str(x) for x in symbols]
@@ -1162,16 +1195,32 @@ def frame_topology_problems(symbols, pos, ref_symbols, ref_partners, max_xh: flo
                 problems.append(
                     f"{symbols[i]}{i + 1}-{symbols[k]}{k + 1} {d:.2f} A < {min_heavy_pair:.2f} A"
                 )
+    for i, k, d_ref in ref_bonds or ():
+        d = float(np.linalg.norm(pos[i] - pos[k]))
+        if d > max_bond_ratio * d_ref:
+            problems.append(
+                f"bond {symbols[i]}{i + 1}-{symbols[k]}{k + 1} {d:.2f} A > "
+                f"{max_bond_ratio:.2f} x {d_ref:.2f} A"
+            )
     return problems
 
 
-def inspect_window_topology(snaps, ref_symbols, ref_partners, max_xh: float, min_heavy_pair: float):
+def inspect_window_topology(
+    snaps,
+    ref_symbols,
+    ref_partners,
+    max_xh: float,
+    min_heavy_pair: float,
+    ref_bonds=None,
+    max_bond_ratio: float = DEFAULT_MAX_BOND_RATIO,
+):
     """Apply :func:`frame_topology_problems` to every accepted capture of a window."""
     n_bad = 0
     first = None
     for rec in sorted(snaps, key=lambda r: (int(r["part"]), int(r["md_step"]))):
         probs = frame_topology_problems(
-            rec["symbols"], rec["pos"], ref_symbols, ref_partners, max_xh, min_heavy_pair
+            rec["symbols"], rec["pos"], ref_symbols, ref_partners, max_xh, min_heavy_pair,
+            ref_bonds=ref_bonds, max_bond_ratio=max_bond_ratio,
         )
         if probs:
             n_bad += 1
@@ -1981,6 +2030,12 @@ def extract(args):
         raise ValueError(f"--min-heavy-pair must be finite and > 0, got {min_heavy_pair!r}")
     topo_ref_path = Path(getattr(args, "topology_ref", None) or DEFAULT_TOPOLOGY_REF)
     topo_ref_symbols, topo_ref_partners = load_topology_reference(topo_ref_path)
+    max_bond_ratio = float(getattr(args, "max_bond_ratio", DEFAULT_MAX_BOND_RATIO))
+    if not math.isfinite(max_bond_ratio) or max_bond_ratio <= 1.0:
+        raise ValueError(f"--max-bond-ratio must be finite and > 1, got {max_bond_ratio!r}")
+    o3, c4, c1, c6 = (int(i) - 1 for i in bond_indices_1based)  # flat (O3, C4, C1, C6), 1-based
+    reactive_pairs_0 = [(o3, c4), (c1, c6)]
+    topo_ref_bonds = load_reference_heavy_bonds(topo_ref_path, exclude_pairs=reactive_pairs_0)
 
     run_manifest_path = run_dir / "run_manifest.json"
     if args.ensemble == "production" and not run_manifest_path.is_file():
@@ -2199,7 +2254,10 @@ def extract(args):
             window_meta=wmeta,
         )
         integrity.update(
-            inspect_window_topology(snaps, topo_ref_symbols, topo_ref_partners, max_xh, min_heavy_pair)
+            inspect_window_topology(
+                snaps, topo_ref_symbols, topo_ref_partners, max_xh, min_heavy_pair,
+                ref_bonds=topo_ref_bonds, max_bond_ratio=max_bond_ratio,
+            )
         )
         if integrity["n_topology_broken"] > 0:
             topology_broken_windows.append(int(w))
@@ -2529,7 +2587,8 @@ def extract(args):
         topo_msg = (
             f"Topology gate failed for {phase}: {len(topology_broken_windows)} window(s) "
             f"{topology_broken_windows} have captures with a moved/detached H (max X-H {max_xh:.2f} A) "
-            f"or heavy atoms closer than {min_heavy_pair:.2f} A: " + "; ".join(details)
+            f"or heavy atoms closer than {min_heavy_pair:.2f} A or a non-reactive heavy-atom bond "
+            f"stretched beyond {max_bond_ratio:.2f}x: " + "; ".join(details)
         )
         if args.ensemble == "production":
             raise ValueError(
@@ -2903,6 +2962,10 @@ def extract(args):
         "topology_reference": {"file": topo_ref_path.name, "sha256": sha256_file(topo_ref_path)},
         "max_xh_A": float(max_xh),
         "min_heavy_pair_A": float(min_heavy_pair),
+        "max_bond_ratio": float(max_bond_ratio),
+        "topology_reference_bonds": [
+            [int(i) + 1, int(k) + 1, round(float(d), 4)] for i, k, d in topo_ref_bonds
+        ],
         "wall_enabled": bool(wall_cfg["enabled"]),
         "wall_affected": bool(wall_affected),
         "wall_margin_A": wall_cfg["margin_A"],
@@ -3000,6 +3063,9 @@ def parse_args(argv=None):
                    help="Reference XYZ for the H -> heavy-atom topology gate (default: system/reactant.xyz)")
     p.add_argument("--max-xh", type=float, default=DEFAULT_MAX_XH_A,
                    help="Max distance (A) from any H to its heavy atom before the topology gate fails (default 1.6)")
+    p.add_argument("--max-bond-ratio", type=float, default=DEFAULT_MAX_BOND_RATIO,
+                   help="Max stretch of each non-reactive reference heavy-atom bond, as a multiple of its "
+                        "reference length (default 1.35)")
     p.add_argument("--min-heavy-pair", type=float, default=DEFAULT_MIN_HEAVY_PAIR_A,
                    help="Min allowed heavy-atom pair distance (A) in captures (default 1.0)")
     p.add_argument("--allow-missing-windows", action="store_true",
