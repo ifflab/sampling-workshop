@@ -1,0 +1,17 @@
+WARNING: 3 window(s) without labelled frames: [66, 67, 68]
+WARNING: window 13: mean rc is 0.21 A from the centre; is window_id the index into --centers?
+WARNING: window 14: mean rc is 0.24 A from the centre; is window_id the index into --centers?
+WARNING: window 15: mean rc is 0.28 A from the centre; is window_id the index into --centers?
+WARNING: window 16: mean rc is 0.30 A from the centre; is window_id the index into --centers?
+WARNING: window 18: mean rc is 0.27 A from the centre; is window_id the index into --centers?
+WARNING: window 23: mean rc is 0.29 A from the centre; is window_id the index into --centers?
+WARNING: window 24: mean rc is 0.35 A from the centre; is window_id the index into --centers?
+WARNING: window 25: mean rc is 0.37 A from the centre; is window_id the index into --centers?
+WARNING: window 26: mean rc is 0.36 A from the centre; is window_id the index into --centers?
+WARNING: window 27: mean rc is 0.34 A from the centre; is window_id the index into --centers?
+WARNING: window 28: mean rc is 0.41 A from the centre; is window_id the index into --centers?
+WARNING: window 29: mean rc is 0.31 A from the centre; is window_id the index into --centers?
+WARNING: window 30: mean rc is 0.28 A from the centre; is window_id the index into --centers?
+WARNING: window 31: mean rc is 0.23 A from the centre; is window_id the index into --centers?
+WARNING: window 32: mean rc is 0.22 A from the centre; is window_id the index into --centers?
+WARNING: window 65: mean rc is 0.22 A from the centre; is window_id the index into --centers?

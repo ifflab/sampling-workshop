@@ -1,0 +1,3 @@
+# bins: 66 (0.100 A), 200 resamples, seed 0; windows with frames: 66; base-grid minimum = lowest F at rc >= -2.5 A left of the TS top
+ML/MM: barrier 26.10 +/- 0.50 (valid 200/200; reactant min -3.774 A, TS top -0.466 A); barrier from base-grid min 24.72 +/- 0.36 (valid 200/200; min -2.371 A); dF_rxn -19.46 +/- 0.67 (valid 200/200); edge rise 7.47 (lowest bin -4.376 A)
+DFT/MM: barrier 26.32 +/- 1.71 (valid 200/200; reactant min -2.270 A, TS top -0.466 A); barrier from base-grid min 26.32 +/- 1.30 (valid 200/200; min -2.270 A); dF_rxn -16.26 +/- 2.15 (valid 200/200); edge rise 8.43 (lowest bin -4.376 A)

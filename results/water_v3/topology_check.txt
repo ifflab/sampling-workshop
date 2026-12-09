@@ -1,0 +1,5 @@
+reactant bonds: {'C1-C2': 1.332, 'C2-O3': 1.361, 'C4-C5': 1.498, 'C5-C6': 1.327}
+product bonds:  {'C1-C2': 1.504, 'C2-O3': 1.208, 'C4-C5': 1.33, 'C5-C6': 1.497}
+
+data/d_water_omm_v3/frames.extxyz: 6506 frames; windows with problems: []
+  largest bond ratio: 1.155 (d1_water_omm_v3_water_w24_s000000 C5-C6)
