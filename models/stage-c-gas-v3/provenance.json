@@ -1,0 +1,106 @@
+{
+  "proposals": [
+    "#98",
+    "#109"
+  ],
+  "release": "stage-c-gas-v3",
+  "reference_hamiltonian": "neutral singlet restricted r2SCAN-3c / ORCA 6.1.0",
+  "base_commit": "d1eb40f",
+  "inputs_sha256": {
+    "data/gas.extxyz": "c3722507b52b17f3b56de241c5eba621ff7ac505d4d71452d793628fb28be1cf",
+    "data/b1/gas.extxyz": "ac3a7a2288efc95e9ef591bdaf6b1370234cee842ab67c765dab98f2c46686da",
+    "data/stage_c_ts_gas.extxyz": "59e4633e602b4ffc00d15a78c5cfafdd65ed97e86320fba99a1310c57795c806",
+    "data/gas_stretch_al1.extxyz": "4b8859c8749ee613a05613a10d9b5a506ca60c02f0c2573c40e5891bab478aaa",
+    "data/v2_failure_paths.extxyz": "b8ed9bc8b1e9befded99acad0b8cd9f3d583d40e0d9ebd891cdc1f626981b057",
+    "data/d_gas_v2_labels/r3.extxyz": "0b86ae6dea1bb0ac79531ecf6763978dd724fde45ecc5068cc4a9b2f2d00dcfd",
+    "models/stage-c-gas-v1/split_manifest.csv": "19675ed8790bbb65d029c511dee77b28729129e157df97f7c92f0b76555109fe",
+    "models/stage-c-gas-v2/provenance.json": "72b5ed10033cee1bba7ffa7589308cb6923c063f6c81ae1239f450e256232c01",
+    "system/reactant.xyz": "57f6b62726407f2a974a85a6849f656fcbda13d2cea0aec53726930bbe5cdb14",
+    "validation/stage_d_w21_onset/onset_frames.extxyz": "6ffb09e9bff86eca7ffe96505582c1e1f3b7c779170ef547b4a0d9ce07497e0c"
+  },
+  "dataset_summary": {
+    "v2_train_presentations": 1738,
+    "fps100_non_sealed_added": 81,
+    "failure_path_r0_w18_added": 3,
+    "failure_path_r0_w18_ids": [
+      "v2fail-r0w18-lam0.1",
+      "v2fail-r0w18-lam0.2",
+      "v2fail-r0w18-lam0.3"
+    ],
+    "failure_path_r1_w00_added": 20,
+    "failure_path_r3_w32_added": 20,
+    "total_train_presentations": 1862,
+    "valid_frames": 356,
+    "test_58_frames": 362,
+    "sealed_holdout_windows": [
+      "w52 (50 frames)",
+      "w58 (50 frames)",
+      "w64 (50 frames)"
+    ],
+    "diagnostic_window": "w65 (50 frames)"
+  },
+  "fit": {
+    "settings": {
+      "name": "stage_c",
+      "model": "MACE",
+      "num_interactions": 2,
+      "hidden_irreps": "32x0e + 32x1o",
+      "correlation": 2,
+      "r_max": 5.0,
+      "pair_repulsion": true,
+      "loss": "huber",
+      "E0s": "average",
+      "energy_key": "REF_energy",
+      "forces_key": "REF_forces",
+      "energy_weight": 100.0,
+      "forces_weight": 100.0,
+      "default_dtype": "float32",
+      "batch_size": 16,
+      "valid_batch_size": 16,
+      "max_num_epochs": 120,
+      "seed": 2026,
+      "device": "cuda"
+    },
+    "device_class": "NVIDIA RTX A5000 (24 GiB)",
+    "versions": {
+      "ase": "3.30.0",
+      "e3nn": "0.4.4",
+      "mace-torch": "0.3.17",
+      "numpy": "2.4.6",
+      "torch": "2.15.0"
+    },
+    "validation_epochs_logged": 121,
+    "best_validation_epoch": 117,
+    "best_validation_metrics": {
+      "loss": 0.0016770332586020231,
+      "energy_mae_eV_per_frame": 0.03545114025473595,
+      "energy_rmse_eV_per_frame": 0.039263151586055756,
+      "force_mae_eV_per_A": 0.029596811160445213,
+      "force_rmse_eV_per_A": 0.04143143445253372
+    }
+  },
+  "validation_curve_sha256": "5a7e199d0ccb7e595856227205448478872f3df25f280e27720c4969f9659ef7",
+  "numeric_export": {
+    "format": "stage-c-gas-v3-mace-npz-v1",
+    "descriptor_sha256": "51942e808bd4e702ee126a789cb1cdcb0ebb551f8fd0d8c4a7c994aa6e2a96ec",
+    "weights_sha256": "1c2d4f9a0282ef5ddf6919882ae0d76f276f42ae1321b6ad6c13f1f3caf8a001",
+    "native_model_sha256": "824668e9efba2205c3baf1666e0b6008fcf726c3dbed4be5ef01901d090bc593",
+    "parity_passed": true,
+    "parity_max_abs_diff": {
+      "force_eV_per_A": {
+        "absolute_difference": 1.1920928955078125e-07,
+        "atom_index_0based": 4,
+        "axis": "y",
+        "frame_id": "b1-gas-w14-00006"
+      },
+      "interaction_eV": {
+        "absolute_difference": 0.0,
+        "frame_id": "b1-gas-w14-00006"
+      },
+      "total_eV": {
+        "absolute_difference": 0.0,
+        "frame_id": "b1-gas-w14-00006"
+      }
+    }
+  }
+}
