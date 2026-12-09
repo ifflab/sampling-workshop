@@ -57,6 +57,12 @@ def _geom_with_bonds(base_pos: np.ndarray, d_break: float, d_form: float) -> np.
     v_form = v_form / np.linalg.norm(v_form)
     pos[3] = pos[2] + float(d_break) * v_break
     pos[5] = pos[0] + float(d_form) * v_form
+    # Carry each moved carbon's hydrogens rigidly so the whole-molecule topology gate stays intact
+    if len(pos) == 14:
+        for c_idx, h_idx in ((3, (9, 10)), (5, (12, 13))):
+            shift = pos[c_idx] - base_pos[c_idx]
+            for h in h_idx:
+                pos[h] = base_pos[h] + shift
     return pos
 
 
@@ -2356,6 +2362,93 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
                     ensemble="diagnostic", run_id="d1_w21", temperature=temp_k, skip_pc_check=True,
                 )
             self.assertIn("selected = 0", str(ctx_se.exception))
+
+    def test_topology_gate_detached_h_heavy_collapse_and_migration(self):
+        """#102 guard 4: whole-molecule topology of every capture (r1 w00 H loss, r0 w18 C5-C6 collapse)."""
+        syms, base_pos = _load_reactant_geom()
+        ref_syms, ref_partners = d_extract.load_topology_reference(REAL_REACTANT_XYZ)
+        self.assertEqual(ref_partners, {6: 0, 7: 0, 8: 1, 9: 3, 10: 3, 11: 4, 12: 5, 13: 5})
+        chk = lambda pos: d_extract.frame_topology_problems(syms, pos, ref_syms, ref_partners, 1.6, 1.0)
+        self.assertEqual(chk(base_pos), [])
+        self.assertEqual(chk(_geom_with_bonds(base_pos, 13.15, 13.58)), [])  # dissociation is not a topology break
+        migr = base_pos.copy()
+        migr[8] = base_pos[5] + np.array([0.0, 0.0, 1.09])  # H9 moves from C2 onto C6 (propene + ketene)
+        self.assertTrue(any(x.startswith("H9:C2") for x in chk(migr)))
+        far = base_pos.copy()
+        far[12] = base_pos[12] + np.array([30.0, 0.0, 0.0])
+        self.assertTrue(any(x.startswith("H13:") for x in chk(far)))
+        stretched = base_pos.copy()
+        stretched[12] = base_pos[5] + 1.8 * (base_pos[12] - base_pos[5]) / np.linalg.norm(base_pos[12] - base_pos[5])
+        self.assertTrue(any("H13-C6" in x and "> 1.60" in x for x in chk(stretched)))
+        self.assertIn("element order", d_extract.frame_topology_problems(
+            syms[::-1], base_pos, ref_syms, ref_partners, 1.6, 1.0)[0])
+
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            run_dir = td_path / "run_topo"
+            self._build_synthetic_run(run_dir, "gas", "d1_topo", [21], n_part=400)
+            args = [str(run_dir), "--phase", "gas", "--ensemble", "production", "--allow-missing-windows"]
+
+            # Clean synthetic run passes and records the gate
+            m_ok = d_extract.extract(d_extract.parse_args(args + ["--outdir", str(td_path / "ok")]))
+            self.assertTrue(m_ok["topology_gate_passed"])
+            self.assertEqual(m_ok["topology_broken_windows"], [])
+            self.assertEqual(m_ok["topology_reference"]["file"], "reactant.xyz")
+            self.assertEqual(m_ok["per_window"][0]["n_topology_broken"], 0)
+            self.assertGreater(m_ok["per_window"][0]["n_topology_checked"], 0)
+
+            # Plant r1-w00-like H loss in one capture: heavy atoms (and so RC, s) unchanged
+            snap_dirs = sorted((run_dir / "gas" / "w21" / "snapshots").glob("part*/step_*"))
+            self.assertTrue(snap_dirs)
+            sdir = snap_dirs[len(snap_dirs) // 2]
+            s_syms, s_pos, _ = d_extract._read_qm_from_snapshot(sdir)
+            xyz_files = [f for f in sdir.glob("*.xyz") if f.name != "ptchrg.xyz"]
+            self.assertTrue(xyz_files)
+
+            def _rewrite(pos):
+                body = "".join(f"{a} {x:.10f} {y:.10f} {z:.10f}\n" for a, (x, y, z) in zip(s_syms, pos))
+                for f in xyz_files:
+                    f.write_text(f"{len(s_syms)}\nplanted\n" + body, encoding="utf-8")
+                self.assertTrue(np.allclose(d_extract._read_qm_from_snapshot(sdir)[1], pos))
+
+            lost = s_pos.copy()
+            lost[12] += np.array([33.0, 0.0, 0.0])
+            lost[13] += np.array([0.0, 70.0, 0.0])
+            _rewrite(lost)
+            out_fail = td_path / "fail"
+            with self.assertRaises(ValueError) as ctx:
+                d_extract.extract(d_extract.parse_args(args + ["--outdir", str(out_fail)]))
+            msg = str(ctx.exception)
+            self.assertIn("Topology gate failed", msg)
+            self.assertIn("w21", msg)
+            self.assertIn("H13", msg)
+            self.assertFalse((out_fail / "extraction_manifest.json").exists())
+            self.assertFalse((out_fail / "frames.extxyz").exists())
+            self.assertNotEqual(d_extract.main(args + ["--outdir", str(td_path / "fail_cli")]), 0)
+
+            # Diagnostic mode only warns and records the broken window
+            m_diag = d_extract.extract(d_extract.parse_args(
+                [str(run_dir), "--phase", "gas", "--ensemble", "diagnostic", "--allow-missing-windows",
+                 "--outdir", str(td_path / "diag")]))
+            self.assertFalse(m_diag["topology_gate_passed"])
+            self.assertEqual(m_diag["topology_broken_windows"], [21])
+            self.assertEqual(m_diag["per_window"][0]["n_topology_broken"], 1)
+            self.assertTrue(any("Topology gate failed" in w for w in m_diag["warnings"]))
+
+            # r0-w18-like heavy-atom collapse: C5 0.18 A from C6
+            hole = s_pos.copy()
+            v = (s_pos[4] - s_pos[5]) / np.linalg.norm(s_pos[4] - s_pos[5])
+            hole[4] = s_pos[5] + 0.18 * v
+            _rewrite(hole)
+            with self.assertRaises(ValueError) as ctx2:
+                d_extract.extract(d_extract.parse_args(args + ["--outdir", str(td_path / "fail2")]))
+            self.assertIn("C5-C6 0.18 A < 1.00 A", str(ctx2.exception))
+
+            # Thresholds are adjustable and validated
+            _rewrite(s_pos)
+            d_extract.extract(d_extract.parse_args(args + ["--outdir", str(td_path / "ok2"), "--max-xh", "1.3"]))
+            with self.assertRaises(ValueError):
+                d_extract.extract(d_extract.parse_args(args + ["--outdir", str(td_path / "bad"), "--max-xh", "0"]))
 
     def test_integrity_gate_reports_all_offending_windows(self):
         with tempfile.TemporaryDirectory() as td:
