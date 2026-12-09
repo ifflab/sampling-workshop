@@ -2039,6 +2039,7 @@ def extract(args):
     empty_windows = []
     dissociated_windows = []
     dissociated_reports = []
+    server_health_unverified = []
     topology_broken_windows = []
     topology_reports = []
     all_incomplete_parts = {}
@@ -2137,6 +2138,26 @@ def extract(args):
 
         dt_ps = dump["dt_ps"]
         accepted_part_nums = [int(pr["part"]) for pr in dump["accepted_parts"]]
+
+        # #102 guard 1: run_window.sh records emle_server_failures (0) in every done marker it
+        # writes after checking emle_server.log. A positive count is refused in production; a
+        # missing field (runs prepared before #102) is only reported.
+        health_markers = [("eq", wdir / "eq_done.json")] if (wdir / "eq_done.json").is_file() else []
+        health_recs = [(name, json.loads(path.read_text(encoding="utf-8"))) for name, path in health_markers]
+        health_recs += [(f"part{int(pr['part']):02d}", pr.get("done") or {}) for pr in dump["accepted_parts"]]
+        bad_health = [
+            f"{name}: emle_server_failures={rec['emle_server_failures']}"
+            for name, rec in health_recs
+            if isinstance(rec.get("emle_server_failures"), int) and rec["emle_server_failures"] != 0
+        ]
+        unverified = [name for name, rec in health_recs if "emle_server_failures" not in rec]
+        if bad_health:
+            msg = f"window {w} ({win_tag}): emle-server failures recorded ({'; '.join(bad_health)}) (#102)"
+            if args.ensemble == "production":
+                raise ValueError(f"{msg}; refusing production extraction")
+            warnings_list.append(f"DIAGNOSTIC: {msg}")
+        if unverified:
+            server_health_unverified.append(int(w))
 
         # Load completed snapshots belonging to accepted parts; reject malformed/incomplete captures
         snaps, incomplete_caps = discover_snapshots(wdir, dt_ps, phase, accepted_part_nums)
@@ -2488,6 +2509,12 @@ def extract(args):
         )
         warnings_list.append(bypass_msg)
         sys.stderr.write(f"WARNING: {bypass_msg}\n")
+
+    if server_health_unverified:
+        warnings_list.append(
+            f"{len(server_health_unverified)} window(s) {server_health_unverified} have done markers without "
+            "emle_server_failures (runs prepared before #102); emle-server health is unverified for them"
+        )
 
     # Whole-molecule topology gate (#102 guard 4): refuse production, warn in diagnostic mode
     topology_gate_passed = len(topology_broken_windows) == 0
@@ -2870,6 +2897,7 @@ def extract(args):
         "integrity_gate_bypassed": bool(integrity_gate_bypassed),
         "integrity_gate_passed": bool(integrity_gate_passed),
         "dissociated_windows": dissociated_windows,
+        "server_health_unverified_windows": server_health_unverified,
         "topology_gate_passed": bool(topology_gate_passed),
         "topology_broken_windows": topology_broken_windows,
         "topology_reference": {"file": topo_ref_path.name, "sha256": sha256_file(topo_ref_path)},

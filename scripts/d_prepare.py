@@ -839,6 +839,9 @@ RUN_WINDOW_SH = r'''#!/usr/bin/env bash
 #   --python BIN             Python 3 interpreter for capture shim and helper utilities
 #   --port PORT              Explicit localhost TCP port for emle-server (default: auto free port)
 #   --startup-timeout SEC    Max seconds to wait for emle-server readiness (default: 180)
+#   --max-temp K             Fail eq/prod parts whose sander TEMP(K) exceeds K (default: 1000)
+#   --max-qm-drop KCAL       Fail when a QM energy lies KCAL kcal/mol below the window's first
+#                            QM energy (model energy hole, #102 guard 3; default: 100; 0 = off)
 #   --no-capture             Disable snapshot capture during production
 set -euo pipefail
 
@@ -882,6 +885,8 @@ PYTHON_BIN="${PYTHON_BIN:-python3}"
 PORT_OVR="${EMLE_PORT:-}"
 STARTUP_TIMEOUT=180
 NO_CAPTURE=0
+MAX_TEMP_K="${D_MAX_TEMP_K:-1000}"
+MAX_QM_DROP_KCAL="${D_MAX_QM_DROP_KCAL:-100}"
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -902,6 +907,8 @@ while [ "$#" -gt 0 ]; do
     --port) PORT_OVR="$2"; shift 2 ;;
     --startup-timeout) STARTUP_TIMEOUT="$2"; shift 2 ;;
     --no-capture) NO_CAPTURE=1; shift ;;
+    --max-temp) MAX_TEMP_K="$2"; shift 2 ;;
+    --max-qm-drop) MAX_QM_DROP_KCAL="$2"; shift 2 ;;
     *) echo "ERROR: unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -1252,6 +1259,32 @@ if [ "$READY" -ne 1 ]; then
 fi
 
 export EMLE_CAPTURE_ACTIVE=0
+# #102 guards 2-3, enforced inside the capture shim on every QM call: stale engrad/pcgrad
+# outputs are deleted before each call, and a QM energy far below the window's first one fails.
+export EMLE_STRICT_ENGRAD=1
+export EMLE_QM_EREF_FILE="$WDIR/qm_energy_ref.txt"
+export EMLE_QM_MAX_DROP_KCAL="$MAX_QM_DROP_KCAL"
+export D_MAX_TEMP_K="$MAX_TEMP_K"
+
+# #102 guard 1: after every sander stage, refuse to mark it completed if emle-server
+# died or logged any 'Failed!' line (sander would otherwise integrate on stale forces).
+check_server_health() {
+  local label="$1"
+  local nfail
+  nfail="$(grep -c 'Failed!' emle_server.log 2>/dev/null || true)"
+  nfail="${nfail:-0}"
+  if ! kill -0 "$EMLE_PID" 2>/dev/null; then
+    echo "ERROR: emle-server is no longer running after $label; log tail:" >&2
+    tail -n 20 emle_server.log >&2 || true
+    exit 1
+  fi
+  if [ "$nfail" -gt 0 ]; then
+    echo "ERROR: emle-server logged $nfail 'Failed!' line(s) during $label; refusing to mark it completed (#102)" >&2
+    grep -m 5 'Failed!' emle_server.log >&2 || true
+    exit 1
+  fi
+  export EMLE_SERVER_FAILURES=0
+}
 
 # Validate an Amber .rst7 restart file (NetCDF CDF\x01/CDF\x02 or ASCII) for non-empty finite coordinates.
 validate_rst7() {
@@ -1378,8 +1411,9 @@ fi
 
 # Stage 1: Minimization (skip only if eq is completed or min_done.json + valid min.rst7 exist).
 if [ "$SKIP_MIN" -eq 0 ] && [ "$META_MIN_STEPS" -gt 0 ] && [ "$EQ_COMPLETED" -eq 0 ] && [ "$MIN_COMPLETED" -eq 0 ]; then
-  rm -f min.rst7 min_done.json
+  rm -f min.rst7 min_done.json qm_energy_ref.txt
   "$SANDER_BIN" -O -i min.in -o min.out -p "$PRMTOP" -c "$INIT_RST7" -r min.rst7
+  check_server_health "minimization"
   validate_rst7 "min.rst7"
   "$PYTHON_BIN" - "$META_MIN_STEPS" "$RUNTIME_RC_SHA256" "$RUNTIME_MACE_SHA256" "$RUNTIME_EMLE_SHA256" "$RUNTIME_PRMTOP_SHA256" "$RUNTIME_DISANG_SHA256" "$RUNTIME_BACKEND" "$RUNTIME_METHOD" <<'PY'
 import json, os, pathlib, re, sys
@@ -1417,6 +1451,8 @@ rec = {
     "disang_sha256": disang_sha or None,
     "backend": backend,
     "method": method,
+    "emle_server_failures": int(os.environ.get("EMLE_SERVER_FAILURES", "-1")),
+    "qm_max_drop_kcal": float(os.environ.get("EMLE_QM_MAX_DROP_KCAL", "0")),
 }
 tmp = pathlib.Path("min_done.json.tmp")
 tmp.write_text(json.dumps(rec, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -1428,6 +1464,7 @@ fi
 # Stage 2: Equilibration (skip ONLY if eq_done.json AND valid eq.rst7 exist; rerun cleanly if eq.rst7 lacks eq_done.json).
 if [ "$SKIP_EQ" -eq 0 ] && [ "$META_EQ_STEPS" -gt 0 ] && [ "$EQ_COMPLETED" -eq 0 ]; then
   rm -f eq.rst7 eq_done.json
+  [ "$MIN_COMPLETED" -eq 1 ] || rm -f qm_energy_ref.txt
   EQ_INPCRD="$INIT_RST7"
   if [ "$MIN_COMPLETED" -eq 1 ] && [ -f min.rst7 ]; then
     EQ_INPCRD="min.rst7"
@@ -1435,6 +1472,7 @@ if [ "$SKIP_EQ" -eq 0 ] && [ "$META_EQ_STEPS" -gt 0 ] && [ "$EQ_COMPLETED" -eq 0
     EQ_INPCRD="min.rst7"
   fi
   "$SANDER_BIN" -O -i eq.in -o eq.out -p "$PRMTOP" -c "$EQ_INPCRD" -r eq.rst7
+  check_server_health "equilibration"
   validate_rst7 "eq.rst7"
   "$PYTHON_BIN" - "$META_EQ_STEPS" "$META_DT_PS" "$RUNTIME_RC_SHA256" "$RUNTIME_MACE_SHA256" "$RUNTIME_EMLE_SHA256" "$RUNTIME_PRMTOP_SHA256" "$RUNTIME_DISANG_SHA256" "$RUNTIME_BACKEND" "$RUNTIME_METHOD" <<'PY'
 import json, os, pathlib, re, sys
@@ -1485,11 +1523,18 @@ if re.search(r"(?<![A-Za-z])(?:NaN|Infinity)(?![A-Za-z])", energy_block, re.IGNO
 ):
     sys.stderr.write("ERROR: eq.out shows NaN/overflow in final energy block\n")
     sys.exit(1)
+temp_vals = [float(x) for x in re.findall(r"TEMP\(K\)\s*=\s*([-+]?\d+(?:\.\d+)?)", "\n".join(lines[:rms_idx]))]
+max_temp = max(temp_vals) if temp_vals else None
+max_temp_lim = float(os.environ.get("D_MAX_TEMP_K", "1000"))
+if max_temp is not None and max_temp > max_temp_lim:
+    sys.stderr.write(f"ERROR: eq.out TEMP(K) reached {max_temp:.1f} K > {max_temp_lim:g} K (blow-up, #102)\n")
+    sys.exit(1)
 rec = {
     "status": "completed",
     "nsteps": expected_nsteps,
     "final_nstep": final_nstep,
     "dt_ps": dt_ps,
+    "max_temp_K": max_temp,
     "rc_json_sha256": rc_sha or None,
     "mace_model_sha256": mace_sha or None,
     "mace_energy_origin": ("total_with_elemental_offsets" if backend == "d_orca_capture.mace_vacuum_backend" else "elemental_offsets_excluded"),
@@ -1498,6 +1543,8 @@ rec = {
     "disang_sha256": disang_sha or None,
     "backend": backend,
     "method": method,
+    "emle_server_failures": int(os.environ.get("EMLE_SERVER_FAILURES", "-1")),
+    "qm_max_drop_kcal": float(os.environ.get("EMLE_QM_MAX_DROP_KCAL", "0")),
 }
 tmp = pathlib.Path("eq_done.json.tmp")
 tmp.write_text(json.dumps(rec, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -1663,6 +1710,7 @@ PY
     -x "prod_part${PART_TAG}.nc"
   T1=$("$PYTHON_BIN" -c "import time; print(time.monotonic())")
 
+  check_server_health "production part${PART_TAG}"
   validate_rst7 "prod_part${PART_TAG}.rst7"
   "$PYTHON_BIN" - "$PART" "$PART_TAG" "$STEP_OFFSET" "$META_PROD_STEPS" "$META_DT_PS" "$PART_IG" "$USE_RESTART" "$T0" "$T1" "$RUNTIME_RC_SHA256" "$RUNTIME_MACE_SHA256" "$RUNTIME_EMLE_SHA256" "$RUNTIME_PRMTOP_SHA256" "$RUNTIME_DISANG_SHA256" "$RUNTIME_BACKEND" "$RUNTIME_METHOD" <<'PY'
 import json, os, pathlib, re, sys
@@ -1729,6 +1777,12 @@ if re.search(r"(?<![A-Za-z])(?:NaN|Infinity)(?![A-Za-z])", energy_block, re.IGNO
 ):
     sys.stderr.write(f"ERROR: {out_p} shows NaN/overflow in final energy block\n")
     sys.exit(1)
+temp_vals = [float(x) for x in re.findall(r"TEMP\(K\)\s*=\s*([-+]?\d+(?:\.\d+)?)", "\n".join(lines[:rms_idx]))]
+max_temp = max(temp_vals) if temp_vals else None
+max_temp_lim = float(os.environ.get("D_MAX_TEMP_K", "1000"))
+if max_temp is not None and max_temp > max_temp_lim:
+    sys.stderr.write(f"ERROR: {out_p} TEMP(K) reached {max_temp:.1f} K > {max_temp_lim:g} K (blow-up, #102)\n")
+    sys.exit(1)
 
 end_step = start_step + final_nstep
 start_time_ps = round(start_step * dt_ps, 9)
@@ -1759,6 +1813,9 @@ rec = {
     "disang_sha256": disang_sha or None,
     "backend": backend,
     "method": method,
+    "emle_server_failures": int(os.environ.get("EMLE_SERVER_FAILURES", "-1")),
+    "qm_max_drop_kcal": float(os.environ.get("EMLE_QM_MAX_DROP_KCAL", "0")),
+    "max_temp_K": max_temp,
     "wall_seconds": round(wall_s, 4),
     "ms_per_step": round(ms_per_step, 4),
     "ps_per_day": round(ps_per_day, 2),
