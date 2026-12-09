@@ -102,6 +102,8 @@ In D gas v2 r0 w18 the model fell into an energy hole during minimisation, equil
 - **Temperature blow-up:** eq and production parts whose `TEMP(K)` exceeds `--max-temp` (default `1000` K) are not marked completed; the markers record `max_temp_K`.
 - **Extraction:** `d_extract.py --ensemble production` refuses a window whose `eq_done.json` or accepted part markers record `emle_server_failures > 0` (diagnostic mode warns). Markers from runs prepared before #102 lack the field; those windows are listed in `server_health_unverified_windows` and a warning, but not refused.
 
+- **Minimisation end point (#122).** Sander's CG line search tries an uphill point every ~50 cycles, and `maxcyc` can stop *on* it: two gas v3 windows started equilibration 70–100 kcal/mol high and hit the temperature guard. `d_prepare.py` now writes `min_sd.in`, a steepest-descent-only polish (`ntmin=2`; `--min-polish-steps`, default 50, 0 = off). `run_window.sh` runs it from `min.rst7` after the CG stage. `min_done.json` is refused if the final printed energy is more than `--min-uphill-tol` (env `D_MIN_UPHILL_TOL_KCAL`, default 5 kcal/mol) above the lowest energy printed in `min.out`/`min_sd.out`. The marker records `min_polished`, `min_final_energy_kcal`, `min_lowest_energy_kcal`, `min_uphill_kcal` and the tolerance. The OpenMM route uses OpenMM's minimiser and is unaffected.
+
 ### Runtime Compatibility Notes (Empirically Verified on AmberTools 24 + `emle-engine 1.0.0`)
 
 1. **Short-path `orca` shim**: `sander`'s Fortran `qm2_extern_util_module` truncates `which orca` at ~80 characters. `run_window.sh` creates a temporary `/tmp/emle_orca_XXXXXX/orca` wrapper (cleaned up via `trap EXIT`) so deeply nested run directories never trigger truncation.
