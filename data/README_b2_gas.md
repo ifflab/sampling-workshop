@@ -104,3 +104,31 @@
   +36 kcal/mol.
 - Fields: standard B2 fields only. λ is in the frame ID; the parent B1 frame is `b1-gas-w18-00119`.
 - Date: 2026-12-09.
+
+## Stage D gas v3 production frames, replicas r0–r3 (#116 step 3, frames from PR #124)
+
+| File | Source frames | Frames written | Failed |
+|---|---|---|---|
+| `d_gas_v3_labels/r0.extxyz` | `d_gas_v3/r0/frames.extxyz` (1320, 20 per window, windows 0–65) | 1320 | 0 |
+| `d_gas_v3_labels/r1.extxyz` | `d_gas_v3/r1/frames.extxyz` (1320, 20 per window, windows 0–65) | 1320 | 0 |
+| `d_gas_v3_labels/r2.extxyz` | `d_gas_v3/r2/frames.extxyz` (1320, 20 per window, windows 0–65) | 1320 | 0 |
+| `d_gas_v3_labels/r3.extxyz` | `d_gas_v3/r3/frames.extxyz` (1320, 20 per window, windows 0–65) | 1320 | 0 |
+
+- Inputs: `scripts/b2_make_inputs.py --keywords-from system/orca/reactant.inp` and `scripts/b2_parse.py
+  --phase gas --orca-versions 6.1.0` at main commit 59f5b48 (the #124 merge), as for v2 (#107). Level
+  `r2SCAN-3c TightSCF EnGrad`, RKS, charge 0, singlet, vacuum only.
+- Run: MareNostrum 5, SLURM job 49930689 (qos gp_resa, array of 4 × 36 cores), one core per single point,
+  OMP_NUM_THREADS=1. 11–13 min per replica, no resubmits. All 5280 jobs terminated normally with converged SCF
+  and `Program Version 6.1.0`.
+- Frame IDs and `%.6f` geometry hashes match `d_gas_v3/r{0..3}/frames.extxyz` exactly, and the stage E
+  `snapshot_digest` of every label equals `snapshot_sha256` in `d_gas_v3/r{0..3}/extraction_manifest.json`.
+- No H atom changed its nearest heavy atom (vs `system/orca/reactant.inp`). The largest nearest-neighbour
+  distance of any atom in any frame is 1.47 Å (v2 r3 w32 had 2.0–2.3 Å).
+- Small HOMO/LUMO gap warnings (printed during SCF iterations): 11 / 10 / 16 / 15 frames in r0–r3, min gap
+  0.062 Eh, mostly windows 20–22 (near the TS).
+- Energies relative to the folded gas reactant (`system/energies.json`, `reactant`): −12.5 to +45.9 kcal/mol.
+  Max |force| 6.6 eV/Å.
+- DFT − MACE v3 (`energy_vac` − `server_energy_Eh` of the extraction manifest), minus each replica's mean:
+  overall SD 0.55 / 0.57 / 0.56 / 0.58 kcal/mol in r0–r3. Per-window mean shift −0.79 (w18) to +0.86 (w62),
+  per-window SD 0.13–1.13 kcal/mol. No window has |shift| > 5 or SD > 3.
+- Date: 2026-12-09.
