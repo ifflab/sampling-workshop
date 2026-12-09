@@ -1140,6 +1140,94 @@ class TestStageDOrcaCapture(unittest.TestCase):
             captured2 = sorted(p.name for p in cap_dir2.iterdir())
             self.assertEqual(captured2, ["step_000100", "step_000102"])
 
+    def test_strict_engrad_stale_force_and_energy_hole_guards(self):
+        """#102 guards 2-3 in the shim: stale engrad/pcgrad never survive a failed call; QM energy holes fail."""
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            workdir = td_path / "work"
+            workdir.mkdir()
+            (workdir / "orc_job.inp").write_text(
+                '! EnGrad\n%pointcharges "ptchrg.xyz"\n*xyzfile 0 1 inpfile.xyz\n', encoding="utf-8")
+            (workdir / "inpfile.xyz").write_text("2\n\nH 0.0 0.0 0.0\nH 0.0 0.0 0.74\n", encoding="utf-8")
+            (workdir / "ptchrg.xyz").write_text("1\n\n-0.5 2.0 0.0 0.0\n", encoding="utf-8")
+
+            def client(name, body):
+                f = td_path / name
+                f.write_text("#!/usr/bin/env python3\nimport os, sys\nfrom pathlib import Path\n" + body, encoding="utf-8")
+                f.chmod(f.stat().st_mode | stat.S_IXUSR)
+                return f
+
+            # Reads its energy from ENERGY_FILE so one client can play a normal run and a hole
+            good = client("good_orca",
+                          "e = Path(os.environ['ENERGY_FILE']).read_text().strip()\n"
+                          "Path('orc_job.engrad').write_text(f'# The current total energy in Eh\\n#\\n {e}\\n')\n"
+                          "Path('orc_job.pcgrad').write_text('1\\n 0.0 0.0 0.0\\n')\n")
+            silent = client("silent_orca", "sys.exit(0)\n")  # emle-server failure: exit 0, writes nothing
+            no_pc = client("nopc_orca",
+                           "Path('orc_job.engrad').write_text('# The current total energy in Eh\\n#\\n -1.0\\n')\n")
+            energy_file = td_path / "energy.txt"
+            energy_file.write_text("-270.4000\n", encoding="utf-8")
+            ref_file = td_path / "w18" / "qm_energy_ref.txt"
+            ref_file.parent.mkdir()
+
+            def run(real, active="0", extra=None):
+                env = os.environ.copy()
+                env.update({
+                    "EMLE_REAL_ORCA": str(real), "EMLE_CAPTURE_ACTIVE": active,
+                    "EMLE_CAPTURE_STATE": str(td_path / f"state_{real.name}_{active}.txt"),
+                    "EMLE_CAPTURE_DIR": str(td_path / f"cap_{real.name}_{active}"),
+                    "EMLE_CAPTURE_STRIDE": "1", "EMLE_CAPTURE_SKIP_FIRST": "0",
+                    "EMLE_QM_EREF_FILE": str(ref_file), "ENERGY_FILE": str(energy_file),
+                })
+                env.pop("EMLE_STRICT_ENGRAD", None)
+                env.pop("EMLE_QM_MAX_DROP_KCAL", None)
+                env.update(extra or {})
+                return subprocess.run(
+                    [sys.executable, str(SCRIPTS_DIR / "d_orca_capture.py"), "orc_job.inp"],
+                    cwd=workdir, env=env, capture_output=True, text=True,
+                )
+
+            # First good call (min/eq path, not capturing) succeeds and writes the window reference
+            self.assertEqual(run(good).returncode, 0)
+            self.assertAlmostEqual(float(ref_file.read_text()), -270.4)
+            engrad = workdir / "orc_job.engrad"
+            pcgrad = workdir / "orc_job.pcgrad"
+            self.assertTrue(engrad.is_file() and pcgrad.is_file())
+
+            # Silent failure with stale outputs present: non-capture AND capture paths exit 1 and delete them
+            for active in ("0", "1"):
+                self.assertEqual(run(good).returncode, 0)
+                res = run(silent, active=active)
+                self.assertEqual(res.returncode, 1, msg=res.stderr)
+                self.assertIn("orc_job.engrad", res.stderr)
+                self.assertFalse(engrad.exists())
+                self.assertFalse(pcgrad.exists())
+            self.assertEqual(list((td_path / "cap_silent_orca_1").iterdir()), [])
+
+            # Point charges referenced but no pcgrad written -> fail
+            res_pc = run(no_pc)
+            self.assertEqual(res_pc.returncode, 1)
+            self.assertIn("orc_job.pcgrad", res_pc.stderr)
+
+            # Old behaviour on request: execv passthrough, stale engrad left alone
+            engrad.write_text("# The current total energy in Eh\n#\n -270.4\n", encoding="utf-8")
+            self.assertEqual(run(silent, extra={"EMLE_STRICT_ENGRAD": "0"}).returncode, 0)
+            self.assertTrue(engrad.is_file())
+
+            # Ordinary fluctuation (-20 kcal/mol) passes; an r0-w18-like hole (-0.62 Eh = -389 kcal/mol)
+            # fails on both paths and leaves no forces behind
+            energy_file.write_text("-270.4319\n", encoding="utf-8")
+            self.assertEqual(run(good).returncode, 0)
+            self.assertEqual(run(good, active="1").returncode, 0)
+            energy_file.write_text("-271.022267\n", encoding="utf-8")
+            for active in ("0", "1"):
+                res_hole = run(good, active=active)
+                self.assertEqual(res_hole.returncode, 1)
+                self.assertIn("below the window reference", res_hole.stderr)
+                self.assertFalse(engrad.exists())
+            self.assertEqual(run(good, extra={"EMLE_QM_MAX_DROP_KCAL": "0"}).returncode, 0)
+            self.assertEqual(run(good, extra={"EMLE_QM_MAX_DROP_KCAL": "500"}).returncode, 0)
+
     def test_atomic_capture_rejects_failed_client_and_missing_engrad(self):
         with tempfile.TemporaryDirectory() as td:
             td_path = Path(td)
@@ -1821,6 +1909,8 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
                 "import os, pathlib, signal, time\n"
                 "pathlib.Path('emle_port.txt').write_text(os.environ.get('EMLE_PORT', '12345') + '\\n')\n"
                 "print('Waiting for a connection', flush=True)\n"
+                "if os.environ.get('MOCK_SERVER_FAIL') == '1':\n"
+                "    print('Failed!', flush=True)\n"
                 "signal.signal(signal.SIGTERM, lambda *a: (_ for _ in ()).throw(SystemExit(0)))\n"
                 "while True:\n"
                 "    time.sleep(0.1)\n",
@@ -1851,8 +1941,9 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
                 "    pathlib.Path(out_f).write_text(' NSTEP =       10   TIME(PS) =       0.010\\n')\n"
                 "    pathlib.Path(r_f).write_text('trunc\\n1\\n0.0 0.0 0.0\\n')\n"
                 "    sys.exit(0)\n"
+                "hot = os.environ.get('MOCK_HOT_TEMP', '')\n"
                 "pathlib.Path(out_f).write_text(\n"
-                "    f' NSTEP = {nstlim:8d}   TIME(PS) = {nstlim * 0.001:10.3f}\\n'\n"
+                "    f' NSTEP = {nstlim:8d}   TIME(PS) = {nstlim * 0.001:10.3f}  TEMP(K) = {hot or \"300.00\"}\\n'\n"
                 "    '|  Total wall time:        0.05 seconds\\n'\n"
                 ")\n"
                 "pathlib.Path(r_f).write_text('rst\\n1\\n0.0 0.0 0.0\\n0.0 0.0 0.0\\n')\n"
@@ -1988,6 +2079,35 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
             )
             self.assertNotEqual(res3.returncode, 0)
             self.assertFalse((w4 / "part03_done.json").exists())
+
+            # 6. #102 guards: done markers record the server check; 'Failed!' in emle_server.log or
+            #    a temperature blow-up must fail the part and leave no part03_done.json
+            for done_name in ("eq_done.json", "part01_done.json", "part02_done.json"):
+                rec = json.loads((w4 / done_name).read_text(encoding="utf-8"))
+                self.assertEqual(rec["emle_server_failures"], 0)
+                self.assertEqual(rec["qm_max_drop_kcal"], 100.0)
+                self.assertEqual(rec["max_temp_K"], 300.0)
+            run_args = [
+                str(runner), "gas", "w04", "--parts-to-run", "1",
+                "--sander", str(mock_sander), "--emle-server", str(mock_srv),
+                "--prmtop", str(REPO_ROOT / "system" / "gas.prmtop"),
+                "--init-rst7", str(REPO_ROOT / "system" / "gas.rst7"),
+            ]
+            env_fail = os.environ.copy()
+            env_fail["MOCK_SERVER_FAIL"] = "1"
+            res_srv = subprocess.run(run_args, env=env_fail, capture_output=True, text=True)
+            self.assertNotEqual(res_srv.returncode, 0)
+            self.assertIn("logged 1 'Failed!' line(s) during production part03", res_srv.stderr)
+            self.assertFalse((w4 / "part03_done.json").exists())
+            env_hot = os.environ.copy()
+            env_hot["MOCK_HOT_TEMP"] = "53258.00"
+            res_hot = subprocess.run(run_args, env=env_hot, capture_output=True, text=True)
+            self.assertNotEqual(res_hot.returncode, 0)
+            self.assertIn("TEMP(K) reached 53258.0 K > 1000 K", res_hot.stderr)
+            self.assertFalse((w4 / "part03_done.json").exists())
+            res_hot_ok = subprocess.run(run_args + ["--max-temp", "60000"], env=env_hot, capture_output=True, text=True)
+            self.assertEqual(res_hot_ok.returncode, 0, msg=res_hot_ok.stderr)
+            self.assertEqual(json.loads((w4 / "part03_done.json").read_text(encoding="utf-8"))["max_temp_K"], 53258.0)
 
     def test_run_window_sh_amber24_footers_and_netcdf_restarts(self):
         with tempfile.TemporaryDirectory() as td:
@@ -2356,6 +2476,36 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
                     ensemble="diagnostic", run_id="d1_w21", temperature=temp_k, skip_pc_check=True,
                 )
             self.assertIn("selected = 0", str(ctx_se.exception))
+
+    def test_extract_refuses_recorded_emle_server_failures(self):
+        """#102 guard 1 in d_extract: refuse parts whose done marker records emle-server failures."""
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            run_dir = td_path / "run_srv"
+            self._build_synthetic_run(run_dir, "gas", "d1_srv", [21], n_part=400)
+            args = [str(run_dir), "--phase", "gas", "--allow-missing-windows"]
+            # Pre-#102 markers (no field): extraction works and reports the window as unverified
+            m0 = d_extract.extract(d_extract.parse_args(args + ["--outdir", str(td_path / "o0")]))
+            self.assertEqual(m0["server_health_unverified_windows"], [21])
+            w21 = run_dir / "gas" / "w21"
+            for done in sorted(w21.glob("part*_done.json")):
+                rec = json.loads(done.read_text(encoding="utf-8"))
+                rec["emle_server_failures"] = 0
+                done.write_text(json.dumps(rec), encoding="utf-8")
+            m1 = d_extract.extract(d_extract.parse_args(args + ["--outdir", str(td_path / "o1")]))
+            self.assertFalse((w21 / "eq_done.json").exists())  # synthetic runs carry part markers only
+            self.assertEqual(m1["server_health_unverified_windows"], [])
+            done1 = w21 / "part01_done.json"
+            rec = json.loads(done1.read_text(encoding="utf-8"))
+            rec["emle_server_failures"] = 16596
+            done1.write_text(json.dumps(rec), encoding="utf-8")
+            with self.assertRaises(ValueError) as ctx:
+                d_extract.extract(d_extract.parse_args(args + ["--outdir", str(td_path / "o2")]))
+            self.assertIn("part01: emle_server_failures=16596", str(ctx.exception))
+            self.assertFalse((td_path / "o2" / "extraction_manifest.json").exists())
+            m3 = d_extract.extract(d_extract.parse_args(
+                args + ["--outdir", str(td_path / "o3"), "--ensemble", "diagnostic"]))
+            self.assertTrue(any("emle_server_failures=16596" in w for w in m3["warnings"]))
 
     def test_integrity_gate_reports_all_offending_windows(self):
         with tempfile.TemporaryDirectory() as td:

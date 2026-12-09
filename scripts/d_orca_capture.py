@@ -3,7 +3,7 @@
 
 Invoked by Amber ``sander`` (via a short-path ``orca`` wrapper on ``PATH``)
 during ``qm_theory='EXTERN'`` + ``emle-server`` runs. On non-captured steps
-it updates the integer call counter and ``execv``s directly into the real
+it updates the integer call counter and runs the real
 ``emle`` ``orca`` client for minimal overhead. On selected production steps it
 losslessly copies the exact inputs (``orc_job.inp``, referenced ``inpfile.xyz``
 if present, and ``ptchrg.xyz`` if present) before forwarding to the real client,
@@ -21,6 +21,17 @@ Environment variables:
   EMLE_CAPTURE_STEP_OFFSET  Global step offset for multi-part restarts (default 0).
   EMLE_CAPTURE_DT_PS        MD timestep in ps (default 0.001).
   EMLE_CAPTURE_PART         1-based production part index (default 1).
+  EMLE_STRICT_ENGRAD        "1" (default): on EVERY call (captured or not, min/eq/prod)
+                            delete ``<stem>.engrad``/``<stem>.pcgrad`` before calling the
+                            real client and fail (exit 1) unless it wrote a fresh, finite
+                            engrad (and a pcgrad when point charges are referenced). A
+                            non-zero exit makes ``sander`` stop instead of integrating on
+                            stale forces (#102 guard 2). "0" restores the old execv path.
+  EMLE_QM_EREF_FILE         Optional per-window file holding the reference QM energy (Eh);
+                            written from the first call when absent.
+  EMLE_QM_MAX_DROP_KCAL     Fail (exit 1) when a call's QM energy lies more than this many
+                            kcal/mol below the reference (default 100; 0 disables). Catches
+                            model energy holes such as v2 r0 w18 (#102 guard 3).
 
 Stdlib only.
 """
@@ -42,6 +53,7 @@ _PC_RE = re.compile(r'^\s*%pointcharges\s+"?([^"\s]+)"?', re.IGNORECASE)
 _HARTREE_TO_EV = 27.211386245988
 _BOHR_TO_ANG = 0.529177210903
 _MACE_VAC_CACHE = {}
+_HARTREE_TO_KCAL = 627.5094740631
 
 
 def _read_yaml_scalar(path: Path, key: str):
@@ -189,6 +201,93 @@ def _parse_engrad_energy(engrad_path: Path):
     return None
 
 
+def _strict_enabled() -> bool:
+    return os.environ.get("EMLE_STRICT_ENGRAD", "1").strip() != "0"
+
+
+def _clear_stale_outputs(args):
+    """Delete ``<stem>.engrad``/``<stem>.pcgrad`` so a failed client cannot leave stale forces behind."""
+    if not args:
+        return
+    inp_path = Path(args[0])
+    for suffix in (".engrad", ".pcgrad"):
+        try:
+            (inp_path.parent / f"{inp_path.stem}{suffix}").unlink()
+        except FileNotFoundError:
+            pass
+
+
+def _verify_fresh_outputs(args):
+    """Return ``(energy_Eh, error)`` for the engrad/pcgrad just written by the real client."""
+    if not args:
+        return None, "expected ORCA input filename argument"
+    inp_path = Path(args[0])
+    engrad = inp_path.parent / f"{inp_path.stem}.engrad"
+    energy = _parse_engrad_energy(engrad)
+    if not engrad.is_file():
+        return None, f"real client exited 0 but wrote no {engrad.name} (stale-force guard)"
+    if energy is None or not math.isfinite(energy):
+        return None, f"missing or non-finite energy in {engrad.name}"
+    _, pc_name = _referenced_input_files(inp_path)
+    if pc_name:
+        pc_src = inp_path.parent / pc_name
+        if pc_src.is_file() and _count_mm_sites(pc_src) > 0:
+            pcgrad = inp_path.parent / f"{inp_path.stem}.pcgrad"
+            if not pcgrad.is_file():
+                return None, f"real client exited 0 but wrote no {pcgrad.name} for {pc_name}"
+    return energy, None
+
+
+def _check_energy_hole(energy_eh: float):
+    """Return an error string if ``energy_eh`` lies far below the window's reference QM energy."""
+    ref_env = os.environ.get("EMLE_QM_EREF_FILE", "").strip()
+    if not ref_env:
+        return None
+    max_drop = float(os.environ.get("EMLE_QM_MAX_DROP_KCAL", "100"))
+    if not math.isfinite(max_drop) or max_drop <= 0.0:
+        return None
+    ref_path = Path(ref_env)
+    if not ref_path.is_file():
+        tmp = ref_path.with_name(ref_path.name + f".tmp{os.getpid()}")
+        tmp.write_text(f"{energy_eh:.12f}\n", encoding="utf-8")
+        os.replace(tmp, ref_path)
+        return None
+    try:
+        ref = float(ref_path.read_text(encoding="utf-8").split()[0])
+    except (IndexError, ValueError):
+        return f"unreadable reference energy file {ref_path}"
+    drop_kcal = (ref - energy_eh) * _HARTREE_TO_KCAL
+    if drop_kcal > max_drop:
+        return (
+            f"QM energy {energy_eh:.6f} Eh is {drop_kcal:.1f} kcal/mol below the window reference "
+            f"{ref:.6f} Eh (limit {max_drop:g}); likely a model energy hole (#102 guard 3)"
+        )
+    return None
+
+
+def _run_checked(real_orca, args) -> int:
+    """Run the real client as a child, then verify fresh outputs and the energy-hole guard."""
+    _clear_stale_outputs(args)
+    proc = subprocess.run([real_orca] + args)
+    if proc.returncode != 0:
+        _clear_stale_outputs(args)
+        return proc.returncode
+    energy, err = _verify_fresh_outputs(args)
+    if err is None:
+        err = _check_energy_hole(energy)
+    if err is not None:
+        _clear_stale_outputs(args)
+        sys.stderr.write(f"ERROR: d_orca_capture: {err}\n")
+        return 1
+    return 0
+
+
+def _passthrough(real_orca, args):
+    if _strict_enabled():
+        return _run_checked(real_orca, args)
+    os.execv(real_orca, [real_orca] + args)
+
+
 def main(argv=None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     real_orca = os.environ.get("EMLE_REAL_ORCA", "").strip()
@@ -198,7 +297,7 @@ def main(argv=None) -> int:
 
     active = os.environ.get("EMLE_CAPTURE_ACTIVE", "0").strip() == "1"
     if not active:
-        os.execv(real_orca, [real_orca] + args)
+        return _passthrough(real_orca, args)
 
     state_env = os.environ.get("EMLE_CAPTURE_STATE", "").strip()
     capture_dir_env = os.environ.get("EMLE_CAPTURE_DIR", "").strip()
@@ -219,12 +318,12 @@ def main(argv=None) -> int:
 
     call_index = _read_and_increment_counter(Path(state_env))
     if skip_first and call_index == 0:
-        os.execv(real_orca, [real_orca] + args)
+        return _passthrough(real_orca, args)
 
     local_step = call_index - 1 if skip_first else call_index
     md_step = step_offset + local_step
     if local_step < 0 or (md_step % stride != 0):
-        os.execv(real_orca, [real_orca] + args)
+        return _passthrough(real_orca, args)
 
     if not args:
         sys.stderr.write("ERROR: expected ORCA input filename argument\n")
@@ -267,9 +366,14 @@ def main(argv=None) -> int:
             captured_files.append(pc_dst_name)
             n_mm_sites = _count_mm_sites(pc_candidate)
 
+        strict = _strict_enabled()
+        if strict:
+            _clear_stale_outputs(args)
         proc = subprocess.run([real_orca] + args)
         if proc.returncode != 0:
             shutil.rmtree(tmp_dir, ignore_errors=True)
+            if strict:
+                _clear_stale_outputs(args)
             return proc.returncode
 
         engrad_src = workdir / f"{stem}.engrad"
@@ -282,6 +386,15 @@ def main(argv=None) -> int:
                 f"missing or non-finite server_energy_Eh in {engrad_src.name}\n"
             )
             return 1
+        if strict:
+            _, err = _verify_fresh_outputs(args)
+            if err is None:
+                err = _check_energy_hole(server_energy_eh)
+            if err is not None:
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+                _clear_stale_outputs(args)
+                sys.stderr.write(f"ERROR: capture aborted for step {md_step}: {err}\n")
+                return 1
 
         shutil.copy2(engrad_src, tmp_dir / engrad_src.name)
         captured_files.append(engrad_src.name)
