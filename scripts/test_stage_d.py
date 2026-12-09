@@ -48,22 +48,123 @@ def _load_reactant_geom():
     return syms, np.asarray(coords, dtype=float)
 
 
+def _rotvec_matrix(v):
+    v = np.asarray(v, dtype=float)
+    th = float(np.linalg.norm(v))
+    if th < 1e-15:
+        return np.eye(3)
+    k = v / th
+    kx = np.array([[0.0, -k[2], k[1]], [k[2], 0.0, -k[0]], [-k[1], k[0], 0.0]])
+    return np.eye(3) + math.sin(th) * kx + (1.0 - math.cos(th)) * (kx @ kx)
+
+
+_GEOM_CACHE = {}
+
+# Allyl fragment C4-C5-C6 with its hydrogens (0-based); moved rigidly so every non-reactive bond stays intact
+_ALLYL_FRAGMENT = (3, 4, 5, 9, 10, 11, 12, 13)
+
+
 def _geom_with_bonds(base_pos: np.ndarray, d_break: float, d_form: float) -> np.ndarray:
-    """Place C4 (index 3) at distance d_break from O3 (index 2) and C6 (index 5) at d_form from C1 (index 0)."""
-    pos = base_pos.copy()
-    v_break = pos[3] - pos[2]
-    v_break = v_break / np.linalg.norm(v_break)
-    v_form = pos[5] - pos[0]
-    v_form = v_form / np.linalg.norm(v_form)
-    pos[3] = pos[2] + float(d_break) * v_break
-    pos[5] = pos[0] + float(d_form) * v_form
-    # Carry each moved carbon's hydrogens rigidly so the whole-molecule topology gate stays intact
-    if len(pos) == 14:
-        for c_idx, h_idx in ((3, (9, 10)), (5, (12, 13))):
-            shift = pos[c_idx] - base_pos[c_idx]
-            for h in h_idx:
-                pos[h] = base_pos[h] + shift
-    return pos
+    """Return a geometry with d(O3-C4) = d_break and d(C1-C6) = d_form (indices 2/3 and 0/5).
+
+    For the 14-atom solute the C4-C5-C6 allyl fragment (with its H atoms) is moved as a rigid
+    body, so all non-reactive bonds keep their reference lengths and only the two reactive
+    distances change. Other inputs fall back to moving C4 and C6 alone.
+    """
+    from scipy.optimize import least_squares
+
+    pos = np.asarray(base_pos, dtype=float).copy()
+    if len(pos) != 14:
+        v_break = pos[3] - pos[2]
+        v_form = pos[5] - pos[0]
+        pos[3] = pos[2] + float(d_break) * v_break / np.linalg.norm(v_break)
+        pos[5] = pos[0] + float(d_form) * v_form / np.linalg.norm(v_form)
+        return pos
+    frag = list(_ALLYL_FRAGMENT)
+    centre = pos[frag].mean(axis=0)
+    rel = pos[frag] - centre
+    i_c4, i_c6 = frag.index(3), frag.index(5)
+
+    def place(x):
+        return centre + x[3:] + rel @ _rotvec_matrix(x[:3]).T
+
+    def resid(x):
+        q = place(x)
+        return [
+            np.linalg.norm(q[i_c4] - pos[2]) - float(d_break),
+            np.linalg.norm(q[i_c6] - pos[0]) - float(d_form),
+        ]
+
+    x0 = np.zeros(6)
+    # Start from a pure translation along O3->C4 so large separations converge quickly
+    u = (pos[3] - pos[2]) / np.linalg.norm(pos[3] - pos[2])
+    x0[3:] = (float(d_break) - np.linalg.norm(pos[3] - pos[2])) * u
+
+    # Keep the fragment's atoms (H atoms especially) clear of the fixed vinyl-ether part,
+    # except for the two reactive pairs whose distances are being set
+    fixed = [i for i in range(14) if i not in frag]
+    is_h = np.array([i >= 6 for i in range(14)])
+    pa, pb, soft, hard = [], [], [], []
+    for a, ia in enumerate(frag):
+        for ib in fixed:
+            if (ia, ib) in ((3, 2), (5, 0)):
+                continue
+            both_h, any_h = is_h[ia] and is_h[ib], is_h[ia] or is_h[ib]
+            pa.append(a)
+            pb.append(ib)
+            soft.append(1.8 if both_h else (2.2 if any_h else 2.5))
+            hard.append(1.2 if both_h else (1.7 if any_h else 2.0))
+    pa, pb, soft, hard = np.array(pa), np.array(pb), np.array(soft), np.array(hard)
+
+    def _dists(x):
+        return np.linalg.norm(place(x)[pa] - pos[pb], axis=1)
+
+    def clash(x):
+        return float(np.sum(np.clip(soft - _dists(x), 0.0, None) ** 2))
+
+    def hard_ok(x):
+        return bool(np.all(_dists(x) >= hard))
+
+    from scipy.optimize import minimize
+
+    key0 = (float(d_break), float(d_form))
+    cache = _GEOM_CACHE.setdefault(pos.tobytes(), {})
+    if cache:
+        near = min(cache, key=lambda k: (k[0] - key0[0]) ** 2 + (k[1] - key0[1]) ** 2)
+        if (near[0] - key0[0]) ** 2 + (near[1] - key0[1]) ** 2 < 0.25 ** 2:
+            sol = least_squares(resid, cache[near], method="trf", xtol=1e-15, ftol=1e-15, gtol=1e-15, max_nfev=20000)
+            if max(abs(r) for r in resid(sol.x)) <= 1e-9 and hard_ok(sol.x):
+                cache[key0] = sol.x
+                out = pos.copy()
+                out[frag] = place(sol.x)
+                return out
+
+    best = None
+    for k in range(12):
+        start = x0.copy()
+        if k:
+            rng = np.random.default_rng(k)
+            start[:3] = rng.normal(scale=1.0, size=3)
+        sol0 = least_squares(resid, start, method="trf", xtol=1e-12, ftol=1e-12, gtol=1e-12, max_nfev=5000)
+        cons = [{"type": "eq", "fun": lambda x: np.asarray(resid(x))}]
+        sol1 = minimize(clash, sol0.x, method="SLSQP", constraints=cons,
+                        options={"ftol": 1e-12, "maxiter": 500})
+        xs = sol1.x if np.all(np.isfinite(sol1.x)) else sol0.x
+        sol = least_squares(resid, xs, method="trf", xtol=1e-15, ftol=1e-15, gtol=1e-15, max_nfev=20000)
+        if max(abs(r) for r in resid(sol.x)) > 1e-9:
+            continue
+        c = clash(sol.x)
+        if best is None or c < best[0]:
+            best = (c, sol.x)
+        if c < 1e-12:
+            break
+    if best is None:
+        raise ValueError(f"cannot place allyl fragment at d_break={d_break}, d_form={d_form}")
+    if hard_ok(best[1]):
+        cache[key0] = best[1]
+    out = pos.copy()
+    out[frag] = place(best[1])
+    return out
 
 
 def _bonds_for_rc(target_rc: float):
@@ -2533,6 +2634,23 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
         self.assertIn("element order", d_extract.frame_topology_problems(
             syms[::-1], base_pos, ref_syms, ref_partners, 1.6, 1.0)[0])
 
+        # Non-reactive heavy-atom bonds (r3 w32, #107): C2-O3 broken while every heavy pair stays > 1 A
+        ref_bonds = d_extract.load_reference_heavy_bonds(REAL_REACTANT_XYZ, exclude_pairs=[(2, 3), (0, 5)])
+        self.assertEqual([(i, k) for i, k, _ in ref_bonds], [(0, 1), (1, 2), (3, 4), (4, 5)])
+        chk_b = lambda pos: d_extract.frame_topology_problems(
+            syms, pos, ref_syms, ref_partners, 1.6, 1.0, ref_bonds=ref_bonds)
+        self.assertEqual(chk_b(base_pos), [])
+        for d_break, d_form in ((1.43, 5.9), (2.0, 2.0), (3.05, 1.53), (13.15, 13.58)):
+            self.assertEqual(chk_b(_geom_with_bonds(base_pos, d_break, d_form)), [])  # reactive bonds exempt
+        broken = base_pos.copy()
+        u = (base_pos[1] - base_pos[2]) / np.linalg.norm(base_pos[1] - base_pos[2])
+        broken[[1, 8]] += 1.0 * u  # pull C2 (and its H9) 1 A away from O3
+        probs = chk_b(broken)
+        self.assertTrue(any(x.startswith("bond C2-O3 2.36 A > 1.35 x 1.36 A") for x in probs), probs)
+        self.assertEqual(chk(broken), [])  # the #105 checks alone miss it
+        self.assertEqual(d_extract.frame_topology_problems(
+            syms, broken, ref_syms, ref_partners, 1.6, 1.0, ref_bonds=ref_bonds, max_bond_ratio=1.8), [])
+
         with tempfile.TemporaryDirectory() as td:
             td_path = Path(td)
             run_dir = td_path / "run_topo"
@@ -2593,6 +2711,21 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
             with self.assertRaises(ValueError) as ctx2:
                 d_extract.extract(d_extract.parse_args(args + ["--outdir", str(td_path / "fail2")]))
             self.assertIn("C5-C6 0.18 A < 1.00 A", str(ctx2.exception))
+
+            # r3-w32-like broken C2-O3 bond: RC and s unchanged, so only the bond check catches it
+            cut = s_pos.copy()
+            u = (s_pos[1] - s_pos[2]) / np.linalg.norm(s_pos[1] - s_pos[2])
+            cut[[1, 8]] += 1.0 * u
+            _rewrite(cut)
+            with self.assertRaises(ValueError) as ctx3:
+                d_extract.extract(d_extract.parse_args(args + ["--outdir", str(td_path / "fail3")]))
+            self.assertIn("bond C2-O3", str(ctx3.exception))
+            m_loose = d_extract.extract(d_extract.parse_args(
+                args + ["--outdir", str(td_path / "loose"), "--max-bond-ratio", "2.5"]))
+            self.assertEqual(m_loose["max_bond_ratio"], 2.5)
+            self.assertEqual([b[:2] for b in m_loose["topology_reference_bonds"]], [[1, 2], [2, 3], [4, 5], [5, 6]])
+            with self.assertRaises(ValueError):
+                d_extract.extract(d_extract.parse_args(args + ["--outdir", str(td_path / "bad_r"), "--max-bond-ratio", "1.0"]))
 
             # Thresholds are adjustable and validated
             _rewrite(s_pos)
