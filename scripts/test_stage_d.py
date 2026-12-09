@@ -2297,6 +2297,17 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
                 "        pathlib.Path(out_f).write_text('FINAL RESULTS\\nSANDER BOMB in subroutine\\n   5.  TIMINGS\\n')\n"
                 "    elif mode == 'min_nan':\n"
                 "        pathlib.Path(out_f).write_text('FINAL RESULTS\\n   NSTEP ENERGY\\n    10    NaN\\n   5.  TIMINGS\\n')\n"
+                "    elif mode in ('min_uphill_cg', 'min_uphill_both'):\n"
+                "        hdr = '   NSTEP       ENERGY          RMS            GMAX         NAME    NUMBER\\n'\n"
+                "        if in_f == 'min_sd.in':\n"
+                "            e_last = '-1.4000E+02' if mode == 'min_uphill_both' else '-2.5100E+02'\n"
+                "            body = hdr + '     10      -2.4000E+02     1.0E-01     2.0E-01     C1           1\\n'\n"
+                "            body += '                    FINAL RESULTS\\n' + hdr + f'     50      {e_last}     1.0E-01     2.0E-01     C1           1\\n'\n"
+                "        else:\n"
+                "            body = hdr + '     10      -2.0000E+02     1.0E-01     2.0E-01     C1           1\\n'\n"
+                "            body += hdr + '     20      -2.5000E+02     1.0E-01     2.0E-01     C1           1\\n'\n"
+                "            body += '                    FINAL RESULTS\\n' + hdr + '     30      -1.5000E+02     9.0E+00     3.9E+02     C4           4\\n'\n"
+                "        pathlib.Path(out_f).write_text(body + '   5.  TIMINGS\\n|           Run   done at 12:36:20.751  on 12/08/2026\\n')\n"
                 "    else:\n"
                 "        pathlib.Path(out_f).write_text(\n"
                 "            '     ***** REPEATED LINMIN FAILURE *****\\n'\n"
@@ -2373,10 +2384,37 @@ class TestStageDExtractAndStageERoundTrip(unittest.TestCase):
                 self.assertNotEqual(res_bad.returncode, 0, msg=f"Expected failure for {bad_min_mode}")
                 self.assertFalse((w4 / "min_done.json").exists(), msg=f"min_done.json written for {bad_min_mode}")
 
-            # 2. Normal AmberTools 24.8 min + eq + prod_part01 (NO 'Total wall time', NetCDF CDF\x02 .rst7 outputs)
-            res_ok = subprocess.run(base_cmd, capture_output=True, text=True)
+            # 1b. #122: CG ends on an uphill line-search point (100 kcal/mol above its lowest energy).
+            min_sd_in = (w4 / "min_sd.in").read_text(encoding="utf-8")
+            self.assertIn("ntmin=2, maxcyc=50", min_sd_in)
+            self.assertNotIn("ntmin", (w4 / "min.in").read_text(encoding="utf-8"))
+            (w4 / "min_sd.in").rename(w4 / "min_sd.in.off")   # without the polish -> refused
+            env = os.environ.copy()
+            env["MOCK_A24_MODE"] = "min_uphill_cg"
+            res_up = subprocess.run(base_cmd, env=env, capture_output=True, text=True)
+            self.assertNotEqual(res_up.returncode, 0)
+            self.assertIn("100.00 kcal/mol above its lowest printed energy", res_up.stderr)
+            self.assertFalse((w4 / "min_done.json").exists())
+            (w4 / "min_sd.in.off").rename(w4 / "min_sd.in")
+            env["MOCK_A24_MODE"] = "min_uphill_both"          # polish also ends high -> refused
+            res_up = subprocess.run(base_cmd, env=env, capture_output=True, text=True)
+            self.assertNotEqual(res_up.returncode, 0)
+            self.assertIn("uphill final point (#122)", res_up.stderr)
+            self.assertFalse((w4 / "min_done.json").exists())
+
+            # 2. Normal AmberTools 24.8 min + eq + prod_part01 (NO 'Total wall time', NetCDF CDF\x02 .rst7 outputs);
+            #    the CG ends uphill but the steepest-descent polish recovers (#122).
+            env = os.environ.copy()
+            env["MOCK_A24_MODE"] = "min_uphill_cg"
+            res_ok = subprocess.run(base_cmd, env=env, capture_output=True, text=True)
             self.assertEqual(res_ok.returncode, 0, msg=res_ok.stderr + res_ok.stdout)
             self.assertTrue((w4 / "min_done.json").is_file())
+            min_done = json.loads((w4 / "min_done.json").read_text(encoding="utf-8"))
+            self.assertTrue(min_done["min_polished"])
+            self.assertAlmostEqual(min_done["min_final_energy_kcal"], -251.0)
+            self.assertAlmostEqual(min_done["min_lowest_energy_kcal"], -251.0)
+            self.assertAlmostEqual(min_done["min_uphill_kcal"], 0.0)
+            self.assertEqual(min_done["min_uphill_tol_kcal"], 5.0)
             self.assertTrue((w4 / "eq_done.json").is_file())
             self.assertTrue((w4 / "part01_done.json").is_file())
             p1_done_ok = json.loads((w4 / "part01_done.json").read_text(encoding="utf-8"))
