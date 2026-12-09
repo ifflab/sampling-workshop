@@ -1,0 +1,1 @@
+1320 frames: dE(2027-2026) mean 1.449, SD 0.812 kcal/mol

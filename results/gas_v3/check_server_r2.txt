@@ -1,0 +1,1 @@
+1320 frames: stage C MACE - server_energy_Eh = 0.0000 eV (constant offset); max |deviation| 3.26e-10 kcal/mol
