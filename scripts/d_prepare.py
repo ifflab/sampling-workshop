@@ -629,12 +629,16 @@ def format_min_in(
     min_steps: int,
     cut: float,
     qmcut: float,
+    steepest_descent: bool = False,
 ) -> str:
     ncyc = max(1, min(min_steps // 2, 50)) if min_steps > 0 else 1
+    # #122: a steepest-descent-only polish (ntmin=2) cannot stop on an uphill CG
+    # line-search trial point, which is what left two gas v3 windows hot.
+    mincyc = f"ntmin=2, maxcyc={min_steps}" if steepest_descent else f"maxcyc={min_steps}, ncyc={ncyc}"
     if phase == "gas":
         cntrl = (
             " &cntrl\n"
-            f"  imin=1, maxcyc={min_steps}, ncyc={ncyc},\n"
+            f"  imin=1, {mincyc},\n"
             "  ntb=0, igb=0, cut=999.0,\n"
             "  ntc=1, ntf=1,\n"
             "  ntpr=10, ntwr=50, ntxo=1,\n"
@@ -644,7 +648,7 @@ def format_min_in(
     else:
         cntrl = (
             " &cntrl\n"
-            f"  imin=1, maxcyc={min_steps}, ncyc={ncyc},\n"
+            f"  imin=1, {mincyc},\n"
             "  ntb=1, ntp=0,\n"
             f"  ntc=2, ntf=2, noshakemask=':{residue_name}',\n"
             f"  cut={cut:.2f}, iwrap=1,\n"
@@ -653,7 +657,7 @@ def format_min_in(
             " /\n"
         )
     return (
-        f"Stage D {phase} ML/MM minimization\n"
+        f"Stage D {phase} ML/MM {'steepest-descent polish' if steepest_descent else 'minimization'}\n"
         + cntrl
         + _qmmm_block(phase, residue_name, qmcut)
         + " &wt type='END' /\n"
@@ -842,6 +846,8 @@ RUN_WINDOW_SH = r'''#!/usr/bin/env bash
 #   --max-temp K             Fail eq/prod parts whose sander TEMP(K) exceeds K (default: 1000)
 #   --max-qm-drop KCAL       Fail when a QM energy lies KCAL kcal/mol below the window's first
 #                            QM energy (model energy hole, #102 guard 3; default: 100; 0 = off)
+#   --min-uphill-tol KCAL    Refuse min_done.json when the final minimisation energy is more than
+#                            KCAL above the lowest energy printed in min.out/min_sd.out (#122; default 5)
 #   --no-capture             Disable snapshot capture during production
 set -euo pipefail
 
@@ -887,6 +893,7 @@ STARTUP_TIMEOUT=180
 NO_CAPTURE=0
 MAX_TEMP_K="${D_MAX_TEMP_K:-1000}"
 MAX_QM_DROP_KCAL="${D_MAX_QM_DROP_KCAL:-100}"
+MIN_UPHILL_TOL_KCAL="${D_MIN_UPHILL_TOL_KCAL:-5}"
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -909,6 +916,7 @@ while [ "$#" -gt 0 ]; do
     --no-capture) NO_CAPTURE=1; shift ;;
     --max-temp) MAX_TEMP_K="$2"; shift 2 ;;
     --max-qm-drop) MAX_QM_DROP_KCAL="$2"; shift 2 ;;
+    --min-uphill-tol) MIN_UPHILL_TOL_KCAL="$2"; shift 2 ;;
     *) echo "ERROR: unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -1265,6 +1273,7 @@ export EMLE_STRICT_ENGRAD=1
 export EMLE_QM_EREF_FILE="$WDIR/qm_energy_ref.txt"
 export EMLE_QM_MAX_DROP_KCAL="$MAX_QM_DROP_KCAL"
 export D_MAX_TEMP_K="$MAX_TEMP_K"
+export D_MIN_UPHILL_TOL_KCAL="$MIN_UPHILL_TOL_KCAL"
 
 # #102 guard 1: after every sander stage, refuse to mark it completed if emle-server
 # died or logged any 'Failed!' line (sander would otherwise integrate on stale forces).
@@ -1411,34 +1420,65 @@ fi
 
 # Stage 1: Minimization (skip only if eq is completed or min_done.json + valid min.rst7 exist).
 if [ "$SKIP_MIN" -eq 0 ] && [ "$META_MIN_STEPS" -gt 0 ] && [ "$EQ_COMPLETED" -eq 0 ] && [ "$MIN_COMPLETED" -eq 0 ]; then
-  rm -f min.rst7 min_done.json qm_energy_ref.txt
+  rm -f min.rst7 min_done.json qm_energy_ref.txt min_sd.out min_sd.rst7
   "$SANDER_BIN" -O -i min.in -o min.out -p "$PRMTOP" -c "$INIT_RST7" -r min.rst7
   check_server_health "minimization"
   validate_rst7 "min.rst7"
+  # #122: CG can stop on an uphill line-search trial point; polish with steepest descent.
+  if [ -f min_sd.in ]; then
+    "$SANDER_BIN" -O -i min_sd.in -o min_sd.out -p "$PRMTOP" -c min.rst7 -r min_sd.rst7
+    check_server_health "minimization polish"
+    validate_rst7 "min_sd.rst7"
+    mv -f min_sd.rst7 min.rst7
+  fi
   "$PYTHON_BIN" - "$META_MIN_STEPS" "$RUNTIME_RC_SHA256" "$RUNTIME_MACE_SHA256" "$RUNTIME_EMLE_SHA256" "$RUNTIME_PRMTOP_SHA256" "$RUNTIME_DISANG_SHA256" "$RUNTIME_BACKEND" "$RUNTIME_METHOD" <<'PY'
 import json, os, pathlib, re, sys
 nsteps = int(sys.argv[1])
 rc_sha, mace_sha, emle_sha, prmtop_sha, disang_sha, backend, method = sys.argv[2:9]
-out_p = pathlib.Path("min.out")
-out_txt = out_p.read_text(encoding="utf-8", errors="replace") if out_p.is_file() else ""
-for marker in ("SANDER BOMB", "QM_CHECK_PERIODIC"):
-    if marker in out_txt:
-        sys.stderr.write(f"ERROR: min.out contains fatal Amber abort marker ({marker!r})\n")
+min_files = [p for p in (pathlib.Path("min.out"), pathlib.Path("min_sd.out")) if p.name == "min.out" or p.is_file()]
+energy_re = re.compile(r"^\s*NSTEP\s+ENERGY\s+RMS\s+GMAX.*\n\s*\d+\s+(\S+)", re.MULTILINE)
+all_energies = []
+final_energy = None
+for out_p in min_files:
+    out_txt = out_p.read_text(encoding="utf-8", errors="replace") if out_p.is_file() else ""
+    for marker in ("SANDER BOMB", "QM_CHECK_PERIODIC"):
+        if marker in out_txt:
+            sys.stderr.write(f"ERROR: {out_p} contains fatal Amber abort marker ({marker!r})\n")
+            sys.exit(1)
+    min_footers = ("5.  TIMINGS", "Run   done at", "Total wall time")
+    if "FINAL RESULTS" not in out_txt or not any(m in out_txt for m in min_footers):
+        sys.stderr.write(
+            f"ERROR: {out_p} does not show normal Amber minimization termination "
+            "('FINAL RESULTS' plus '5.  TIMINGS', 'Run   done at', or 'Total wall time')\n"
+        )
         sys.exit(1)
-min_footers = ("5.  TIMINGS", "Run   done at", "Total wall time")
-if "FINAL RESULTS" not in out_txt or not any(m in out_txt for m in min_footers):
+    final_idx = out_txt.rfind("FINAL RESULTS")
+    timings_idx = out_txt.find("5.  TIMINGS", final_idx)
+    final_block = out_txt[final_idx : timings_idx if timings_idx != -1 else len(out_txt)]
+    if re.search(r"(?<![A-Za-z])(?:NaN|Infinity)(?![A-Za-z])", final_block, re.IGNORECASE) or re.search(
+        r"(?:^\s*\d+\s+|=\s*)\*{4,}", final_block, re.MULTILINE
+    ):
+        sys.stderr.write(f"ERROR: {out_p} shows NaN/overflow in FINAL RESULTS\n")
+        sys.exit(1)
+    vals = []
+    for tok in energy_re.findall(out_txt):
+        try:
+            vals.append(float(tok))
+        except ValueError:
+            pass
+    all_energies.extend(vals)
+    if vals:
+        final_energy = vals[-1]
+# #122: refuse a minimisation that ended far above its own lowest printed energy
+# (CG stopped on an uphill line-search trial point; equilibration would start hot).
+uphill_tol = float(os.environ.get("D_MIN_UPHILL_TOL_KCAL", "5"))
+lowest_energy = min(all_energies) if all_energies else None
+min_uphill = (final_energy - lowest_energy) if all_energies else None
+if min_uphill is not None and uphill_tol > 0 and min_uphill > uphill_tol:
     sys.stderr.write(
-        "ERROR: min.out does not show normal Amber minimization termination "
-        "('FINAL RESULTS' plus '5.  TIMINGS', 'Run   done at', or 'Total wall time')\n"
+        f"ERROR: minimisation ended {min_uphill:.2f} kcal/mol above its lowest printed energy "
+        f"({final_energy:.4f} vs {lowest_energy:.4f}; tolerance {uphill_tol:g}) -- uphill final point (#122)\n"
     )
-    sys.exit(1)
-final_idx = out_txt.rfind("FINAL RESULTS")
-timings_idx = out_txt.find("5.  TIMINGS", final_idx)
-final_block = out_txt[final_idx : timings_idx if timings_idx != -1 else len(out_txt)]
-if re.search(r"(?<![A-Za-z])(?:NaN|Infinity)(?![A-Za-z])", final_block, re.IGNORECASE) or re.search(
-    r"(?:^\s*\d+\s+|=\s*)\*{4,}", final_block, re.MULTILINE
-):
-    sys.stderr.write("ERROR: min.out shows NaN/overflow in FINAL RESULTS\n")
     sys.exit(1)
 rec = {
     "status": "completed",
@@ -1453,6 +1493,11 @@ rec = {
     "method": method,
     "emle_server_failures": int(os.environ.get("EMLE_SERVER_FAILURES", "-1")),
     "qm_max_drop_kcal": float(os.environ.get("EMLE_QM_MAX_DROP_KCAL", "0")),
+    "min_polished": pathlib.Path("min_sd.out").is_file(),
+    "min_final_energy_kcal": final_energy,
+    "min_lowest_energy_kcal": lowest_energy,
+    "min_uphill_kcal": min_uphill,
+    "min_uphill_tol_kcal": uphill_tol,
 }
 tmp = pathlib.Path("min_done.json.tmp")
 tmp.write_text(json.dumps(rec, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -2193,6 +2238,12 @@ def prepare(args):
                 format_min_in(phase, rc_info["residue_name"], args.min_steps, args.cut, args.qmcut),
                 encoding="utf-8",
             )
+            if args.min_steps > 0 and args.min_polish_steps > 0:
+                (wdir / "min_sd.in").write_text(
+                    format_min_in(phase, rc_info["residue_name"], args.min_polish_steps, args.cut, args.qmcut,
+                                  steepest_descent=True),
+                    encoding="utf-8",
+                )
             # Collision-free seeds: base + 10000 * part + window_id (part=0 for eq, part>=1 for prod)
             eq_seed = args.seed + w
             prod_seed = args.seed + 10000 + w
@@ -2292,6 +2343,7 @@ def prepare(args):
                 "temperature_K": rc_info["temperature_K"],
                 "dt_ps": args.dt,
                 "min_steps": args.min_steps,
+                "min_polish_steps": args.min_polish_steps,
                 "eq_steps": args.eq_steps,
                 "prod_steps": args.prod_steps,
                 "dumpave_stride": args.dumpave_stride,
@@ -2377,6 +2429,7 @@ def prepare(args):
             "cut_A": args.cut,
             "qmcut_A": args.qmcut,
             "min_steps": args.min_steps,
+            "min_polish_steps": args.min_polish_steps,
             "eq_steps": args.eq_steps,
             "prod_steps": args.prod_steps,
             "dumpave_stride": args.dumpave_stride,
@@ -2414,6 +2467,9 @@ def parse_args(argv=None):
     p.add_argument("--ensemble-md", choices=("nvt", "npt"), default="nvt",
                    help="Water MD ensemble: NVT only (ntb=1, ntp=0); 'npt' is explicitly rejected due to Amber MC barostat EXTERN calls")
     p.add_argument("--min-steps", type=int, default=200)
+    p.add_argument("--min-polish-steps", type=int, default=50,
+                   help="Steepest-descent (ntmin=2) polish after the CG minimisation, so it cannot end "
+                        "on an uphill line-search point (#122; 0 = off)")
     p.add_argument("--eq-steps", type=int, default=5000)
     p.add_argument("--prod-steps", type=int, default=20000)
     p.add_argument("--dt", type=float, default=0.001, help="MD timestep in ps (default 0.001 = 1 fs)")
