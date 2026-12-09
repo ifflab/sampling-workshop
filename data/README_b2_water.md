@@ -51,3 +51,36 @@
   each). No window has a mean shift above 5 or an SD above 3. The shift is negative on the reactant side (w00–w09,
   −0.9 to −2.5) and positive on the product side (w28–w45, −0.1 to +2.2).
 - Date: 2026-12-09.
+
+# Stage B2 water labels for the stage D v3 frames (`d_water_omm_v3_labels/`; frames from PR #120, #116)
+
+| File | Source frames | Frames written | Failed |
+|---|---|---|---|
+| `d_water_omm_v3_labels/water.extxyz` | `data/d_water_omm_v3/frames.extxyz`, all `selected=1` (6506: 100 × 65 windows + 6 in w18) | 6506 | 0 |
+| `d_water_omm_v3_labels/water_pc_w00-w21.npz`, `_w22-w43`, `_w44-w65` | point charges as given to ORCA, read back from each `emb.pc`, split by window id | 6506 | 0 |
+
+- Inputs: the three `data/d_water_omm_v3/frames_pc_w*.npz` joined with `data/d_water_omm_v3/join_pc.py` (all arrays
+  equal to the d_extract sidecar), then `scripts/b2_make_inputs.py data/d_water_omm_v3/frames.extxyz --pc <joined>
+  --keywords-from system/orca/reactant.inp` and `scripts/b2_parse.py --phase water --name water --orca-versions 6.1.0`
+  at main commit 2527cb7. Level `r2SCAN-3c TightSCF EnGrad`, RKS, charge 0, singlet, ORCA 6.1.0 (in all 13012 outputs).
+- Field: the charges EMLE saw in the v3 run (`sire_atomwise_12A`, no charge switch), 1044–1207 sites per frame.
+  `e_int = energy_emb - energy_vac`.
+- Run: MareNostrum 5, SLURM array 49926407 (qos gp_resa, 4 × 36 cores, one core per single point, 27–37 min per
+  element). All 13012 jobs terminated normally with converged SCF.
+- `b2_parse.py`'s `water_pc.npz` (234 MB) is byte-identical to the d_extract sidecar, and the three parts are
+  byte-identical to `data/d_water_omm_v3/frames_pc_w*.npz` (same git blobs, no extra repository size). It is split with
+  `data/d_water_omm_v3/split_pc.py` into the same window ranges as the frames (each part < 100 MB); join with
+  `data/d_water_omm_v3/join_pc.py` for tools that take one `--pc`.
+- Frame IDs and `%.6f` geometry hashes match the 6506 frames of `data/d_water_omm_v3/frames.extxyz` (combined hash
+  `9361826e2848d736` on both sides). Charges and positions read back from `emb.pc` are bit-identical to the sidecar.
+- H topology (nearest heavy atom of every H vs `system/orca/reactant.inp`): no frame has a moved H.
+- 192 frames print ORCA's `Small HOMO/LUMO gap` warning in at least one job (93 vac, 174 emb outputs; smallest gap
+  0.051 Eh). They are mostly in w28 (50), w21 (23), w35 (12) and w20, w22 (11 each).
+- Energies relative to the folded gas reactant (`system/energies.json`, `reactant`): ΔE_vac −12.6 to +44.2,
+  ΔE_emb −43.7 to +33.5, e_int −39.2 to +1.0 kcal/mol. Max |F| is 6.3 eV/Å.
+- DFT/MM vs ML/MM (`energy_emb` − `server_energy_Eh` in `d_water_omm_v3/extraction_manifest.json`, MACE gas v3 + EMLE,
+  after subtracting the global mean): overall SD 1.58 kcal/mol (v2, #117: 1.82). The per-window mean is −2.3 (w21) to
+  +1.9 (w28) kcal/mol and the per-window SD 0.9 to 2.1. No window has a mean shift above 5 or an SD above 3. The shift
+  is near zero on the reactant side and in the extension (w00–w16, w46–w65: −1.0 to +1.1), negative around the TS
+  (w17–w22: −1.2 to −2.3) and positive on the product side (w34–w45: +0.7 to +1.8). w18 has 6 frames.
+- Date: 2026-12-09.
