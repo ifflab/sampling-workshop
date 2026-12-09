@@ -1472,6 +1472,13 @@ for out_p in min_files:
 # #122: refuse a minimisation that ended far above its own lowest printed energy
 # (CG stopped on an uphill line-search trial point; equilibration would start hot).
 uphill_tol = float(os.environ.get("D_MIN_UPHILL_TOL_KCAL", "5"))
+if not all_energies:
+    # Kept as a warning (the energy table layout may differ between Amber versions), but
+    # recorded in the marker so an unchecked end point is visible (#128 review).
+    sys.stderr.write(
+        "WARNING: no 'NSTEP ENERGY' rows parsed from the minimisation output(s); "
+        "the #122 uphill end-point check was NOT applied (min_energies_parsed = 0)\n"
+    )
 lowest_energy = min(all_energies) if all_energies else None
 min_uphill = (final_energy - lowest_energy) if all_energies else None
 if min_uphill is not None and uphill_tol > 0 and min_uphill > uphill_tol:
@@ -1498,6 +1505,7 @@ rec = {
     "min_lowest_energy_kcal": lowest_energy,
     "min_uphill_kcal": min_uphill,
     "min_uphill_tol_kcal": uphill_tol,
+    "min_energies_parsed": len(all_energies),
 }
 tmp = pathlib.Path("min_done.json.tmp")
 tmp.write_text(json.dumps(rec, indent=2, sort_keys=True) + "\n", encoding="utf-8")
