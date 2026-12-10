@@ -1,0 +1,6 @@
+inputs/gas_omm_r3.npz
+bins 67 width 0.1 frames 1305 n_boot 200 seed 0
+barrier ML/MM                   30.15 +/- 1.17 (valid 121)
+barrier DFT/MM cumulant2          nan +/- 1.14 (valid 41)   minus ML +nan +/- 0.35
+barrier DFT/MM per-bin exp        nan +/- 1.11 (valid 41)   minus ML +nan +/- 0.26
+barrier DFT/MM weighted WHAM    28.75 +/- 1.19 (valid 121)   minus ML -1.40 +/- 0.57

@@ -1,0 +1,6 @@
+inputs/water_r1_5ps.npz
+bins 70 width 0.1 frames 6805 n_boot 200 seed 0
+barrier ML/MM                   25.87 +/- 0.43 (valid 200)
+barrier DFT/MM cumulant2        23.38 +/- 0.51 (valid 200)   minus ML -2.50 +/- 0.45
+barrier DFT/MM per-bin exp      23.91 +/- 0.60 (valid 200)   minus ML -1.97 +/- 0.51
+barrier DFT/MM weighted WHAM    28.42 +/- 1.56 (valid 200)   minus ML +2.55 +/- 1.50

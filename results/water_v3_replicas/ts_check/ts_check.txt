@@ -1,0 +1,20 @@
+== data/d_water_omm_v3/water_ml_decorr.npz
+== r0_ts20.npz
+== r1/water_ml_decorr.npz
+# barrier = 26.23 +/- 0.25 kcal/mol (top at rc = -0.43 A)
+# reaction free energy = -18.68 kcal/mol
+== r1_ts20.npz
+# barrier = 25.99 +/- 0.21 kcal/mol (top at rc = -0.48 A)
+# reaction free energy = -18.59 kcal/mol
+== data/d_water_omm_v3_r2/water_ml_decorr.npz
+# barrier = 27.07 +/- 0.31 kcal/mol (top at rc = -0.48 A)
+# reaction free energy = -17.84 kcal/mol
+== r2_ts20
+# barrier = 26.68 +/- 0.30 kcal/mol (top at rc = -0.48 A)
+# reaction free energy = -18.43 kcal/mol
+== r0_p1_ne.npz
+# barrier = 25.75 +/- 0.35 kcal/mol (top at rc = -0.47 A)
+# reaction free energy = -20.23 kcal/mol
+== r0_ts20_ne.npz
+# barrier = 25.59 +/- 0.32 kcal/mol (top at rc = -0.47 A)
+# reaction free energy = -20.38 kcal/mol
