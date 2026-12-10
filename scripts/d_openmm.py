@@ -907,8 +907,11 @@ def build_openmm_water_context(
     openmm_platform: str = "CUDA",
     seed: int = 2026,
     use_seed_velocities: bool = True,
+    phase: str = "water",
 ):
     """Build an OpenMM ``Context`` + ``LangevinMiddleIntegrator`` backed by ``sire.qm.emle``.
+
+    ``phase="gas"``: solute-only vacuum system (NoCutoff, no box, no MM particles).
 
     Verifies:
       - 0 constraints on solute QM atoms (flexible ``:AVE``)
@@ -936,11 +939,13 @@ def build_openmm_water_context(
 
     # Extract Sire's prepared OpenMM System (zeroed QM-QM bonded/nonbonded, PME NonbondedForce
     # with QM charges=0 and QM-MM LJ intact, rigid water constraints, flexible QM solute).
+    nonbonded = (
+        {"cutoff": f"{float(cut_A):g}A", "cutoff_type": "PME"} if phase == "water" else {"cutoff_type": "none"}
+    )
     dyn = mols_qm.dynamics(
         timestep=f"{float(dt_ps) * 1000.0:g}fs",
         temperature=f"{temperature_k:g}K",
-        cutoff=f"{float(cut_A):g}A",
-        cutoff_type="PME",
+        **nonbonded,
         constraint="h_bonds",
         perturbable_constraint="none",
         platform="CPU",
@@ -951,6 +956,8 @@ def build_openmm_water_context(
     state0 = somm.getState(getPositions=True)
     pos0 = state0.getPositions(asNumpy=True)
     box0 = state0.getPeriodicBoxVectors()
+    if phase == "gas" and sys_omm.getNumParticles() != n_solute:
+        raise RuntimeError(f"Gas system has {sys_omm.getNumParticles()} particles, expected {n_solute} solute atoms")
 
     # Verify rigid-water / flexible-solute constraint partitioning.
     n_qm_constraints = 0
@@ -1003,9 +1010,17 @@ def build_openmm_water_context(
     )
     integrator.setRandomNumberSeed(int(seed))
 
+    if phase == "gas":
+        # sire's QMForce minimum-images the QM atoms in the context box even without PBC (the default
+        # box is the solute's bounding box, which splits the molecule); 100 nm makes that a no-op.
+        sys_omm.setDefaultPeriodicBoxVectors(
+            openmm.Vec3(100.0, 0.0, 0.0), openmm.Vec3(0.0, 100.0, 0.0), openmm.Vec3(0.0, 0.0, 100.0)
+        )
+
     platform_obj = openmm.Platform.getPlatformByName(str(openmm_platform))
     ctx = openmm.Context(sys_omm, integrator, platform_obj)
-    ctx.setPeriodicBoxVectors(*box0)
+    if phase == "water":
+        ctx.setPeriodicBoxVectors(*box0)
     ctx.setPositions(pos0)
 
     # Restore velocities from .rst7 if requested and present; otherwise draw Maxwell-Boltzmann.
@@ -1031,15 +1046,17 @@ def build_openmm_water_context(
     }
 
 
-def _save_context_rst7(ctx, path: Path, time_ps: float, title: str = "AVE") -> np.ndarray:
-    """Save current OpenMM Context coordinates, velocities, and box to NetCDF ``.rst7``."""
+def _save_context_rst7(ctx, path: Path, time_ps: float, title: str = "AVE", phase: str = "water") -> np.ndarray:
+    """Save current OpenMM Context coordinates, velocities, and box (water only) to NetCDF ``.rst7``."""
     from openmm import unit
 
-    state = ctx.getState(getPositions=True, getVelocities=True, enforcePeriodicBox=True)
+    state = ctx.getState(getPositions=True, getVelocities=True, enforcePeriodicBox=(phase == "water"))
     coords_A = state.getPositions(asNumpy=True).value_in_unit(unit.angstrom)
     vel_A_ps = state.getVelocities(asNumpy=True).value_in_unit(unit.angstrom / unit.picosecond)
-    box_nm = [v.value_in_unit(unit.nanometer) for v in state.getPeriodicBoxVectors()]
-    lengths_angles = box_vectors_nm_to_lengths_angles(box_nm)
+    lengths_angles = None
+    if phase == "water":
+        box_nm = [v.value_in_unit(unit.nanometer) for v in state.getPeriodicBoxVectors()]
+        lengths_angles = box_vectors_nm_to_lengths_angles(box_nm)
     write_amber_netcdf_rst7(
         path,
         coords_A=coords_A,
@@ -1155,7 +1172,7 @@ def run_md_segment(
             integrator.step(delta)
             cur_step = target_step
 
-        pos_state = ctx.getState(getPositions=True, enforcePeriodicBox=True)
+        pos_state = ctx.getState(getPositions=True, enforcePeriodicBox=(phase == "water"))
         pos_A = pos_state.getPositions(asNumpy=True).value_in_unit(unit.angstrom)
         if not np.all(np.isfinite(pos_A[:n_solute])):
             raise RuntimeError(f"Non-finite solute coordinates at part={part}, local_step={cur_step}")
@@ -1235,7 +1252,7 @@ def prepare_run_metadata(
         if sum_wall_enabled
         else None
     )
-    phase = "water"
+    phase = args.phase
     manifest = {
         "schema": "stage_d_run_manifest_v1",
         "engine": "openmm_sire_emle",
@@ -1264,8 +1281,8 @@ def prepare_run_metadata(
         "mace_model_commit": mace_commit,
         "mace_model_sha256": mace_sha256,
         **({"mace_weights_sha256": mace_weights_sha256} if mace_weights_sha256 else {}),
-        "mace_energy_origin_by_phase": {phase: "elemental_offsets_excluded"},
-        "embedding_field_convention": f"sire_atomwise_{float(args.qmcut):g}A",
+        "mace_energy_origin_by_phase": {phase: ("elemental_offsets_excluded" if phase == "water" else "total_with_elemental_offsets")},
+        **({"embedding_field_convention": f"sire_atomwise_{float(args.qmcut):g}A"} if phase == "water" else {}),
         "emle_model": emle_model_label,
         "emle_model_sha256": emle_sha256,
         "device": args.device,
@@ -1296,6 +1313,7 @@ def prepare_run_metadata(
         # Guard against silently mixing incompatible Hamiltonians/grids into an existing outdir.
         for key in (
             "engine",
+            "phase",
             "rc_json_sha256",
             "grid_mode",
             "mace_model_sha256",
@@ -1334,7 +1352,8 @@ def run_window(
     emle_sha256: Optional[str],
     args,
 ) -> dict:
-    """Run min -> eq -> restartable prod part(s) for one water umbrella window."""
+    """Run min -> eq -> restartable prod part(s) for one umbrella window of ``args.phase``."""
+    phase = args.phase
     wdir = Path(wdir)
     wdir.mkdir(parents=True, exist_ok=True)
     win_tag = f"w{window_id:02d}"
@@ -1377,10 +1396,10 @@ def run_window(
 
     wmeta = {
         "run_id": args.run_id,
-        "phase": "water",
+        "phase": phase,
         "engine": "openmm_sire_emle",
-        "mace_energy_origin": "elemental_offsets_excluded",
-        "embedding_field_convention": f"sire_atomwise_{float(args.qmcut):g}A",
+        "mace_energy_origin": ("elemental_offsets_excluded" if phase == "water" else "total_with_elemental_offsets"),
+        **({"embedding_field_convention": f"sire_atomwise_{float(args.qmcut):g}A"} if phase == "water" else {}),
         "window_id": int(window_id),
         "window_tag": win_tag,
         "grid_mode": grid_mode,
@@ -1414,7 +1433,7 @@ def run_window(
         "engine": "openmm_sire_emle",
         "rc_json_sha256": rc_sha256,
         "mace_model_sha256": mace_sha256,
-        "mace_energy_origin": "elemental_offsets_excluded",
+        "mace_energy_origin": ("elemental_offsets_excluded" if phase == "water" else "total_with_elemental_offsets"),
         "emle_model_sha256": emle_sha256,
         "prmtop_sha256": prmtop_sha256,
         "disang_sha256": disang_sha256,
@@ -1447,11 +1466,12 @@ def run_window(
             openmm_platform=args.openmm_platform,
             seed=args.seed + window_id,
             use_seed_velocities=False,
+            phase=phase,
         )
         t0 = time.perf_counter()
         openmm.LocalEnergyMinimizer.minimize(sim_min["context"], maxIterations=int(args.min_steps))
         wall_s = time.perf_counter() - t0
-        _save_context_rst7(sim_min["context"], wdir / "min.rst7", time_ps=0.0, title=f"AVE {win_tag} min")
+        _save_context_rst7(sim_min["context"], wdir / "min.rst7", time_ps=0.0, title=f"AVE {win_tag} min", phase=phase)
         _atomic_write_json(
             wdir / "min_done.json",
             {
@@ -1486,6 +1506,7 @@ def run_window(
             openmm_platform=args.openmm_platform,
             seed=eq_seed,
             use_seed_velocities=(not args.reset_velocities) and (eq_inpcrd == init_rst7_path),
+            phase=phase,
         )
         t0 = time.perf_counter()
         eq_res = run_md_segment(
@@ -1504,7 +1525,7 @@ def run_window(
             rstwt=rc_info["rstwt"],
             reactive_bond_iat_1based=rc_info["reactive_bond_iat"],
             n_solute=int(rc_info["n_solute_atoms"]),
-            phase="water",
+            phase=phase,
             sum_wall_enabled=sum_wall_enabled,
         )
         wall_s = max(1e-9, time.perf_counter() - t0)
@@ -1514,6 +1535,7 @@ def run_window(
             wdir / "eq.rst7",
             time_ps=float(args.eq_steps) * float(args.dt),
             title=f"AVE {win_tag} eq",
+            phase=phase,
         )
         ms_per_step = 1000.0 * wall_s / max(1, int(args.eq_steps))
         _atomic_write_json(
@@ -1596,6 +1618,7 @@ def run_window(
             openmm_platform=args.openmm_platform,
             seed=part_seed,
             use_seed_velocities=use_vel,
+            phase=phase,
         )
 
         t0 = time.perf_counter()
@@ -1615,7 +1638,7 @@ def run_window(
             rstwt=rc_info["rstwt"],
             reactive_bond_iat_1based=rc_info["reactive_bond_iat"],
             n_solute=int(rc_info["n_solute_atoms"]),
-            phase="water",
+            phase=phase,
             sum_wall_enabled=sum_wall_enabled,
         )
         wall_s = max(1e-9, time.perf_counter() - t0)
@@ -1627,6 +1650,7 @@ def run_window(
             wdir / f"prod_part{tag}.rst7",
             time_ps=float(end_step) * float(args.dt),
             title=f"AVE {win_tag} part{tag}",
+            phase=phase,
         )
 
         ms_per_step = 1000.0 * wall_s / max(1, int(prod_res["final_nstep"]))
@@ -1672,9 +1696,15 @@ def parse_args(argv=None):
     p.add_argument("--outdir", required=True, help="Output Stage D run directory")
     p.add_argument("--run-id", required=True, help="Stage D run identifier (e.g. 'd1_water_omm')")
     p.add_argument(
+        "--phase",
+        choices=("water", "gas"),
+        default="water",
+        help="water: EMLE-embedded solute in OPC3/PME; gas: solute alone in vacuum (no box, NoCutoff)",
+    )
+    p.add_argument(
         "--windows",
         default="base",
-        help="0-based window subset: 'all' (0..68), 'base' (0..45), 'extension' (46..68), or explicit IDs/ranges (e.g. '21', '0-11', '0,21,46')",
+        help="0-based window subset: 'all' (water 0..68, gas 0..65), 'base' (0..45), 'extension' (water 46..68, gas 46..65), or explicit IDs/ranges (e.g. '21', '0-11', '0,21,46')",
     )
     p.add_argument(
         "--mace-model",
@@ -1703,8 +1733,9 @@ def parse_args(argv=None):
         default="nvt",
         help="Water MD ensemble: NVT only (npt is rejected)",
     )
-    p.add_argument("--prmtop", default=str(d_prepare.DEFAULT_WATER_PRMTOP), help="Amber water .prmtop")
+    p.add_argument("--prmtop", default=None, help="Amber .prmtop (default: system/water.prmtop or system/gas.prmtop by --phase)")
     p.add_argument("--water-rst7", default=str(d_prepare.DEFAULT_WATER_RST7), help="Fallback water .rst7 if --init-dir omitted")
+    p.add_argument("--gas-rst7", default=str(d_prepare.DEFAULT_GAS_RST7), help="Fallback gas .rst7 if --init-dir omitted")
     p.add_argument("--init-dir", default=None, help="Per-window Stage B1 seed directory (e.g. data/b1/water_seeds)")
     p.add_argument("--min-steps", type=int, default=0, help="Optional minimization iterations before eq (default 0 when B1-seeded)")
     p.add_argument("--eq-steps", type=int, default=500, help="Equilibration MD steps per window (default 500 = 0.5 ps)")
@@ -1757,16 +1788,19 @@ def run_cli(args) -> list[dict]:
     if args.dumpave_stride < 1 or args.capture_stride < 1:
         raise ValueError("--dumpave-stride and --capture-stride must be >= 1")
 
+    phase = args.phase
     rc_path = Path(args.rc_json)
-    plan = load_rc_grid(rc_path, phase="water", windows_spec=args.windows)
+    plan = load_rc_grid(rc_path, phase=phase, windows_spec=args.windows)
     rc_info = plan["rc_info"]
     window_indices = plan["window_indices"]
     grid_centers = plan["grid_centers"]
     grid_mode = plan["grid_mode"]
 
+    if args.prmtop is None:
+        args.prmtop = str(d_prepare.DEFAULT_WATER_PRMTOP if phase == "water" else d_prepare.DEFAULT_GAS_PRMTOP)
     prmtop_path = Path(args.prmtop)
     if not prmtop_path.is_file():
-        raise FileNotFoundError(f"Water prmtop not found: {prmtop_path}")
+        raise FileNotFoundError(f"{phase.capitalize()} prmtop not found: {prmtop_path}")
 
     # Resolve per-window initial .rst7 seeds (fail-fast if --init-dir misses any window).
     init_rst7_map = {}
@@ -1776,7 +1810,7 @@ def run_cli(args) -> list[dict]:
             raise FileNotFoundError(f"--init-dir not found: {init_dir}")
         missing = []
         for w in window_indices:
-            found = d_prepare.resolve_init_rst7(init_dir, "water", f"w{w:02d}")
+            found = d_prepare.resolve_init_rst7(init_dir, phase, f"w{w:02d}")
             if found is None:
                 missing.append(f"w{w:02d}")
             else:
@@ -1786,16 +1820,16 @@ def run_cli(args) -> list[dict]:
                 f"--init-dir {init_dir} missing seed .rst7 for window(s): {', '.join(missing)}"
             )
     else:
-        fallback = Path(args.water_rst7)
+        fallback = Path(args.water_rst7 if phase == "water" else args.gas_rst7)
         if not fallback.is_file():
-            raise FileNotFoundError(f"Fallback --water-rst7 not found: {fallback}")
+            raise FileNotFoundError(f"Fallback --{phase}-rst7 not found: {fallback}")
         for w in window_indices:
             init_rst7_map[w] = fallback
 
     # Periodic-box vs qmcut pre-flight check (same strict check as d_prepare.py).
     worst_chk = None
     failures = []
-    for w in window_indices:
+    for w in (window_indices if phase == "water" else []):
         chk = d_prepare.check_water_box_qmcut(rc_info, init_rst7_map[w], args.qmcut)
         if chk["checked"]:
             if worst_chk is None or chk["min_box_height_A"] < worst_chk["min_box_height_A"]:
@@ -1858,7 +1892,8 @@ def run_cli(args) -> list[dict]:
                 device=args.device,
                 emle_device=args.emle_device,
                 emle_model=args.emle_model,
-                use_interaction_energy=True,
+                # Gas keeps E0 offsets, as sander's d_orca_capture.mace_vacuum_backend does.
+                use_interaction_energy=(phase == "water"),
                 mace_dtype=args.dtype,
             )
 
@@ -1890,7 +1925,7 @@ def run_cli(args) -> list[dict]:
 
     results = []
     for w in window_indices:
-        wdir = outdir / "water" / f"w{w:02d}"
+        wdir = outdir / phase / f"w{w:02d}"
         res = run_window(
             wdir=wdir,
             window_id=w,
