@@ -1,0 +1,43 @@
+{
+  "proposal": "#145",
+  "training_data_pr": "#146",
+  "model_file": "models/emle-custom-r2scan3c/emle_r2scan3c.mat",
+  "model_sha256": "1670fa75b1926b2631b2680fc014e20ff4014b747194aae4fce6508bfdcfc58d",
+  "hyperparameters": {
+    "alpha_mode": "reference",
+    "ivm_thr": 0.005,
+    "sigma": 0.001,
+    "l2_reg_thole": 20.0,
+    "epochs": 250,
+    "lr_qeq": 0.05,
+    "lr_thole": 0.05,
+    "lr_sqrtk": 0.05,
+    "dtype": "float64",
+    "n_ref_H_C_O": [387, 197, 106]
+  },
+  "holdout_sweep_80_frames": [
+    {"name": "default_ivm005", "ivm_thr": 0.05, "l2_reg_thole": 20.0, "n_ref": [89, 42, 28], "holdout_q_rmse_e": 0.0211, "holdout_q_max_e": 0.1058, "holdout_s_rmse_bohr": 0.0029, "holdout_alpha_rmse_bohr3": 2.225, "train_q_rmse_e": 0.0215, "train_alpha_rmse_bohr3": 2.403},
+    {"name": "ivm002_l2_20", "ivm_thr": 0.02, "l2_reg_thole": 20.0, "n_ref": [175, 84, 51], "holdout_q_rmse_e": 0.0165, "holdout_q_max_e": 0.0921, "holdout_s_rmse_bohr": 0.0020, "holdout_alpha_rmse_bohr3": 2.008, "train_q_rmse_e": 0.0159, "train_alpha_rmse_bohr3": 2.156},
+    {"name": "ivm001_l2_20", "ivm_thr": 0.01, "l2_reg_thole": 20.0, "n_ref": [268, 133, 74], "holdout_q_rmse_e": 0.0140, "holdout_q_max_e": 0.0885, "holdout_s_rmse_bohr": 0.0017, "holdout_alpha_rmse_bohr3": 1.886, "train_q_rmse_e": 0.0133, "train_alpha_rmse_bohr3": 1.960},
+    {"name": "ivm001_l2_5", "ivm_thr": 0.01, "l2_reg_thole": 5.0, "n_ref": [268, 133, 74], "holdout_q_rmse_e": 0.0140, "holdout_q_max_e": 0.0885, "holdout_s_rmse_bohr": 0.0017, "holdout_alpha_rmse_bohr3": 1.830, "train_q_rmse_e": 0.0133, "train_alpha_rmse_bohr3": 1.792},
+    {"name": "ivm0005_l2_20_SELECTED", "ivm_thr": 0.005, "l2_reg_thole": 20.0, "n_ref": [387, 197, 106], "holdout_q_rmse_e": 0.0132, "holdout_q_max_e": 0.0717, "holdout_s_rmse_bohr": 0.0015, "holdout_alpha_rmse_bohr3": 1.904, "train_q_rmse_e": 0.0114, "train_alpha_rmse_bohr3": 1.833},
+    {"name": "ivm0002_l2_20", "ivm_thr": 0.002, "l2_reg_thole": 20.0, "n_ref": [590, 324, 150], "holdout_q_rmse_e": 0.0125, "holdout_q_max_e": 0.0689, "holdout_s_rmse_bohr": 0.0014, "holdout_alpha_rmse_bohr3": 2.127, "train_q_rmse_e": 0.0096, "train_alpha_rmse_bohr3": 1.706},
+    {"name": "ivm0001_l2_20", "ivm_thr": 0.001, "l2_reg_thole": 20.0, "n_ref": [769, 454, 191], "holdout_q_rmse_e": 0.0116, "holdout_q_max_e": 0.0552, "holdout_s_rmse_bohr": 0.0014, "holdout_alpha_rmse_bohr3": 2.393, "train_q_rmse_e": 0.0083, "train_alpha_rmse_bohr3": 1.650}
+  ],
+  "local_r0_emb_test_subset_kcal_mol": {
+    "note": "Exact E_emb(ORCA) - E_emb(EMLE) on the 56 r0 frames in emb_test with local point charges and E_pc; full 200-frame emb_test to be run on MN5.",
+    "R": {"n": 19, "default_mean": -1.058, "default_sd": 1.264, "custom_mean": -0.925, "custom_sd": 0.754},
+    "TS": {"n": 5, "default_mean": -0.779, "default_sd": 1.109, "custom_mean": -1.076, "custom_sd": 0.662},
+    "P": {"n": 14, "default_mean": 0.570, "default_sd": 1.218, "custom_mean": -0.169, "custom_sd": 0.739},
+    "other": {"n": 18, "default_mean": -0.996, "default_sd": 1.401, "custom_mean": -0.785, "custom_sd": 0.914},
+    "ALL": {"n": 56, "default_mean": -0.606, "default_sd": 1.430, "custom_mean": -0.704, "custom_sd": 0.842},
+    "TS_minus_R_mean": {"default": 0.278, "custom": -0.151}
+  },
+  "local_r0_r2_heldout_dE_kcal_mol": {
+    "note": "Total dE = E_DFT - E_ML (includes MACE gas error) on 3,053 held-out r0+r2 frames in R (w57-60), TS (w19-23), P (w40-43).",
+    "R": {"n": 791, "default_mean": 1.031, "default_sd": 1.475, "custom_mean": 1.018, "custom_sd": 1.037},
+    "TS": {"n": 1486, "default_mean": -0.703, "default_sd": 1.712, "custom_mean": 0.109, "custom_sd": 1.295},
+    "P": {"n": 776, "default_mean": 2.157, "default_sd": 1.358, "custom_mean": 1.306, "custom_sd": 1.120},
+    "TS_minus_R_mean": {"default": -1.735, "custom": -0.909}
+  }
+}
