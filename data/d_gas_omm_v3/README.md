@@ -14,7 +14,10 @@ Replicas r1–r3 use the sander v3 r1–r3 starting structures and `--seed 2026+
 | r1 | 25.91 ± 0.19 | 26.36 ± 0.25 | −0.45 | −17.55 |
 | r2 | 26.58 ± 0.21 | 27.42 ± 0.22 | −0.84 | −16.95 |
 | r3 | 28.39 ± 0.22 | 27.20 ± 0.21 | +1.19 | −15.08 |
-| mean ± SD | 26.81 ± 1.09 | 27.32 ± 0.80 | −0.52 ± 0.65 (SEM; 95% CI −2.6 to +1.6) | |
+| r4 (#144, seed 2030) | 27.85 ± 0.20 | — | — | −15.70 |
+| r5 (#144, seed 2031) | 25.62 ± 0.17 | — | — | −17.27 |
+| mean ± SD (r0–r3 paired) | 26.81 ± 1.09 | 27.32 ± 0.80 | −0.52 ± 0.65 (SEM; 95% CI −2.6 to +1.6) | |
+| mean ± SD (OpenMM r0–r5, n = 6) | 26.78 ± 1.10 (SEM 0.45) | — | — | |
 
 No detectable engine offset (n = 4 pairs; equivalence within ±1 is not established). Per-run errors are bootstrap SDs; the
-replica SD (0.8–1.1) is ~5× larger, so use replica spread for error bars. Pooled gas reference over the 8 runs: 27.06 ± 0.34 (SEM).
+replica SD (0.8–1.1) is ~5× larger, so use replica spread for error bars. Pooled gas reference over all 10 runs (6 OpenMM + 4 sander): 27.00 ± 0.31 (SEM).
