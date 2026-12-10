@@ -1,0 +1,4 @@
+ML/MM full data: water 26.09 +/- 0.32 (n=3), gas OpenMM 26.80 +/- 0.55 (n=4), ddF -0.72 +/- 0.63
+cumulant2    : DFT-ML water -2.68 +/- 0.09 (n=3), gas -0.81 +/- 0.00 (n=3); DFT/MM ddF = -2.59 +/- 0.64
+per-bin exp  : DFT-ML water -1.91 +/- 0.20 (n=3), gas -0.72 +/- 0.05 (n=3); DFT/MM ddF = -1.91 +/- 0.67
+weighted WHAM: DFT-ML water +0.74 +/- 0.88 (n=3), gas -0.56 +/- 0.32 (n=4); DFT/MM ddF = +0.58 +/- 1.13
