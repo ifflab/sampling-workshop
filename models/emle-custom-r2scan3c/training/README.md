@@ -4,7 +4,7 @@ Reference data for a system-specific EMLE model. The model must reproduce **r2SC
 B2 labels. r2SCAN-3c (def2-mTZVPP) has no diffuse functions, so absolute polarizabilities are low; this is intended.
 Do not reuse the model as a general one.
 
-- `select.py`: 400 solute geometries from the 24,342 B2-labelled water frames (r0–r2 main sets plus 20 ps TS sets),
+- `select_geoms.py`: 400 solute geometries from the 24,342 B2-labelled water frames (r0–r2 main sets plus 20 ps TS sets),
   by farthest-point sampling on inverse interatomic distances. 100 (25%) are forced from w17–w25 (TS region). The 20%
   hold-out is stratified by region. Also picks 200 water frames not used in training for the embedding test
   (50 each R w57–60, TS w19–23, P w40–43, other). Frame IDs are `<b2 work dir>/<frame>`. Output: `selection.json`,

@@ -1,7 +1,7 @@
 """#145: pick EMLE training geometries (solute only) and embedding-test frames from labelled water frames (B2 emb.inp).
 Training: 400 by farthest-point sampling on inverse interatomic distances, >=100 from w17-w25; 20% hold-out stratified by region.
 Test: 200 water frames (with point charges) not used in training, 50 each from R (w57-60), TS (w19-23), P (w40-43), other.
-Usage: select.py OUT_DIR WORKDIR... ; frame id = <workdir tag>/<frame dir>."""
+Usage: select_geoms.py OUT_DIR WORKDIR... ; frame id = <workdir tag>/<frame dir>."""
 import sys, os, re, glob, json, numpy as np
 out, dirs = sys.argv[1], sys.argv[2:]
 rng = np.random.default_rng(145)
