@@ -1285,6 +1285,7 @@ def prepare_run_metadata(
         **({"embedding_field_convention": f"sire_atomwise_{float(args.qmcut):g}A"} if phase == "water" else {}),
         "emle_model": emle_model_label,
         "emle_model_sha256": emle_sha256,
+        "emle_alpha_mode": args.alpha_mode,
         "device": args.device,
         "emle_device": args.emle_device or args.device,
         "openmm_platform": args.openmm_platform,
@@ -1318,6 +1319,7 @@ def prepare_run_metadata(
             "grid_mode",
             "mace_model_sha256",
             "emle_model_sha256",
+            "emle_alpha_mode",
             "sum_wall_enabled",
             "embedding_field_convention",
         ):
@@ -1718,6 +1720,12 @@ def parse_args(argv=None):
         help="Optional Python callback 'module.function' overriding --mace-model (for testing/custom backends)",
     )
     p.add_argument("--emle-model", default=None, help="Optional custom EMLE .mat parameter file")
+    p.add_argument(
+        "--alpha-mode",
+        choices=("species", "reference"),
+        default="species",
+        help="EMLE polarizability mode (default: species; use reference for models fitted in reference mode)",
+    )
     p.add_argument("--device", choices=("cpu", "cuda"), default="cuda", help="PyTorch device for MACE (and EMLE default)")
     p.add_argument("--emle-device", choices=("cpu", "cuda"), default=None, help="Optional separate PyTorch device for EMLE")
     p.add_argument(
@@ -1866,6 +1874,7 @@ def run_cli(args) -> list[dict]:
                 device=args.device,
                 emle_device=args.emle_device,
                 emle_model=args.emle_model,
+                alpha_mode=args.alpha_mode,
                 use_interaction_energy=True,
                 mace_dtype=args.dtype,
             )
@@ -1892,6 +1901,7 @@ def run_cli(args) -> list[dict]:
                 device=args.device,
                 emle_device=args.emle_device,
                 emle_model=args.emle_model,
+                alpha_mode=args.alpha_mode,
                 # Gas keeps E0 offsets, as sander's d_orca_capture.mace_vacuum_backend does.
                 use_interaction_energy=(phase == "water"),
                 mace_dtype=args.dtype,
