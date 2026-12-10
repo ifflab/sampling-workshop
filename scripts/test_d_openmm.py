@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -26,8 +27,10 @@ try:
     from openmm import unit
 
     HAS_OPENMM = True
+    HAS_OPENMM_CPU = "CPU" in [openmm.Platform.getPlatform(i).getName() for i in range(openmm.Platform.getNumPlatforms())]
 except ImportError:
     HAS_OPENMM = False
+    HAS_OPENMM_CPU = False
 
 try:
     import sire as sr
@@ -36,6 +39,36 @@ try:
     HAS_SIRE_EMLE = True
 except ImportError:
     HAS_SIRE_EMLE = False
+
+try:
+    from importlib.metadata import version as _pkg_version
+
+    HAS_MACE_0317 = _pkg_version("mace-torch") == "0.3.17"
+except Exception:
+    HAS_MACE_0317 = False
+
+
+def _harmonic_tether(ref_A, k_eh_A2=0.25):
+    """Vacuum callback: harmonic network on all pairs < 2.6 A of ``ref_A`` (Eh, Eh/bohr)."""
+    ref_dmat = np.linalg.norm(ref_A[:, None, :] - ref_A[None, :, :], axis=2)
+    n = len(ref_A)
+    pairs = [(i, j) for i in range(n) for j in range(i + 1, n) if ref_dmat[i, j] < 2.6]
+
+    def _vac(z_arr, xyz_qm_A):
+        pos = np.asarray(xyz_qm_A, dtype=np.float64)
+        e_eh = -10.0
+        grad_eh_A = np.zeros_like(pos)
+        for i, j in pairs:
+            vec = pos[i] - pos[j]
+            r = float(np.linalg.norm(vec))
+            dr = r - float(ref_dmat[i, j])
+            e_eh += 0.5 * k_eh_A2 * dr * dr
+            g = (k_eh_A2 * dr / r) * vec
+            grad_eh_A[i] += g
+            grad_eh_A[j] -= g
+        return e_eh, grad_eh_A * d_openmm.BOHR_TO_ANG
+
+    return _vac
 
 
 class TestRestraintFormulas(unittest.TestCase):
@@ -198,6 +231,46 @@ class TestRCGridAndRst7IO(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             d_openmm.load_rc_grid(rc_path, phase="water", windows_spec="69")
+
+    def test_load_rc_grid_gas(self):
+        rc_path = REPO_ROOT / "system" / "rc.json"
+        plan_all = d_openmm.load_rc_grid(rc_path, phase="gas", windows_spec="all")
+        self.assertEqual(plan_all["grid_mode"], "extended")
+        self.assertEqual(plan_all["window_indices"], list(range(66)))
+        self.assertAlmostEqual(float(plan_all["grid_centers"][65]), -4.5, places=6)
+        plan_ext = d_openmm.load_rc_grid(rc_path, phase="gas", windows_spec="extension")
+        self.assertEqual(plan_ext["window_indices"], list(range(46, 66)))
+        for water_only in ("66", "68", "0-66"):
+            with self.assertRaises(ValueError):
+                d_openmm.load_rc_grid(rc_path, phase="gas", windows_spec=water_only)
+
+    def test_gas_prepare_only_manifest(self):
+        cwd = os.getcwd()
+        with tempfile.TemporaryDirectory() as td:
+            try:
+                os.chdir(REPO_ROOT)  # default --prmtop / --gas-rst7 are repo-relative
+                args = d_openmm.parse_args(
+                    [
+                        "--phase", "gas",
+                        "--outdir", td,
+                        "--run-id", "d_gas_omm_prep",
+                        "--windows", "all",
+                        "--mace-model", "models/stage-c-gas-v3/weights.json",
+                        "--device", "cpu",
+                        "--prepare-only",
+                    ]
+                )
+                d_openmm.run_cli(args)
+            finally:
+                os.chdir(cwd)
+            self.assertEqual(args.prmtop, str(d_prepare.DEFAULT_GAS_PRMTOP))
+            manifest = json.loads((Path(td) / "run_manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["phase"], "gas")
+            self.assertEqual(manifest["n_windows_by_phase"], {"gas": 66})
+            self.assertEqual(manifest["windows_prepared"], list(range(66)))
+            self.assertEqual(manifest["mace_energy_origin_by_phase"], {"gas": "total_with_elemental_offsets"})
+            self.assertNotIn("embedding_field_convention", manifest)
+            self.assertIsNone(manifest["box_qmcut_check"])
 
     def test_npt_rejected(self):
         with tempfile.TemporaryDirectory() as td:
@@ -444,6 +517,224 @@ class TestSireOpenMMIntegrationAndExtractRoundtrip(unittest.TestCase):
                         nums, fr["pos"], pc["q"][s0:s1], pc["pos"][s0:s1]
                     )
                     self.assertEqual(dig, row["snapshot_sha256"])
+
+    @unittest.skipUnless(HAS_OPENMM and HAS_SIRE_EMLE and HAS_OPENMM_CPU, "openmm (CPU platform) + sire + emle required")
+    def test_gas_context_is_vacuum_solute_only(self):
+        rc_path = REPO_ROOT / "system" / "rc.json"
+        prmtop_path = REPO_ROOT / "system" / "gas.prmtop"
+        rst7_path = REPO_ROOT / "system" / "gas.rst7"
+        plan = d_openmm.load_rc_grid(rc_path, phase="gas", windows_spec="4")
+        rc_info = plan["rc_info"]
+        ref_A = d_openmm.read_amber_rst7(rst7_path)["coords_A"]
+        vac_fn = _harmonic_tether(ref_A)
+        calc = d_openmm.make_sire_emle_calculator(external_vacuum_fn=vac_fn, device="cpu", emle_device="cpu")
+        rc0 = float(plan["grid_centers"][4])
+        r3, r4 = d_prepare.compute_sum_wall_bounds(rc0, 5.6, 1.0)
+        sim = d_openmm.build_openmm_water_context(
+            prmtop_path=prmtop_path,
+            init_rst7_path=rst7_path,
+            calc=calc,
+            rc_info=rc_info,
+            rc0_A=rc0,
+            sum_wall_r3_A=r3,
+            sum_wall_r4_A=r4,
+            openmm_platform="Reference",
+            phase="gas",
+        )
+        sys_omm = sim["system"]
+        self.assertEqual(sys_omm.getNumParticles(), 14)
+        self.assertEqual(sim["n_constraints"], 0)
+        names = []
+        for f in sys_omm.getForces():
+            names.append(f.getName())
+            if isinstance(f, openmm.NonbondedForce):
+                self.assertEqual(f.getNonbondedMethod(), openmm.NonbondedForce.NoCutoff)
+            elif hasattr(f, "usesPeriodicBoundaryConditions"):
+                try:
+                    self.assertFalse(f.usesPeriodicBoundaryConditions(), f.getName())
+                except openmm.OpenMMException:
+                    pass  # QMForce does not implement it
+        self.assertIn("RCUmbrellaForce", names)
+        self.assertIn("SumUpperWallForce", names)
+        self.assertFalse(any(isinstance(f, openmm.CMMotionRemover) for f in sys_omm.getForces()))
+
+        ctx = sim["context"]
+        # Group 0 = zeroed GAFF2 terms + restraints: equals the analytic restraint energy alone.
+        pos_A = ctx.getState(getPositions=True).getPositions(asNumpy=True).value_in_unit(unit.angstrom)
+        np.testing.assert_allclose(pos_A, ref_A, atol=1e-6)
+        rc_a, s_a, _, _ = d_openmm.compute_rc_and_sum(pos_A, rc_info["iat"], rc_info["rstwt"], rc_info["reactive_bond_iat"])
+        e_rest = rc_info["k_amber"] * (rc_a - rc0) ** 2 + float(d_extract.eval_amber_upper_wall_kcal(s_a, r3, 50.0, 1.0))
+        e0 = ctx.getState(getEnergy=True, groups={d_openmm.MM_AND_RESTRAINT_FORCE_GROUP}).getPotentialEnergy()
+        self.assertAlmostEqual(e0.value_in_unit(unit.kilocalorie_per_mole), e_rest, places=6)
+
+        # Group 1 = full solute energy from the vacuum callback, with no MM sites.
+        calc.arm_capture()
+        st1 = ctx.getState(getEnergy=True, getForces=True, groups={d_openmm.QM_EMLE_FORCE_GROUP})
+        cap = calc.pop_capture()
+        self.assertEqual(len(cap["charges_mm"]), 0)
+        self.assertEqual(cap["e_emb_Eh"], 0.0)
+        np.testing.assert_allclose(cap["xyz_qm_A"], pos_A, atol=1e-6)  # no minimum-image split of the solute
+        e_ref, g_ref = vac_fn(cap["atomic_numbers"], cap["xyz_qm_A"])
+        self.assertAlmostEqual(
+            st1.getPotentialEnergy().value_in_unit(unit.kilojoule_per_mole), e_ref * d_openmm.HARTREE_TO_KJ_MOL, places=6
+        )
+        f1 = st1.getForces(asNumpy=True).value_in_unit(unit.kilojoule_per_mole / unit.nanometer)
+        np.testing.assert_allclose(f1, -g_ref * d_openmm.HARTREE_TO_KJ_MOL * d_openmm.NM_TO_BOHR, atol=1e-6)
+
+        with tempfile.TemporaryDirectory() as td:
+            d_openmm._save_context_rst7(ctx, Path(td) / "g.rst7", time_ps=0.0, phase="gas")
+            self.assertIsNone(d_openmm.read_amber_rst7(Path(td) / "g.rst7")["box"])
+
+    @unittest.skipUnless(HAS_OPENMM and HAS_SIRE_EMLE and HAS_OPENMM_CPU, "openmm (CPU platform) + sire + emle required")
+    def test_end_to_end_gas_run_window_and_d_extract(self):
+        rc_path = REPO_ROOT / "system" / "rc.json"
+        prmtop_path = REPO_ROOT / "system" / "gas.prmtop"
+        rst7_path = REPO_ROOT / "system" / "gas.rst7"
+        calc = d_openmm.make_sire_emle_calculator(
+            external_vacuum_fn=_harmonic_tether(d_openmm.read_amber_rst7(rst7_path)["coords_A"]),
+            device="cpu",
+            emle_device="cpu",
+        )
+        with tempfile.TemporaryDirectory() as td:
+            run_dir = Path(td) / "omm_gas_run"
+            args = d_openmm.parse_args(
+                [
+                    "--phase", "gas",
+                    "--rc-json", str(rc_path),
+                    "--outdir", str(run_dir),
+                    "--run-id", "d_gas_omm_test",
+                    "--windows", "4",
+                    "--prmtop", str(prmtop_path),
+                    "--device", "cpu",
+                    "--openmm-platform", "Reference",
+                    "--eq-steps", "4",
+                    "--prod-steps", "10",
+                    "--dumpave-stride", "5",
+                    "--capture-stride", "5",
+                ]
+            )
+            plan = d_openmm.load_rc_grid(rc_path, phase="gas", windows_spec="4")
+            _, rc_sha, manifest = d_openmm.prepare_run_metadata(
+                outdir=run_dir,
+                rc_path=rc_path,
+                rc_info=plan["rc_info"],
+                grid_centers=plan["grid_centers"],
+                grid_mode=plan["grid_mode"],
+                window_indices=plan["window_indices"],
+                run_id=args.run_id,
+                mace_model_label="test_harmonic_vac",
+                mace_commit="testcommit",
+                mace_sha256="a" * 64,
+                mace_weights_sha256=None,
+                emle_model_label="none",
+                emle_sha256=None,
+                args=args,
+                box_check=None,
+            )
+            self.assertEqual(manifest["phase"], "gas")
+            d_openmm.run_window(
+                wdir=run_dir / "gas" / "w04",
+                window_id=4,
+                rc0_A=float(plan["grid_centers"][4]),
+                grid_mode=plan["grid_mode"],
+                rc_info=plan["rc_info"],
+                rc_sha256=rc_sha,
+                prmtop_path=prmtop_path,
+                init_rst7_path=rst7_path,
+                calc=calc,
+                backend_name="openmm_sire_test_harmonic",
+                mace_model_ref="test_harmonic_vac",
+                mace_sha256="a" * 64,
+                emle_sha256=None,
+                args=args,
+            )
+            wdir = run_dir / "gas" / "w04"
+            wmeta = json.loads((wdir / "window_meta.json").read_text(encoding="utf-8"))
+            self.assertEqual(wmeta["phase"], "gas")
+            self.assertEqual(wmeta["mace_energy_origin"], "total_with_elemental_offsets")
+            self.assertIsNone(d_openmm.read_amber_rst7(wdir / "prod_part01.rst7")["box"])
+            snaps = sorted((wdir / "snapshots" / "part01").iterdir())
+            self.assertEqual([p.name for p in snaps], ["step_000000", "step_000005"])
+            for sdir in snaps:
+                meta = json.loads((sdir / "meta.json").read_text(encoding="utf-8"))
+                self.assertEqual(meta["n_mm_sites"], 0)
+                self.assertEqual(meta["files"], ["orc_job.inp", "inpfile.xyz", "orc_job.engrad"])
+                self.assertNotIn("%pointcharges", (sdir / "orc_job.inp").read_text(encoding="utf-8"))
+
+            ext_args = d_extract.parse_args(
+                [
+                    str(run_dir),
+                    "--phase", "gas",
+                    "--outdir", str(Path(td) / "extracted_gas"),
+                    "--ensemble", "production",
+                    "--allow-missing-windows",
+                    "--selection", "random",
+                    "--equil-ps", "0.0",
+                    "--n-per-window", "2",
+                    "--seed", "2026",
+                ]
+            )
+            ext_manifest = d_extract.extract(ext_args)
+            self.assertEqual(len(ext_manifest["frames"]), 2)
+            for row in ext_manifest["frames"]:
+                self.assertTrue(row["dumpave_matched"])
+                self.assertEqual(row["n_mm_sites"], 0)
+
+    @unittest.skipUnless(HAS_OPENMM and HAS_SIRE_EMLE and HAS_OPENMM_CPU and HAS_MACE_0317, "openmm + sire + emle + mace-torch 0.3.17 required")
+    def test_gas_parity_with_sander_mace_vacuum_backend(self):
+        """One d_gas_v3 frame: OpenMM gas QMForce vs the sander/emle-server gas callback."""
+        import d_orca_capture
+        from ase import Atoms
+
+        model = REPO_ROOT / "models" / "stage-c-gas-v3" / "weights.json"
+        frames = REPO_ROOT / "data" / "d_gas_v3" / "r0" / "frames.extxyz"
+        ext_manifest = json.loads((frames.parent / "extraction_manifest.json").read_text(encoding="utf-8"))
+        lines = frames.read_text(encoding="utf-8").splitlines()
+        n = int(lines[0])
+        syms = [ln.split()[0] for ln in lines[2 : 2 + n]]
+        xyz_A = np.array([[float(v) for v in ln.split()[1:4]] for ln in lines[2 : 2 + n]])
+        frame_id = re.search(r"frame_id=(\S+)", lines[1]).group(1)
+        e_sander_eh = next(r["server_energy_Eh"] for r in ext_manifest["frames"] if r["frame_id"] == frame_id)
+
+        # float64 on both sides, so the comparison tests the route rather than float32 rounding.
+        env_keys = ("EMLE_GAS_MACE_MODEL", "EMLE_GAS_DEVICE", "EMLE_GAS_DTYPE")
+        old_env = {k: os.environ.get(k) for k in env_keys}
+        os.environ.update({"EMLE_GAS_MACE_MODEL": str(model), "EMLE_GAS_DEVICE": "cpu", "EMLE_GAS_DTYPE": "float64"})
+        try:
+            e_ref_eh, g_ref = d_orca_capture.mace_vacuum_backend(Atoms(symbols=syms, positions=xyz_A))
+        finally:
+            for k, v in old_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+        mace_mod, _ = d_openmm.load_mace_module(model, device="cpu")
+        calc = d_openmm.make_sire_emle_calculator(
+            mace_module=mace_mod, device="cpu", emle_device="cpu", use_interaction_energy=False, mace_dtype="float64"
+        )
+        plan = d_openmm.load_rc_grid(REPO_ROOT / "system" / "rc.json", phase="gas", windows_spec="0")
+        with tempfile.TemporaryDirectory() as td:
+            rst = Path(td) / "frame.rst7"
+            d_openmm.write_amber_netcdf_rst7(rst, coords_A=xyz_A)
+            sim = d_openmm.build_openmm_water_context(
+                prmtop_path=REPO_ROOT / "system" / "gas.prmtop",
+                init_rst7_path=rst,
+                calc=calc,
+                rc_info=plan["rc_info"],
+                rc0_A=-2.5,
+                sum_wall_enabled=False,
+                openmm_platform="Reference",
+                phase="gas",
+            )
+        st = sim["context"].getState(getEnergy=True, getForces=True, groups={d_openmm.QM_EMLE_FORCE_GROUP})
+        e_omm_ev = st.getPotentialEnergy().value_in_unit(unit.kilojoule_per_mole) / d_openmm.EV_TO_KJ_MOL
+        f_omm = st.getForces(asNumpy=True).value_in_unit(unit.kilojoule_per_mole / unit.nanometer) / d_openmm.EV_TO_KJ_MOL / 10.0
+        f_ref = -np.asarray(g_ref) * d_openmm.HARTREE_TO_EV / d_openmm.BOHR_TO_ANG
+        self.assertAlmostEqual(e_omm_ev, e_ref_eh * d_openmm.HARTREE_TO_EV, delta=1e-4)
+        np.testing.assert_allclose(f_omm, f_ref, atol=1e-4)
+        # Energy the sander gas v3 r0 run captured for this frame (float32 MACE; measured |dE| = 1.7e-6 eV).
+        self.assertAlmostEqual(e_omm_ev, e_sander_eh * d_openmm.HARTREE_TO_EV, delta=1e-4)
 
     @unittest.skipUnless(HAS_SIRE_EMLE, "sire + emle + mace required")
     def test_direct_mace_parity_with_ase_calculator(self):

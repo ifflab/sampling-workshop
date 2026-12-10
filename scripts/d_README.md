@@ -304,3 +304,8 @@ python3 scripts/d_openmm.py \
 
 Downstream extraction uses the exact same `scripts/d_extract.py --phase water` and `scripts/make_stage_e_input.py` commands as Section 3 above.
 
+
+### Gas phase (`--phase gas`, #134)
+`--phase gas` runs the same route on `system/gas.prmtop` (default; `--gas-rst7` fallback, or per-window seeds via `--init-dir` with `gas/wXX/...` or `wXX.rst7`): vacuum, `NoCutoff`, no MM particles, all GAFF2 solute terms zeroed by `sire.qm.emle`, so the solute energy is MACE alone (total energy with E0, as `d_orca_capture.mace_vacuum_backend` in the sander gas route; EMLE is not called with 0 MM sites). Thermostat, time step, RC umbrella, sum wall and seeds per window are as in water; windows follow the gas grid (`all` = 0–65). Output goes to `<outdir>/gas/wXX/` without box or point charges, ready for `d_extract.py --phase gas`.
+The context gets a 100 nm box that no force uses: sire's `QMForce` minimum-images the QM atoms in the context box even without PBC, and the default box (the solute's bounding box) splits the molecule.
+One `data/d_gas_v3` frame reproduces the sander gas callback to 8e-10 eV / 6e-9 eV/Å (float64) and the captured sander energy to 1.7e-6 eV (`test_d_openmm.py`).
