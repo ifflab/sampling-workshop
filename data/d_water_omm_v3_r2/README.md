@@ -13,10 +13,10 @@ Run id `d1_water_omm_v3_r2`. All **69 windows (`w00–w68`)** run on 2× RTX A50
     --seed 2028 --equil-ps 0
   ```
 - **Integrity & WHAM summary:**
-  - **69/69 windows** present (0 missing, 0 empty), **6,531 snapshots** extracted (`100/window` for 65 windows including `w18–w23`; `7/7/10/7` for outer-extension windows `w62/w65/w67/w68` due to slow `τ ≈ 0.27–0.40 ps`).
+  - **69/69 windows** present (0 missing, 0 empty), **6,531 snapshots** extracted (`100/window` for 65 windows including `w18–w23`; `7/7/10/7` for outer-extension windows `w62/w65/w67/w68` due to slow `τ ≈ 0.27–0.40 ps` on the outer reactant wall `0.4–1.1 Å` beyond the `−3.73 Å` minimum — an accepted outer-wall sample-count deviation under `d_extract.py`'s no-padding rule, with all `2,500` raw samples/window retained in `water_ml_full.npz`).
   - `topology_gate_passed = True` (`0` broken windows), `integrity_gate_passed = True`, `0` wall contacts.
   - Neighbor overlap: `w46–w00 = 0.555`, min neighbor overlap `0.053` (`w18–w19`).
-  - `d_extract.py` built-in WHAM check (80 bins, all 69 windows): **ΔF‡ = 26.62 kcal/mol** (`TS = −0.492 Å`, `reactant_min = −3.734 Å`, `edge_margin = 1.066 Å`, `reactant_edge_warning = null`), **ΔF_rxn = −18.30 kcal/mol** (vs `r0` ML/MM `25.75 ± 0.31 kcal/mol`).
+  - `d_extract.py` built-in WHAM check (80 bins, all 69 windows; single-replica point estimate pending Stage E replica-level uncertainty across `r0–r2`): **ΔF‡ = 26.62 kcal/mol** (vs `r0` ML/MM `25.75 ± 0.31 kcal/mol`; `TS = −0.492 Å`, `reactant_min = −3.734 Å`, `edge_margin = 1.066 Å`, `reactant_edge_warning = null`), **ΔF_rxn = −18.30 kcal/mol** (vs `r0` `−20.23 kcal/mol`).
 
 ## Files
 | file | content |
