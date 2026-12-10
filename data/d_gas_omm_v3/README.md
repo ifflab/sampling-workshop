@@ -1,14 +1,20 @@
 # Stage D gas phase run in OpenMM (#134 (c))
 
-Gas-phase umbrella sampling run with the same engine as the water ML/MM runs (sire/OpenMM via `scripts/d_openmm.py --phase gas`, main 32c264f, #135), to test whether the gas (sander) vs water (OpenMM) engine difference explains the solvent-effect discrepancy in #132.
+Gas-phase umbrella sampling runs (r0–r3) with the same engine as the water ML/MM runs (sire/OpenMM via `scripts/d_openmm.py --phase gas`, main 32c264f, #135), to test whether the gas (sander) vs water (OpenMM) engine difference explains the solvent-effect discrepancy in #132.
 
 - Protocol identical to `data/d_gas_v3` (sander): same `r0` seeds, min 200 + eq 5000 + prod 12500 steps at 1 fs, sum wall 5.6/50/1.0, k = 100 kcal/(mol·Å²), 66 windows (w00–w65, extended grid), CPU float32, `models/stage-c-gas-v3/weights.json`.
 - Extraction: `d_extract.py --phase gas --ensemble production --selection random --grid auto --equil-ps 0 --n-per-window 20 --seed 2026` → 66 windows, 1,308 frames; integrity and topology gates pass; min neighbour overlap 0.09 (w62–w63).
 - PMF: `pmf.py r0/gas_ml_decorr.npz --bootstrap 100 --seed 2026` → `r0/pmf.txt`.
 
-| gas run | ΔF‡ (kcal/mol) | ΔF_rxn | reactant min rc (Å) |
-|---|---|---|---|
-| OpenMM r0 (this) | 26.34 ± 0.19 | −16.96 | −3.81 |
-| sander v3 r0–r3 mean ± SD (n=4) | 27.32 ± 0.80 | −15.9 ± 1.4 | −3.78 … −3.89 |
+Replicas r1–r3 use the sander v3 r1–r3 starting structures and `--seed 2026+R`; otherwise identical. Same extraction and PMF options per replica (`rR/pmf.txt`).
 
-OpenMM r0 lies within the sander replica spread (sander r1: 26.36). The replica SD (0.8) is ~4× the per-run bootstrap error (0.2), so use replica spread for error bars.
+| replica | OpenMM ΔF‡ | sander v3 ΔF‡ | OpenMM − sander | OpenMM ΔF_rxn |
+|---|---|---|---|---|
+| r0 | 26.34 ± 0.19 | 28.30 ± 0.21 | −1.96 | −16.96 |
+| r1 | 25.91 ± 0.19 | 26.36 ± 0.25 | −0.45 | −17.55 |
+| r2 | 26.58 ± 0.21 | 27.42 ± 0.22 | −0.84 | −16.95 |
+| r3 | 28.39 ± 0.22 | 27.20 ± 0.21 | +1.19 | −15.08 |
+| mean ± SD | 26.81 ± 1.09 | 27.32 ± 0.80 | −0.52 ± 0.65 (SEM; 95% CI −2.6 to +1.6) | |
+
+No detectable engine offset (n = 4 pairs; equivalence within ±1 is not established). Per-run errors are bootstrap SDs; the
+replica SD (0.8–1.1) is ~5× larger, so use replica spread for error bars. Pooled gas reference over the 8 runs: 27.06 ± 0.34 (SEM).

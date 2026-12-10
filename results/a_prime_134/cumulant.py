@@ -2,7 +2,7 @@
 dU = E_DFT - E_ML per frame (MACE error on E_vac, plus EMLE error on e_int in water). Run from the repo root."""
 import json, csv, subprocess, io, numpy as np
 K = 23.06054783061903; beta = 1 / (0.0019872041 * 300)
-show = lambda p: subprocess.run(["git", "show", f"HEAD:{p}"], capture_output=True, text=True, check=True).stdout
+show = lambda p: subprocess.run(["git", "show", f"aea146b:{p}"], capture_output=True, text=True, check=True).stdout
 mw = {r["frame_id"]: float(r["energy_error_eV"]) * K for r in csv.DictReader(io.StringIO(show("results/water_v3/stage_c/mace_frames.csv")))}
 W = {}
 for x in json.loads(show("results/water_v3/stage_c/emle.json"))["frames"]:
