@@ -1,7 +1,7 @@
 #!/bin/bash
 # #145: 600 ORCA 6.1.0 r2SCAN-3c gas SPs (400 MBIS+polar, 200 E_vac for the embedding test). 4 cores each, 7 concurrent per task.
 #SBATCH --job-name=emle-qm
-#SBATCH --account=uv36
+#SBATCH --account=<your-account>
 #SBATCH --qos=gp_resa
 #SBATCH --partition=gpp
 #SBATCH --ntasks=28
