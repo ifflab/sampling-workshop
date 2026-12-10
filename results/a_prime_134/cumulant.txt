@@ -1,0 +1,2 @@
+1st order: water dF_corr(TS-R) -1.79 +/- 0.16 | gas r0-r3 [-0.78, -0.92, -0.99, -0.94] mean -0.91 +/- 0.05 | correction to ddF -0.88
+2nd-order cumulant: water dF_corr(TS-R) -3.04 +/- 0.39 | gas r0-r3 [-0.98, -0.99, -1.03, -1.31] mean -1.08 +/- 0.08 | correction to ddF -1.96

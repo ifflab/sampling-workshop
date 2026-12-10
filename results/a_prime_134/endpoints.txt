@@ -1,0 +1,3 @@
+R w57-60 e_int -10.27±0.20  Evac w-g 0.49±0.21  n 400 320
+TS w20-21 e_int -19.17±0.40  Evac w-g 0.96±0.32  n 200 160
+w00-16 e_int neighbour diffs sd 1.68 expected from SE 0.46
