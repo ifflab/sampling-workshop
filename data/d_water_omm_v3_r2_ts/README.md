@@ -1,6 +1,6 @@
 # Stage D water ML/MM TS densification — replica r2, w19–w23 parts 1–4 (+15 ps each, #133 step 2)
 
-Run id `d1_water_omm_v3_r2_ts`. Extends replica `r2` (`data/d_water_omm_v3_r2/`, merged in PR #137) across the 5 transition-state windows **`w19–w23`** (`rc0 = −0.74, −0.64, −0.54, −0.44, −0.34 Å`) by **+15 ps each** (`part02`–`part04`, 3 × 5 ps continuing from `prod_part01.rst7`), for **20.0 ps total production per window** (`400` captured snapshots/window, `20,000` raw RC samples/window).
+Run id `d1_water_omm_v3_r2_ts`. Extends replica `r2` (`data/d_water_omm_v3_r2/`, merged in PR #137) across the 5 transition-state windows **`w19–w23`** (`rc0 = −0.6, −0.5, −0.4, −0.3, −0.2 Å`) by **+15 ps each** (`part02`–`part04`, 3 × 5 ps continuing from `prod_part01.rst7`), for **20.0 ps total production per window** (`400` captured snapshots/window, `20,000` raw RC samples/window).
 
 - **Protocol:** identical to `data/d_water_omm_v3_r2/` (`scripts/d_openmm.py`, main `2151620`, `models/stage-c-gas-v3/weights.json` SHA-256 `51942e80…`, EMLE `emle_qm7_aev.mat` `0dcfdfa5…`, `system/rc.json`, `system/water.prmtop`, `k_harmonic = 100 kcal/(mol·Å²)`, sum wall `5.6 / 50 / 1.0`, 300 K, 1 fs step, `--seed 2028 --part 2 --parts-to-run 3`, CUDA float32 on 2× RTX A5000 GPUs).
 - **Extraction (`scripts/d_extract.py`, main `2151620`):**
