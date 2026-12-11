@@ -199,16 +199,22 @@ def overlap_matrix(u, state, f):
 
 
 def phi_neighbour_overlap(O, s):
-    """Smallest overlap between 2D states at the same rc centre and adjacent phi centres."""
+    """Smallest overlap between adjacent distinct phi centres at each rc centre.
+
+    Duplicate phi centres (for example, replicas from separate datasets) are
+    grouped together. Report the weakest pairwise overlap between adjacent
+    groups so that duplicate centres cannot hide a poorly connected pair.
+    """
     is2d = np.flatnonzero(np.isfinite(s["p"]))
     worst = {}
     for c in np.unique(np.round(s["c"][is2d], 6)):
-        ks = is2d[np.isclose(s["c"][is2d], c)]
-        ks = ks[np.argsort(s["p"][ks])]
-        for a, b in zip(ks[:-1], ks[1:]):
-            worst[(float(c), float(s["p"][a]), float(s["p"][b]))] = float(min(O[a, b], O[b, a]))
+        ks = is2d[np.isclose(s["c"][is2d], c, atol=1e-6, rtol=0.0)]
+        phi_centres = np.unique(np.round(s["p"][ks], 6))
+        groups = [ks[np.isclose(s["p"][ks], p, atol=1e-6, rtol=0.0)] for p in phi_centres]
+        for pa, pb, left, right in zip(phi_centres[:-1], phi_centres[1:], groups[:-1], groups[1:]):
+            value = min(min(O[a, b], O[b, a]) for a in left for b in right)
+            worst[(float(c), float(pa), float(pb))] = float(value)
     return worst
-
 
 # ------------------------------------------------------------------------------------- profiles
 
