@@ -4,7 +4,7 @@ kcal/mol, 300 K. φ = C1–C2–O3–C4 (atoms 1–4 of rc.json); P = |φ| < 30�
 
 **Sampling.** Windows w11–w19 (rc0 −1.4 to −0.6 Å) are run on a grid of φ0 = 0, 20, 40, 60, 80°, plus fills at 30° (water r0–r1 w15–w18, water r2 w16–w18; gas r0–r2 w15–w18, gas r3–r5 w17–w19) and 50° (water r0–r1 w12–w15, water r2 w11–w15; gas r0–r2 w13–w15, gas r3–r5 w13–w17). The restraint is `--phi-restraint φ0 0.003` (#158; E = k·Δφ², k in kcal/mol/deg²). Water runs use the custom EMLE (`models/emle-custom-r2scan3c`, `--alpha-mode reference`), 4 × 5 ps; gas runs are 2 × 10 ps. All other windows come from the 1D runs (w15–w19 1D excluded). Seeds are P- or G-states from the 1D runs. For gas r3, only the 53 2D windows (`inputs/gas_r3_2d_v3.npz`) are committed here because the full 1D r3 trajectory was not local on that node.
 
-**MBAR.** `scripts/mbar_inputs.py RUNS -o inputs/<set>.npz --exclude-1d 11 12 13 14 15 16 17 18 19` (#160), then `scripts/pmf_mbar.py inputs/<set>.npz --phi-form full --bootstrap 0 --map profiles/<set>_map.npz` (#159, #161, #164; φ mirror on). `gp.py profiles/*_map.npz` prints F(G) − F(P) per rc bin. Logs: `logs/r2_*.out`.
+**MBAR.** `scripts/mbar_inputs.py RUNS -o inputs/<set>.npz --exclude-1d 15 16 17 18 19` (#160), then `scripts/pmf_mbar.py inputs/<set>.npz --phi-form full --bootstrap 0 --map profiles/<set>_map.npz` (#159, #161, #164; φ mirror on). `gp.py profiles/*_map.npz` prints F(G) − F(P) per rc bin. Logs: `logs/r2_*.out`. The committed `*_v3.npz` inputs and profiles use the baseline exclusion above. The filtered sensitivity below is a separate reanalysis that removes only the 1D w11–w14 samples; the 2D windows are retained.
 
 **Checks.**
 - Every φ-neighbour overlap is ≥ 0.03. In the final filtered set, the smallest overlaps are 0.035–0.046 (gas) and 0.038–0.041 (water).
@@ -30,7 +30,9 @@ Water mean changes from 19.97 ± 0.19 to 19.88 ± 0.20; gas remains 25.16 ± 0.1
 
 The earlier per-bin correction table below was calculated before the final exclusion and is retained only as historical context; it is not the final filtered-set DFT/MM result. #166's first pooled MBAR-weighted estimates also used the #165 state set, which retains 1D w11–w14: ΔΔF‡ was −3.9 ± 0.5 (exponential) and −4.7 ± 0.4 (cumulant), with water TS-bin Kish ESS of 1.6–7.1. Those values are provisional for this analysis and fall below #166's stated ESS target of 50.
 
-Final DFT/MM acceptance remains pending. Recompute the #166 MBAR-weighted corrections and per-bin Kish ESS using the filtered `--exclude-1d 11..19` state set, reusing the existing labels. Keep the 2D w11/w12 labels and exclude only the 1D w11–w19 states. Use that same filtered state set for the ≥50-replica whole-window bootstrap and report the window-level bootstrap SD and per-replica, per-TS-bin ESS. #157 remains open until these filtered-set checks and the matching DFT/MM ΔΔF‡ are reported.
+Final DFT/MM acceptance remains pending. Recompute the #166 MBAR-weighted corrections and per-bin Kish ESS using the filtered `--exclude-1d 11..19` state set, reusing the existing labels. Keep the 2D w11/w12 labels and exclude only the 1D w11–w19 states. Use that same filtered state set for the ≥50-sample whole-window bootstrap and report the window-level bootstrap SD and per-replica, per-TS-bin ESS. #157 remains open until these filtered-set checks and the matching DFT/MM ΔΔF‡ are reported.
+
+**Caveats.** The profile uncertainties shown here are replica SEMs; the MBAR profile itself has no bootstrap until the pending whole-window analysis completes. The historical DFT/MM per-bin table has n = 2 water and n = 3 gas replicas. Only water uses the custom EMLE; gas has no embedding. The historical water cumulant–exponential gap (0.75 kcal/mol) exceeds the replica SEM and reflects the broad TS dE distribution (SD ≈ 2 kcal/mol).
 
 **Historical pre-filter per-bin results (not final).** The correction was bootstrapped over labels within windows; log: `logs/corr2d_50002096.out`.
 
