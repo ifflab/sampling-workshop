@@ -191,6 +191,26 @@ def per_bin(rc, dE, log_mbar, window, time, edges, kT, n_boot=200, seed=0):
     return rows, g_by_window
 
 
+def validate_unmatched_count(label_data, unmatched):
+    """Reject unmatched counts too large to be legitimate part-final frames."""
+    if unmatched <= 0:
+        return
+    if "part" in label_data:
+        window_key = "window" if "window" in label_data else "window_id"
+        if window_key not in label_data:
+            raise KeyError("labels with 'part' need 'window' or 'window_id'")
+        windows = np.asarray(label_data[window_key]).astype(str)
+        parts = np.asarray(label_data["part"], np.int64)
+        max_unmatched = len(set(zip(windows, parts)))
+    else:
+        max_unmatched = max(1, int(np.ceil(0.05 * len(label_data["dE"]))))
+    if unmatched > max_unmatched:
+        raise ValueError(
+            f"{unmatched} labels do not match MBAR, exceeding the allowed "
+            f"{max_unmatched}; check that part/step uses the local rc step "
+            "and the complete MBAR window name")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("mbar_input", help="scripts/mbar_inputs.py output .npz")
@@ -203,6 +223,7 @@ def main(argv=None):
     args = ap.parse_args(argv)
     md, ld = pmf.load_npz(args.mbar_input), pmf.load_npz(args.labels)
     ix, label_ix, unmatched = align_labels(md, ld, allow_unmatched=True)
+    validate_unmatched_count(ld, unmatched)
     temperature = pmf.resolve_temperature(None, md)
     kT = pmf.KB * temperature
     states = pmf_mbar.load_states([md])
