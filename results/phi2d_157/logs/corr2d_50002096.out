@@ -1,0 +1,11 @@
+load MINIFORGE/24.3.0-0 (PATH)
+water_openmm/b2_148/e_r0/input_mergedall.npz | 2D ML 19.80; 2D+cum 19.35 (-0.45); 2D+exp 20.09 (+0.29) | check: labelled ML 23.10
+   corr cum -0.45 +/- 0.22; corr exp +0.29 +/- 0.40 (n_boot 100)
+water_openmm/b2_148/e_r1/input_merged.npz | 2D ML 20.34; 2D+cum 19.76 (-0.58); 2D+exp 20.52 (+0.18) | check: labelled ML 23.30
+   corr cum -0.58 +/- 0.29; corr exp +0.18 +/- 0.21 (n_boot 100)
+gas_openmm/b2e/e_r0/input.npz | 2D ML 25.03; 2D+cum 24.21 (-0.81); 2D+exp 24.21 (-0.82) | check: labelled ML 28.92
+   corr cum -0.81 +/- 0.13; corr exp -0.82 +/- 0.12 (n_boot 100)
+gas_openmm/b2e/e_r1/input.npz | 2D ML 25.27; 2D+cum 24.45 (-0.83); 2D+exp 24.48 (-0.80) | check: labelled ML 27.31
+   corr cum -0.83 +/- 0.13; corr exp -0.80 +/- 0.12 (n_boot 100)
+gas_openmm/b2e/e_r2/input.npz | 2D ML 25.64; 2D+cum 24.99 (-0.64); 2D+exp 24.98 (-0.65) | check: labelled ML 27.65
+   corr cum -0.64 +/- 0.14; corr exp -0.65 +/- 0.14 (n_boot 100)

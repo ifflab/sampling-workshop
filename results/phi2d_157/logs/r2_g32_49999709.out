@@ -1,0 +1,7 @@
+load MINIFORGE/24.3.0-0 (PATH)
+gas_r2_v3.npz: 36450 samples, 114 windows (53 2D, 61 1D), T = 300.0 K
+# MBAR over 158 states, 72900 samples (with phi mirror), phi form 'full'
+# barrier = 25.64 +/- nan kcal/mol (top at rc = -0.46 A)
+# reaction free energy = -18.66 kcal/mol
+# smallest phi-neighbour overlap: 0.045 (acceptance >= 0.03)
+gas_r2_v3_map.npz -1.71:+5.1 -1.61:+3.9 -1.51:+3.7 -1.41:+2.9 -1.31:+1.9 -1.21:+0.7 -1.11:-0.7 -1.01:-2.5 -0.91:-4.2 -0.81:-5.9 -0.71:+nan -0.61:+nan -0.51:+nan
