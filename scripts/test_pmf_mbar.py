@@ -174,6 +174,19 @@ class TwoDimensional(unittest.TestCase):
         self.assertLess(worst[1], worst[0])    # sigma ~4 deg (#157 as proposed) overlaps much less
 
 
+    def test_duplicate_phi_centres_use_worst_pair_between_adjacent_groups(self):
+        states = {"c": np.full(4, -0.8), "p": np.array([0.0, 20.0, 0.0, 20.0])}
+        overlap = np.ones((4, 4))
+        overlap[0, 1] = overlap[1, 0] = 0.20
+        overlap[0, 3] = overlap[3, 0] = 0.10
+        overlap[2, 1] = overlap[1, 2] = 0.08
+        overlap[2, 3] = overlap[3, 2] = 0.01
+
+        result = pmf_mbar.phi_neighbour_overlap(overlap, states)
+
+        self.assertEqual(set(result), {(-0.8, 0.0, 20.0)})
+        self.assertAlmostEqual(result[(-0.8, 0.0, 20.0)], 0.01)
+
 class Bootstrap(unittest.TestCase):
     def test_mirrored_copies_follow_their_originals(self):
         n = 50
