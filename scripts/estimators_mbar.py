@@ -2,12 +2,12 @@
 """Per-bin DFT/MM corrections on the 2D-MBAR ensemble (#166).
 
 Input 1: scripts/mbar_inputs.py output .npz. Input 2: labels .npz with
-window_id, part, step, and dE, or window/time and dE. The first format matches
-window ids against the trailing wNN in mbar_inputs.labels and encodes time as
-part * 10**7 + step, as mbar_inputs.py does. Optional rc and phi are checked.
+full window names from mbar_inputs.labels plus time, or part and step.
+window_id/part/step is accepted only if its suffix uniquely identifies one
+MBAR window; suffix collisions are rejected. Optional rc and phi are checked.
 By default, the analysis mirrors phi -> -phi like pmf_mbar.py and combines
-each original frame's two mirror weights. Final-step labels absent from MBAR
-are skipped and counted. Bootstrap errors are whole-window and conditional on
+each original frame's two mirror weights. Unmatched final-step labels are
+skipped and counted. Bootstrap errors are whole-window and conditional on
 the fitted full-data MBAR weights; MBAR is not refitted in each label bootstrap.
 """
 import argparse
@@ -32,11 +32,11 @@ def _window_id(value):
 
 
 def align_labels(mbar_data, label_data, allow_unmatched=False):
-    """Match labels by (window, global step); also accept window_id/part/step.
+    """Match labels by complete MBAR window name and global step.
 
-    mbar_inputs encodes global time as part * 10**7 + local step. When only
-    window_id is supplied, it matches the trailing wNN component of labels.
-    Returns (MBAR indices, label indices, unmatched label count).
+    mbar_inputs encodes global time as part * 10**7 + local step. Numeric
+    window_id suffixes are accepted only if they map unambiguously to MBAR
+    windows. Returns (MBAR indices, label indices, unmatched label count).
     """
     states = np.asarray(mbar_data["window"], int)
     times = np.asarray(mbar_data["time"], np.int64)
@@ -46,16 +46,36 @@ def align_labels(mbar_data, label_data, allow_unmatched=False):
         label_times = np.asarray(label_data["time"], np.int64)
         mbar_keys = list(zip(names, times))
         label_keys = list(zip(label_names, label_times))
+    elif {"window", "part", "step"} <= set(label_data):
+        label_names = np.asarray(label_data["window"]).astype(str)
+        label_times = (np.asarray(label_data["part"], np.int64) * 10**7
+                       + np.asarray(label_data["step"], np.int64))
+        mbar_keys = list(zip(names, times))
+        label_keys = list(zip(label_names, label_times))
     elif {"window_id", "part", "step"} <= set(label_data):
-        label_ids = np.asarray([_window_id(x) for x in label_data["window_id"]], int)
-        parts = np.asarray(label_data["part"], np.int64)
-        steps = np.asarray(label_data["step"], np.int64)
-        label_times = parts * 10**7 + steps
-        mbar_ids = np.asarray([_window_id(x) for x in names], int)
-        mbar_keys = list(zip(mbar_ids, times))
-        label_keys = list(zip(label_ids, label_times))
+        raw_ids = np.asarray(label_data["window_id"]).astype(str)
+        label_times = (np.asarray(label_data["part"], np.int64) * 10**7
+                       + np.asarray(label_data["step"], np.int64))
+        if set(raw_ids) <= set(names):
+            label_keys = list(zip(raw_ids, label_times))
+            mbar_keys = list(zip(names, times))
+        else:
+            label_ids = np.asarray([_window_id(x) for x in raw_ids], int)
+            mbar_ids = np.asarray([_window_id(x) for x in names], int)
+            all_names = np.asarray(mbar_data["labels"]).astype(str)
+            id_to_names = {}
+            for name in all_names:
+                id_to_names.setdefault(_window_id(name), set()).add(name)
+            ambiguous = sorted(window_id for window_id in set(label_ids)
+                               if len(id_to_names.get(window_id, ())) > 1)
+            if ambiguous:
+                raise ValueError(
+                    "window_id suffixes are ambiguous across MBAR windows "
+                    f"{ambiguous}; provide the complete window name from mbar_inputs.labels")
+            mbar_keys = list(zip(mbar_ids, times))
+            label_keys = list(zip(label_ids, label_times))
     else:
-        raise KeyError("labels need (window, time) or (window_id, part, step)")
+        raise KeyError("labels need (window, time), (window, part, step), or (window_id, part, step)")
     if "dE" not in label_data:
         raise KeyError("label input is missing 'dE'")
     lookup = {}
