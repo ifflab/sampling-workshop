@@ -56,3 +56,11 @@ cumulant value is 1.0 below it.
 - The water cumulant − exp gap (0.75) is larger than the replica SEM. It comes from the width of dE at the TS
   (SD ≈ 2 kcal/mol).
 - Only water uses the custom EMLE; gas has no embedding.
+
+**Outstanding acceptance items (#157 step 4).** This package is intermediate.
+- MBAR bootstrap over windows: running (block bootstrap, 50 per set). The table will gain bootstrap errors, and the
+  replica-agreement check will use them.
+- DFT/MM with MBAR frame weights: not done. The labelled frames are 1D snapshots without logged φ, so they cannot get
+  MBAR weights directly. Here the correction is per rc bin, which depends only on the frames in each bin, not on the
+  global weights.
+- Gas r3–r5 (@ElliotWChan; r4 25.12, r5 25.21 posted on #157) and water r2 are held for a follow-up PR.
