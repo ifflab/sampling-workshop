@@ -127,6 +127,43 @@ class TestRestraintFormulas(unittest.TestCase):
             np.testing.assert_allclose(f_kcal_A[4], 0.0, atol=1e-12)
 
     @unittest.skipUnless(HAS_OPENMM, "openmm not available")
+    def test_phi_restraint_energy_periodic_and_forces(self):
+        k, phi0 = 0.02, 80.0  # kcal/(mol*deg^2), deg
+        sys_omm = openmm.System()
+        for _ in range(4):
+            sys_omm.addParticle(12.0)
+        sys_omm.addForce(d_openmm.build_phi_restraint_force(phi0, k))
+        ctx = openmm.Context(sys_omm, openmm.VerletIntegrator(0.001), openmm.Platform.getPlatformByName("Reference"))
+
+        def place(phi_deg):
+            t = np.radians(phi_deg)
+            return np.array([[1.0, 1.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 1.5], [np.cos(t), np.sin(t), 1.5]])
+
+        for phi in (0.0, 45.0, 80.0, 170.0, -170.0, -95.0):  # not -100: cusp at phi0 +- 180
+            pos = place(phi + 45.0)  # atom 0 sits at +45 deg, so phi(C1C2O3C4) = target
+            got_phi = d_openmm.compute_phi_deg(pos)
+            self.assertAlmostEqual(((got_phi - phi + 180.0) % 360.0) - 180.0, 0.0, places=8)
+            ctx.setPositions((pos * 0.1) * unit.nanometer)
+            st = ctx.getState(getEnergy=True, getForces=True)
+            e = st.getPotentialEnergy().value_in_unit(unit.kilocalorie_per_mole)
+            d = ((got_phi - phi0 + 180.0) % 360.0) - 180.0  # periodic: -170 is 110 deg from 80, not 250
+            self.assertAlmostEqual(e, k * d * d, places=6)
+            # forces vs central finite differences of the energy
+            f = st.getForces(asNumpy=True).value_in_unit(unit.kilocalorie_per_mole / unit.angstrom)
+            h = 1e-5
+            for i in range(4):
+                for j in range(3):
+                    ep, em = pos.copy(), pos.copy()
+                    ep[i, j] += h; em[i, j] -= h
+                    ctx.setPositions((ep * 0.1) * unit.nanometer)
+                    e_p = ctx.getState(getEnergy=True).getPotentialEnergy().value_in_unit(unit.kilocalorie_per_mole)
+                    ctx.setPositions((em * 0.1) * unit.nanometer)
+                    e_m = ctx.getState(getEnergy=True).getPotentialEnergy().value_in_unit(unit.kilocalorie_per_mole)
+                    self.assertAlmostEqual(f[i, j], -(e_p - e_m) / (2 * h), delta=1e-3 * max(1.0, abs(f[i, j])))
+        with self.assertRaises(ValueError):
+            d_openmm.build_phi_restraint_force(0.0, -1.0)
+
+    @unittest.skipUnless(HAS_OPENMM, "openmm not available")
     def test_sum_wall_exact_match_to_amber_eval_and_forces(self):
         k_amber = 50.0
         r3_A = 6.0
