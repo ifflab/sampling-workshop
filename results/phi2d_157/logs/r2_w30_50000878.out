@@ -1,0 +1,7 @@
+load MINIFORGE/24.3.0-0 (PATH)
+water_r0_v3.npz: 32500 samples, 118 windows (54 2D, 64 1D), T = 300.0 K
+# MBAR over 163 states, 65000 samples (with phi mirror), phi form 'full'
+# barrier = 19.80 +/- nan kcal/mol (top at rc = -0.50 A)
+# reaction free energy = -23.10 kcal/mol
+# smallest phi-neighbour overlap: 0.038 (acceptance >= 0.03)
+water_r0_v3_map.npz -1.70:+3.6 -1.60:+3.0 -1.50:+2.4 -1.40:+1.5 -1.30:+0.4 -1.20:-0.9 -1.10:-2.4 -1.00:-4.4 -0.90:-6.1 -0.80:-7.7 -0.70:-8.9 -0.60:+nan -0.50:+nan
