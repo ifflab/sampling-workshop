@@ -14,8 +14,8 @@ class FrameAlignment(unittest.TestCase):
             "phi": np.array([10.0, 20.0, 10.0, 20.0]),
         }
 
-    def test_matches_window_id_part_and_step(self):
-        labels = {"window_id": [17, 17], "part": [0, 0], "step": [20, 10],
+    def test_matches_full_window_part_and_step(self):
+        labels = {"window": ["r0/w17", "r0/w17"], "part": [0, 0], "step": [20, 10],
                   "dE": [1.2, 0.4], "rc": [-0.5, -0.6], "phi": [20.0, 10.0]}
         ix, label_ix, unmatched = em.align_labels(self.mbar, labels)
         np.testing.assert_array_equal(ix, [1, 0])
@@ -23,7 +23,7 @@ class FrameAlignment(unittest.TestCase):
         self.assertEqual(unmatched, 0)
 
     def test_skips_unmatched_final_part_step_and_reports_count(self):
-        labels = {"window_id": [17, 17, 17], "part": [0, 0, 0],
+        labels = {"window": ["r0/w17"] * 3, "part": [0, 0, 0],
                   "step": [20, 999, 10], "dE": [1.2, 9.9, 0.4]}
         ix, label_ix, unmatched = em.align_labels(self.mbar, labels, allow_unmatched=True)
         np.testing.assert_array_equal(ix, [1, 0])
@@ -41,8 +41,20 @@ class FrameAlignment(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "duplicate"):
             em.align_labels(self.mbar, duplicate)
 
+    def test_rejects_ambiguous_numeric_window_id(self):
+        mbar = {
+            "window": np.array([0, 1]),
+            "time": np.array([10, 10]),
+            "labels": np.array(["r0/w17", "r1/w17"]),
+            "rc": np.array([-0.6, -0.6]),
+            "phi": np.array([10.0, 10.0]),
+        }
+        labels = {"window_id": [17], "part": [0], "step": [10], "dE": [0.2]}
+        with self.assertRaisesRegex(ValueError, "ambiguous.*complete window name"):
+            em.align_labels(mbar, labels)
+
     def test_checks_optional_coordinates(self):
-        labels = {"window_id": [17], "part": [0], "step": [10],
+        labels = {"window": ["r0/w17"], "part": [0], "step": [10],
                   "dE": [0.2], "rc": [-0.1]}
         with self.assertRaisesRegex(ValueError, "label rc"):
             em.align_labels(self.mbar, labels)
