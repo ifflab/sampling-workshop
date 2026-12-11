@@ -1,0 +1,306 @@
+{
+  "source_commit": "ec213e3ec62706b930c5c738fe9976e0a613e70b",
+  "elapsed_seconds": 298.2333066999854,
+  "additional_validation_seconds": 39.00856930000009,
+  "records": [
+    {
+      "dataset": "baseline_gas_r0",
+      "requested_width_A": 0.05,
+      "elapsed_seconds": 0.046511400025337934,
+      "n_bootstrap": 0,
+      "solver_parity_max_kcal_mol": {},
+      "max_solver_residual_kT": 9.059419880941277e-14
+    },
+    {
+      "dataset": "baseline_gas_r0",
+      "requested_width_A": 0.1,
+      "elapsed_seconds": 8.233011400006944,
+      "n_bootstrap": 200,
+      "solver_parity_max_kcal_mol": {
+        "ML": 5.843905590552367e-07,
+        "weighted_wham": 4.830117568133119e-07
+      },
+      "max_solver_residual_kT": 1.997509713191903e-09
+    },
+    {
+      "dataset": "baseline_gas_r1",
+      "requested_width_A": 0.05,
+      "elapsed_seconds": 0.028896300005726516,
+      "n_bootstrap": 0,
+      "solver_parity_max_kcal_mol": {},
+      "max_solver_residual_kT": 3.410605131648481e-13
+    },
+    {
+      "dataset": "baseline_gas_r1",
+      "requested_width_A": 0.1,
+      "elapsed_seconds": 6.613484700006666,
+      "n_bootstrap": 200,
+      "solver_parity_max_kcal_mol": {
+        "ML": 5.842756714002917e-07,
+        "weighted_wham": 5.290922153733391e-07
+      },
+      "max_solver_residual_kT": 1.8896173514804104e-09
+    },
+    {
+      "dataset": "baseline_gas_r2",
+      "requested_width_A": 0.05,
+      "elapsed_seconds": 0.023334099998464808,
+      "n_bootstrap": 0,
+      "solver_parity_max_kcal_mol": {},
+      "max_solver_residual_kT": 2.1316282072803006e-14
+    },
+    {
+      "dataset": "baseline_gas_r2",
+      "requested_width_A": 0.1,
+      "elapsed_seconds": 6.858656199998222,
+      "n_bootstrap": 200,
+      "solver_parity_max_kcal_mol": {
+        "ML": 5.847212776188826e-07,
+        "weighted_wham": 5.60161165452655e-07
+      },
+      "max_solver_residual_kT": 1.9665336026264413e-09
+    },
+    {
+      "dataset": "baseline_gas_r3",
+      "requested_width_A": 0.05,
+      "elapsed_seconds": 0.031376900005852804,
+      "n_bootstrap": 0,
+      "solver_parity_max_kcal_mol": {},
+      "max_solver_residual_kT": 1.5977441591985553e-11
+    },
+    {
+      "dataset": "baseline_gas_r3",
+      "requested_width_A": 0.1,
+      "elapsed_seconds": 5.217707000003429,
+      "n_bootstrap": 200,
+      "solver_parity_max_kcal_mol": {
+        "ML": 5.832296885444066e-07,
+        "weighted_wham": 5.134894323077788e-07
+      },
+      "max_solver_residual_kT": 1.970168028719854e-09
+    },
+    {
+      "dataset": "baseline_water_r0",
+      "requested_width_A": 0.05,
+      "elapsed_seconds": 0.14817040000343695,
+      "n_bootstrap": 0,
+      "solver_parity_max_kcal_mol": {},
+      "max_solver_residual_kT": 1.1215561812605301e-10
+    },
+    {
+      "dataset": "baseline_water_r0",
+      "requested_width_A": 0.1,
+      "elapsed_seconds": 29.233961599995382,
+      "n_bootstrap": 200,
+      "solver_parity_max_kcal_mol": {
+        "ML": 6.055657770787093e-07,
+        "weighted_wham": 2.1352599013368945e-06
+      },
+      "max_solver_residual_kT": 1.8174581839502935e-09
+    },
+    {
+      "dataset": "pooled_gas_0123",
+      "requested_width_A": 0.05,
+      "elapsed_seconds": 0.1727289000118617,
+      "n_bootstrap": 0,
+      "solver_parity_max_kcal_mol": {},
+      "max_solver_residual_kT": 1.5216095050618605e-10
+    },
+    {
+      "dataset": "pooled_gas_0123",
+      "requested_width_A": 0.1,
+      "elapsed_seconds": 26.62851949999458,
+      "n_bootstrap": 200,
+      "solver_parity_max_kcal_mol": {
+        "ML": 5.933505597965905e-07,
+        "weighted_wham": 5.23159904730619e-07
+      },
+      "max_solver_residual_kT": 1.800446902677777e-09
+    },
+    {
+      "dataset": "pooled_gas_012",
+      "requested_width_A": 0.05,
+      "elapsed_seconds": 0.24055340001359582,
+      "n_bootstrap": 0,
+      "solver_parity_max_kcal_mol": {},
+      "max_solver_residual_kT": 2.1316282072803006e-14
+    },
+    {
+      "dataset": "pooled_gas_012",
+      "requested_width_A": 0.1,
+      "elapsed_seconds": 26.24879080001847,
+      "n_bootstrap": 200,
+      "solver_parity_max_kcal_mol": {
+        "ML": 5.904066071593661e-07,
+        "weighted_wham": 5.315051438969931e-07
+      },
+      "max_solver_residual_kT": 1.98359728642572e-09
+    },
+    {
+      "dataset": "pooled_water_012",
+      "requested_width_A": 0.05,
+      "elapsed_seconds": 0.47329870000248775,
+      "n_bootstrap": 0,
+      "solver_parity_max_kcal_mol": {},
+      "max_solver_residual_kT": 6.368594540617778e-11
+    },
+    {
+      "dataset": "pooled_water_012",
+      "requested_width_A": 0.1,
+      "elapsed_seconds": 21.950852899986785,
+      "n_bootstrap": 200,
+      "solver_parity_max_kcal_mol": {
+        "ML": 5.672485592356225e-07,
+        "weighted_wham": 7.461560436183845e-07
+      },
+      "max_solver_residual_kT": 1.9404300388714546e-09
+    },
+    {
+      "dataset": "replicas_gas_r0",
+      "requested_width_A": 0.05,
+      "elapsed_seconds": 0.08907210000324994,
+      "n_bootstrap": 0,
+      "solver_parity_max_kcal_mol": {},
+      "max_solver_residual_kT": 7.176481631177012e-13
+    },
+    {
+      "dataset": "replicas_gas_r0",
+      "requested_width_A": 0.1,
+      "elapsed_seconds": 33.91707560000941,
+      "n_bootstrap": 200,
+      "solver_parity_max_kcal_mol": {
+        "ML": 5.986617601649868e-07,
+        "weighted_wham": 5.654538917099217e-07
+      },
+      "max_solver_residual_kT": 1.9408536999776516e-09
+    },
+    {
+      "dataset": "replicas_gas_r1",
+      "requested_width_A": 0.05,
+      "elapsed_seconds": 0.17099760001292452,
+      "n_bootstrap": 0,
+      "solver_parity_max_kcal_mol": {},
+      "max_solver_residual_kT": 1.737276988933445e-12
+    },
+    {
+      "dataset": "replicas_gas_r1",
+      "requested_width_A": 0.1,
+      "elapsed_seconds": 28.219020500022452,
+      "n_bootstrap": 200,
+      "solver_parity_max_kcal_mol": {
+        "ML": 5.865175047858884e-07,
+        "weighted_wham": 5.322524003759099e-07
+      },
+      "max_solver_residual_kT": 1.943902816492482e-09
+    },
+    {
+      "dataset": "replicas_gas_r2",
+      "requested_width_A": 0.05,
+      "elapsed_seconds": 0.06856310000875965,
+      "n_bootstrap": 0,
+      "solver_parity_max_kcal_mol": {},
+      "max_solver_residual_kT": 3.552713678800501e-14
+    },
+    {
+      "dataset": "replicas_gas_r2",
+      "requested_width_A": 0.1,
+      "elapsed_seconds": 19.763712999993004,
+      "n_bootstrap": 200,
+      "solver_parity_max_kcal_mol": {
+        "ML": 5.901459090296157e-07,
+        "weighted_wham": 5.239628251274553e-07
+      },
+      "max_solver_residual_kT": 1.9390596905921598e-09
+    },
+    {
+      "dataset": "replicas_gas_r3",
+      "requested_width_A": 0.05,
+      "elapsed_seconds": 0.1568427000020165,
+      "n_bootstrap": 0,
+      "solver_parity_max_kcal_mol": {},
+      "max_solver_residual_kT": 8.818581420655391e-10
+    },
+    {
+      "dataset": "replicas_gas_r3",
+      "requested_width_A": 0.1,
+      "elapsed_seconds": 18.550722300016787,
+      "n_bootstrap": 200,
+      "solver_parity_max_kcal_mol": {
+        "ML": 6.610991647448827e-07,
+        "weighted_wham": 5.459771514892964e-07
+      },
+      "max_solver_residual_kT": 1.8859793726733187e-09
+    },
+    {
+      "dataset": "replicas_water_r0",
+      "requested_width_A": 0.05,
+      "elapsed_seconds": 0.27628039999399334,
+      "n_bootstrap": 0,
+      "solver_parity_max_kcal_mol": {},
+      "max_solver_residual_kT": 2.914646302087931e-11
+    },
+    {
+      "dataset": "replicas_water_r0",
+      "requested_width_A": 0.1,
+      "elapsed_seconds": 33.592334400018444,
+      "n_bootstrap": 200,
+      "solver_parity_max_kcal_mol": {
+        "ML": 5.578171631270834e-07,
+        "weighted_wham": 2.16159329724519e-06
+      },
+      "max_solver_residual_kT": 1.9818626739720457e-09
+    },
+    {
+      "dataset": "replicas_water_r1",
+      "requested_width_A": 0.05,
+      "elapsed_seconds": 0.3878813000046648,
+      "n_bootstrap": 0,
+      "solver_parity_max_kcal_mol": {},
+      "max_solver_residual_kT": 8.825828956560144e-12
+    },
+    {
+      "dataset": "replicas_water_r1",
+      "requested_width_A": 0.1,
+      "elapsed_seconds": 30.56174259999534,
+      "n_bootstrap": 200,
+      "solver_parity_max_kcal_mol": {
+        "ML": 6.079734511388324e-07,
+        "weighted_wham": 7.801189916278872e-07
+      },
+      "max_solver_residual_kT": 1.8764723108688486e-09
+    },
+    {
+      "dataset": "replicas_water_r2",
+      "requested_width_A": 0.05,
+      "elapsed_seconds": 0.6871013999916613,
+      "n_bootstrap": 0,
+      "solver_parity_max_kcal_mol": {},
+      "max_solver_residual_kT": 2.043165636678168e-11
+    },
+    {
+      "dataset": "replicas_water_r2",
+      "requested_width_A": 0.1,
+      "elapsed_seconds": 13.991565600008471,
+      "n_bootstrap": 200,
+      "solver_parity_max_kcal_mol": {
+        "ML": 5.327995502568683e-07,
+        "weighted_wham": 6.418984810352413e-07
+      },
+      "max_solver_residual_kT": 1.988976094935424e-09
+    }
+  ],
+  "versions": {
+    "python": "3.12.10",
+    "numpy": "1.26.4",
+    "scipy": "1.11.3"
+  },
+  "script_sha256_lf": {
+    "scripts/basin_reference.py": "05161458ab2d2998e36a848090583e4da142fb379570723799954942e516caf1",
+    "scripts/pmf.py": "d322683d7cfd679c37fece9d893a2a0602795eea47a381d3a666a05cc2730191",
+    "scripts/reweight.py": "4acfbfc69ef6a0519aa51f235834f79261409f8ea7ad956aeb8b5b4190127c80",
+    "scripts/test_basin_reference.py": "a01d16f0452ac298b251dcc9fb52b0276330de5b6e30b32334daa7fa8ea91dcf",
+    "results/basin_reference_162/run.py": "17798ae5355cc6334ebca0845f9ec5762a2c946d489beb018905c3150ff753e5",
+    "results/basin_reference_162/summarize.py": "b2479a64478d3a30ab062736efab817867b3ede81713998680231ab64f9b84ec"
+  },
+  "scope": "historical 1D labelled subsets; not an equilibrium solvent-effect estimate"
+}
