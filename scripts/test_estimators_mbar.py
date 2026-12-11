@@ -60,6 +60,21 @@ class FrameAlignment(unittest.TestCase):
             em.align_labels(self.mbar, labels)
 
 
+class UnmatchedCountGuard(unittest.TestCase):
+    def test_allows_one_unmatched_label_per_window_part(self):
+        labels = {"window": ["r0/w17", "r0/w17", "r0/w18"],
+                  "part": [0, 0, 1], "dE": [0.1, 0.2, 0.3]}
+        em.validate_unmatched_count(labels, 2)
+        with self.assertRaisesRegex(ValueError, "check that part/step"):
+            em.validate_unmatched_count(labels, 3)
+
+    def test_limits_unmatched_labels_to_five_percent_without_parts(self):
+        labels = {"window": ["r0/w17"] * 20, "dE": np.zeros(20)}
+        em.validate_unmatched_count(labels, 1)
+        with self.assertRaisesRegex(ValueError, "exceeding the allowed"):
+            em.validate_unmatched_count(labels, 2)
+
+
 class CorrelationAndWeights(unittest.TestCase):
     def test_constant_series_has_unit_statistical_inefficiency(self):
         self.assertEqual(em.statistical_inefficiency(np.ones(25)), 1.0)
