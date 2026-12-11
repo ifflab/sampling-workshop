@@ -259,6 +259,50 @@ def build_sum_wall_force(
     return force
 
 
+PHI_ATOMS_1BASED = (1, 2, 3, 4)  # C1-C2-O3-C4 (system/rc.json atom order); #157 planar/chair torsion
+
+
+def compute_phi_deg(pos_A: np.ndarray, atoms_1based: Sequence[int] = PHI_ATOMS_1BASED) -> float:
+    """Dihedral angle in degrees (-180, 180] for 1-based atoms, same convention as OpenMM ``theta``."""
+    p = np.asarray(pos_A, dtype=np.float64)[[int(i) - 1 for i in atoms_1based]]
+    b0, b1, b2 = p[0] - p[1], p[2] - p[1], p[3] - p[2]
+    b1 = b1 / np.linalg.norm(b1)
+    v = b0 - np.dot(b0, b1) * b1
+    w = b2 - np.dot(b2, b1) * b1
+    return float(np.degrees(np.arctan2(np.dot(np.cross(b1, v), w), np.dot(v, w))))
+
+
+def build_phi_restraint_force(
+    phi0_deg: float,
+    k_kcal_per_deg2: float,
+    atoms_1based: Sequence[int] = PHI_ATOMS_1BASED,
+    *,
+    force_group: int = MM_AND_RESTRAINT_FORCE_GROUP,
+):
+    """Build OpenMM ``CustomTorsionForce`` for the #157 harmonic torsion restraint.
+
+    ``E = k * dphi^2`` with ``dphi`` the periodic difference ``phi - phi0`` wrapped to [-180, 180) deg;
+    ``k`` in kcal/(mol*deg^2), converted to kJ/(mol*rad^2).
+    """
+    import openmm
+
+    phi0_f, k_f = float(phi0_deg), float(k_kcal_per_deg2)
+    if not (math.isfinite(phi0_f) and math.isfinite(k_f)) or k_f < 0.0:
+        raise ValueError(f"Invalid phi restraint: phi0={phi0_deg!r}, k={k_kcal_per_deg2!r}")
+    atoms_0based = [int(i) - 1 for i in atoms_1based]
+    if len(atoms_0based) != 4 or any(i < 0 for i in atoms_0based):
+        raise ValueError(f"phi restraint needs 4 1-based atom indices, got {atoms_1based!r}")
+    force = openmm.CustomTorsionForce(
+        "k_phi * d^2; d = dt - 2*pi*floor((dt + pi) / (2*pi)); dt = theta - theta0; pi = 3.141592653589793"
+    )
+    force.setName("PhiTorsionRestraintForce")
+    force.addPerTorsionParameter("k_phi")
+    force.addPerTorsionParameter("theta0")
+    force.addTorsion(*atoms_0based, [k_f * (180.0 / math.pi) ** 2 * KCAL_TO_KJ, math.radians(phi0_f)])
+    force.setForceGroup(int(force_group))
+    return force
+
+
 def box_vectors_nm_to_lengths_angles(box_vectors_nm) -> tuple[np.ndarray, np.ndarray]:
     """Convert OpenMM periodic box vectors (3x3 nm) to Amber ``(cell_lengths_A, cell_angles_deg)``."""
     vecs_A = np.asarray(
@@ -898,6 +942,7 @@ def build_openmm_water_context(
     sum_wall_r3_A: Optional[float] = None,
     sum_wall_r4_A: Optional[float] = None,
     sum_wall_k_amber: float = d_prepare.DEFAULT_SUM_WALL_K_AMBER,
+    phi_restraint: Optional[Sequence[float]] = None,
     dt_ps: float = 0.001,
     gamma_ln_ps_inv: float = 2.0,
     cut_A: float = 10.0,
@@ -1002,6 +1047,9 @@ def build_openmm_water_context(
             force_group=MM_AND_RESTRAINT_FORCE_GROUP,
         )
         sys_omm.addForce(wall_force)
+
+    if phi_restraint is not None:
+        sys_omm.addForce(build_phi_restraint_force(*phi_restraint, force_group=MM_AND_RESTRAINT_FORCE_GROUP))
 
     integrator = openmm.LangevinMiddleIntegrator(
         temperature_k * unit.kelvin,
@@ -1143,6 +1191,7 @@ def run_md_segment(
     n_solute: int,
     phase: str = "water",
     sum_wall_enabled: bool = True,
+    log_phi: bool = False,
 ) -> dict:
     """Run ``nsteps`` of OpenMM MD, collecting DUMPAVE rows and exact lossless snapshots."""
     from openmm import unit
@@ -1163,6 +1212,7 @@ def run_md_segment(
     sorted_events = sorted(event_steps)
 
     dumpave_rows = []
+    phi_rows = []
     n_captured = 0
     cur_step = 0
 
@@ -1182,6 +1232,8 @@ def run_md_segment(
         )
         if (cur_step % dumpave_stride == 0) or (cur_step in capture_local_steps):
             dumpave_rows.append((cur_step, rc_a, s_a))
+            if log_phi:
+                phi_rows.append((cur_step, compute_phi_deg(pos_A[:n_solute])))
 
         if cur_step in capture_local_steps and part_snap_dir is not None:
             calc.arm_capture()
@@ -1212,6 +1264,7 @@ def run_md_segment(
 
     return {
         "dumpave_rows": dumpave_rows,
+        "phi_rows": phi_rows,
         "n_captured": n_captured,
         "final_nstep": cur_step,
     }
@@ -1271,6 +1324,12 @@ def prepare_run_metadata(
         "sum_wall_margin_A": float(args.sum_wall_margin) if sum_wall_enabled else None,
         "sum_wall_k_amber": float(args.sum_wall_k) if sum_wall_enabled else None,
         "sum_wall_width_A": float(args.sum_wall_width) if sum_wall_enabled else None,
+        # #157: one outdir per phi centre (window dirs are keyed by rc window only).
+        "phi_restraint": (
+            {"atoms_1based": list(PHI_ATOMS_1BASED), "energy": "k*dphi^2 (no 1/2), dphi periodic", "phi0_deg": float(args.phi_restraint[0]),
+             "k_kcal_per_deg2": float(args.phi_restraint[1])}
+            if getattr(args, "phi_restraint", None) else None
+        ),
         "sum_wall_r3_per_window": sum_wall_r3,
         "sum_wall_r3_by_phase": {phase: sum_wall_r3} if sum_wall_enabled else None,
         "n_windows_total": int(len(grid_centers)),
@@ -1322,6 +1381,7 @@ def prepare_run_metadata(
             "emle_alpha_mode",
             "sum_wall_enabled",
             "embedding_field_convention",
+            "phi_restraint",
         ):
             if key in existing and existing.get(key) != manifest.get(key):
                 raise ValueError(
@@ -1359,6 +1419,7 @@ def run_window(
     wdir = Path(wdir)
     wdir.mkdir(parents=True, exist_ok=True)
     win_tag = f"w{window_id:02d}"
+    phi_restraint = tuple(float(x) for x in args.phi_restraint) if getattr(args, "phi_restraint", None) else None
     sum_wall_enabled = not bool(args.no_sum_wall)
     wall_r3, wall_r4 = (
         d_prepare.compute_sum_wall_bounds(rc0_A, args.sum_wall_margin, args.sum_wall_width)
@@ -1428,6 +1489,10 @@ def run_window(
         "sum_wall_r3_A": round(wall_r3, 6) if sum_wall_enabled else None,
         "sum_wall_r4_A": round(wall_r4, 6) if sum_wall_enabled else None,
         "sum_wall_k_amber": float(args.sum_wall_k) if sum_wall_enabled else None,
+        "phi_restraint": (
+            {"atoms_1based": list(PHI_ATOMS_1BASED), "energy": "k*dphi^2 (no 1/2), dphi periodic", "phi0_deg": phi_restraint[0], "k_kcal_per_deg2": phi_restraint[1]}
+            if phi_restraint is not None else None
+        ),
     }
     _atomic_write_json(wdir / "window_meta.json", wmeta)
 
@@ -1460,6 +1525,7 @@ def run_window(
             sum_wall_r3_A=wall_r3,
             sum_wall_r4_A=wall_r4,
             sum_wall_k_amber=args.sum_wall_k,
+            phi_restraint=phi_restraint,
             dt_ps=args.dt,
             gamma_ln_ps_inv=args.gamma_ln,
             cut_A=args.cut,
@@ -1500,6 +1566,7 @@ def run_window(
             sum_wall_r3_A=wall_r3,
             sum_wall_r4_A=wall_r4,
             sum_wall_k_amber=args.sum_wall_k,
+            phi_restraint=phi_restraint,
             dt_ps=args.dt,
             gamma_ln_ps_inv=args.gamma_ln,
             cut_A=args.cut,
@@ -1529,9 +1596,12 @@ def run_window(
             n_solute=int(rc_info["n_solute_atoms"]),
             phase=phase,
             sum_wall_enabled=sum_wall_enabled,
+            log_phi=phi_restraint is not None,
         )
         wall_s = max(1e-9, time.perf_counter() - t0)
         write_dumpave_file(wdir / "rc_eq.dat", eq_res["dumpave_rows"], include_sum=sum_wall_enabled)
+        if phi_restraint is not None:
+            write_dumpave_file(wdir / "phi_eq.dat", eq_res["phi_rows"], include_sum=False)
         _save_context_rst7(
             sim_eq["context"],
             wdir / "eq.rst7",
@@ -1596,6 +1666,7 @@ def run_window(
             shutil.rmtree(part_snap_dir)
         for stale in (
             wdir / f"rc_prod_part{tag}.dat",
+            wdir / f"phi_prod_part{tag}.dat",
             wdir / f"prod_part{tag}.rst7",
             wdir / f"part{tag}_done.json",
         ):
@@ -1612,6 +1683,7 @@ def run_window(
             sum_wall_r3_A=wall_r3,
             sum_wall_r4_A=wall_r4,
             sum_wall_k_amber=args.sum_wall_k,
+            phi_restraint=phi_restraint,
             dt_ps=args.dt,
             gamma_ln_ps_inv=args.gamma_ln,
             cut_A=args.cut,
@@ -1642,11 +1714,14 @@ def run_window(
             n_solute=int(rc_info["n_solute_atoms"]),
             phase=phase,
             sum_wall_enabled=sum_wall_enabled,
+            log_phi=phi_restraint is not None,
         )
         wall_s = max(1e-9, time.perf_counter() - t0)
 
         end_step = start_step + int(prod_res["final_nstep"])
         write_dumpave_file(wdir / f"rc_prod_part{tag}.dat", prod_res["dumpave_rows"], include_sum=sum_wall_enabled)
+        if phi_restraint is not None:
+            write_dumpave_file(wdir / f"phi_prod_part{tag}.dat", prod_res["phi_rows"], include_sum=False)
         _save_context_rst7(
             sim_prod["context"],
             wdir / f"prod_part{tag}.rst7",
@@ -1772,6 +1847,9 @@ def parse_args(argv=None):
     p.add_argument("--sum-wall-k", type=float, default=d_prepare.DEFAULT_SUM_WALL_K_AMBER)
     p.add_argument("--sum-wall-width", type=float, default=d_prepare.DEFAULT_SUM_WALL_WIDTH_A)
     p.add_argument("--no-sum-wall", action="store_true", help="Disable Proposal #65 flat-bottom upper wall")
+    p.add_argument("--phi-restraint", type=float, nargs=2, default=None, metavar=("CENTER_DEG", "K_KCAL_PER_DEG2"),
+                   help="#157: harmonic restraint on the C1-C2-O3-C4 torsion (periodic); logs phi_*.dat. "
+                        "Not a 1D umbrella run: analyse with MBAR, not pmf.py")
     p.add_argument("--prepare-only", action="store_true", help="Validate inputs and write rc.json + run_manifest.json without running MD")
     return p.parse_args(argv)
 
