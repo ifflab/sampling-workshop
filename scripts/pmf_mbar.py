@@ -143,21 +143,38 @@ def reduced_bias(s, kT, phi_pref):
     return u / kT
 
 
-def mbar(u, state, log_weight=None, tol=1e-10, max_iter=100000):
-    """Self-consistent MBAR.
+def mbar(u, state, log_weight=None, tol=1e-10, max_iter=10000):
+    """MBAR free energies by minimising the convex MBAR objective (L-BFGS), then polishing with
+    self-consistent iterations.
 
     u: (K, N) reduced bias; state: (N,) state that sampled each frame.
     Returns (f (K,) in kT with f[0] = 0, log_w (N,) normalised log weights of the unbiased state
     including log_weight).
     """
+    from scipy.optimize import minimize
+
     K, N = u.shape
     n_k = np.bincount(state, minlength=K).astype(float)
     if np.any(n_k == 0):
         raise pmf.EmptyWindowError("a state has no samples")
     log_n = np.log(n_k)
-    f = np.zeros(K)
+
+    def objective(g):
+        f = np.concatenate([[0.0], g])
+        a = log_n[:, None] + f[:, None] - u
+        log_den = logsumexp(a, axis=0)
+        val = log_den.sum() - n_k @ f
+        grad = np.exp(a - log_den[None, :]).sum(axis=1) - n_k
+        return val / N, grad[1:] / N
+
+    # Start from the per-state mean bias (exact for non-overlapping states up to a constant).
+    g0 = np.array([logsumexp(-u[k, state == k]) - log_n[k] for k in range(K)])
+    g0 = -(g0 - g0[0])
+    res = minimize(objective, g0[1:], jac=True, method="L-BFGS-B",
+                   options={"maxiter": 20000, "gtol": 1e-12, "ftol": 1e-15})
+    f = np.concatenate([[0.0], res.x])
     for _ in range(max_iter):
-        log_den = logsumexp(log_n[:, None] + f[:, None] - u, axis=0)        # (N,)
+        log_den = logsumexp(log_n[:, None] + f[:, None] - u, axis=0)
         f_new = -logsumexp(-u - log_den[None, :], axis=1)
         f_new -= f_new[0]
         if np.max(np.abs(f_new - f)) < tol:

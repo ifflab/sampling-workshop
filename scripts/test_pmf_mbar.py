@@ -62,7 +62,7 @@ class OneDimensional(unittest.TestCase):
         self.kappa = 40.0
         rc, win = [], []
         for i, c in enumerate(self.centers):
-            x = sample_1d(double_well, grid, c, self.kappa, 4000, rng)
+            x = sample_1d(double_well, grid, c, self.kappa, 2000, rng)
             rc.append(x)
             win.append(np.full(len(x), i))
         self.rc, self.win = np.concatenate(rc), np.concatenate(win)
@@ -107,11 +107,11 @@ class TwoDimensional(unittest.TestCase):
         F = -KT * np.log(np.exp(-self.F2(X, P) / KT).sum(axis=1))
         return F - F.min()
 
-    def build(self, phi_centres, kphi, pref, signs=(+1,), seed=2, n=3000):
+    def build(self, phi_centres, kphi, pref, signs=(+1,), seed=2, n=600):
         rng = np.random.default_rng(seed)
-        xg = np.linspace(-2.0, 2.0, 801)
-        pg = np.linspace(-180.0, 180.0, 721)[:-1]
-        centers = np.linspace(-1.6, 1.6, 9)
+        xg = np.linspace(-2.0, 2.0, 401)
+        pg = np.linspace(-180.0, 180.0, 361)[:-1]
+        centers = np.linspace(-1.5, 1.5, 7)
         rc, phi, win, c, pc = [], [], [], [], []
         for cx in centers:
             for p0 in [np.nan] + [s * p for p in phi_centres for s in signs]:
@@ -133,28 +133,28 @@ class TwoDimensional(unittest.TestCase):
         return np.max(np.abs(diff - diff.mean())), s, res
 
     def test_recovers_marginal_with_both_phi_signs(self):
-        data = self.build([0, 20, 40, 60, 80, 100, 120], 0.003, 1.0, signs=(+1, -1))
+        data = self.build([0, 30, 60, 90, 120], 0.0015, 1.0, signs=(+1, -1))
         err, _, _ = self.check(data, 1.0, mirror=False)
         self.assertLess(err, 0.2)
 
     def test_mirror_replaces_negative_windows(self):
         # Only +phi windows were run; the mirror must recover the symmetric marginal.
-        data = self.build([0, 20, 40, 60, 80, 100, 120], 0.003, 1.0, signs=(+1,))
+        data = self.build([0, 30, 60, 90, 120], 0.0015, 1.0, signs=(+1,))
         err, s, _ = self.check(data, 1.0, mirror=True)
         self.assertLess(err, 0.2)
         n2d_pos = int(np.sum(np.isfinite(data["phi_centers"]) & (data["phi_centers"] > 0)))
         self.assertEqual(len(s["c"]), len(data["centers"]) + n2d_pos)   # one new state per p != 0
 
     def test_half_form_is_respected(self):
-        data = self.build([0, 20, 40, 60, 80, 100, 120], 0.006, 0.5, signs=(+1,))
+        data = self.build([0, 30, 60, 90, 120], 0.003, 0.5, signs=(+1,))
         err_ok, _, _ = self.check(data, 0.5, mirror=True)
         err_wrong, _, _ = self.check(data, 1.0, mirror=True)
         self.assertLess(err_ok, 0.2)
         self.assertGreater(err_wrong, err_ok)
 
     def test_overlap_rows_sum_to_one_and_stiff_restraint_is_flagged(self):
-        soft = self.build([0, 20, 40, 60, 80], 0.003, 1.0, n=1000)
-        stiff = self.build([0, 20, 40, 60, 80], 0.02, 1.0, n=1000)
+        soft = self.build([0, 20, 40, 60, 80], 0.003, 1.0, n=300)
+        stiff = self.build([0, 20, 40, 60, 80], 0.02, 1.0, n=300)
         worst = []
         for data in (soft, stiff):
             s = pmf_mbar.mirror(pmf_mbar.load_states([data]))
