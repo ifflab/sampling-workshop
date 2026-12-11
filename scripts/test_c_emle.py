@@ -75,6 +75,22 @@ class EmbeddingChecks(unittest.TestCase):
         self.assertAlmostEqual(result["mae_kcal_mol"], .345908217459285)
         self.assertFalse(result["threshold_exceeded"])
 
+    def test_custom_model_and_alpha_mode_reach_the_model(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            heldout, sites, report, mat = root / "t.extxyz", root / "pc.npz", root / "r.json", root / "custom.mat"
+            np.savez(sites, frame_id=["w1"], offset=[0, 1], q=[.4], pos=[[2, 0, 0]])
+            write(heldout, [water_frame("w1", 0.0)], format="extxyz")
+            mat.write_bytes(b"stand-in model")
+            args = ["c_emle", str(heldout), "--charges", str(sites), "--output", str(report),
+                    "--emle-model", str(mat), "--alpha-mode", "reference"]
+            with patch.object(sys, "argv", args), patch.object(c_emle, "default_emle", return_value=stand_in) as made:
+                c_emle.main()
+            made.assert_called_once_with("cpu", mat, "reference")
+            result = json.loads(report.read_text(encoding="utf-8"))
+            self.assertEqual(result["alpha_mode"], "reference")
+            self.assertEqual(result["emle_model"]["sha256"], hashlib.sha256(b"stand-in model").hexdigest())
+
     def test_equal_rc_and_site_count_do_not_imply_identical_inputs(self):
         from make_stage_e_input import snapshot_digest
 
