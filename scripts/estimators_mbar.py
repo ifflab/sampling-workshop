@@ -2,12 +2,16 @@
 """Per-bin DFT/MM corrections on the 2D-MBAR ensemble (#166).
 
 Input 1: scripts/mbar_inputs.py output .npz. Input 2: labels .npz with
-window (the exact mbar_inputs.labels string), time (global MD step), and dE
-(DFT/MM - ML/MM, kcal/mol). Optional rc and phi are checked against matched
-MBAR frames. Bootstrap errors are whole-window and conditional on the fitted
-full-data MBAR weights; MBAR is not refitted in each label bootstrap.
+window_id, part, step, and dE, or window/time and dE. The first format matches
+window ids against the trailing wNN in mbar_inputs.labels and encodes time as
+part * 10**7 + step, as mbar_inputs.py does. Optional rc and phi are checked.
+By default, the analysis mirrors phi -> -phi like pmf_mbar.py and combines
+each original frame's two mirror weights. Final-step labels absent from MBAR
+are skipped and counted. Bootstrap errors are whole-window and conditional on
+the fitted full-data MBAR weights; MBAR is not refitted in each label bootstrap.
 """
 import argparse
+import re
 import sys
 import numpy as np
 from scipy.special import logsumexp
@@ -15,35 +19,69 @@ import pmf
 import pmf_mbar
 
 
-def align_labels(mbar_data, label_data):
-    """Match each label by its unique window-name and global-step key."""
-    for key in ("window", "time", "dE"):
-        if key not in label_data:
-            raise KeyError(f"label input is missing {key!r}")
+def _window_id(value):
+    """Read the trailing wNN id from an MBAR label, or normalize a numeric id."""
+    text = str(value)
+    match = re.search(r"(?:^|/)w(\d+)$", text)
+    if match:
+        return int(match.group(1))
+    try:
+        return int(text.removeprefix("w"))
+    except ValueError as exc:
+        raise ValueError(f"cannot determine window id from {value!r}") from exc
+
+
+def align_labels(mbar_data, label_data, allow_unmatched=False):
+    """Match labels by (window, global step); also accept window_id/part/step.
+
+    mbar_inputs encodes global time as part * 10**7 + local step. When only
+    window_id is supplied, it matches the trailing wNN component of labels.
+    Returns (MBAR indices, label indices, unmatched label count).
+    """
     states = np.asarray(mbar_data["window"], int)
     times = np.asarray(mbar_data["time"], np.int64)
     names = np.asarray(mbar_data["labels"]).astype(str)[states]
+    if {"window", "time"} <= set(label_data):
+        label_names = np.asarray(label_data["window"]).astype(str)
+        label_times = np.asarray(label_data["time"], np.int64)
+        mbar_keys = list(zip(names, times))
+        label_keys = list(zip(label_names, label_times))
+    elif {"window_id", "part", "step"} <= set(label_data):
+        label_ids = np.asarray([_window_id(x) for x in label_data["window_id"]], int)
+        parts = np.asarray(label_data["part"], np.int64)
+        steps = np.asarray(label_data["step"], np.int64)
+        label_times = parts * 10**7 + steps
+        mbar_ids = np.asarray([_window_id(x) for x in names], int)
+        mbar_keys = list(zip(mbar_ids, times))
+        label_keys = list(zip(label_ids, label_times))
+    else:
+        raise KeyError("labels need (window, time) or (window_id, part, step)")
+    if "dE" not in label_data:
+        raise KeyError("label input is missing 'dE'")
     lookup = {}
-    for i, key in enumerate(zip(names, times)):
+    for i, key in enumerate(mbar_keys):
         if key in lookup:
             raise ValueError(f"duplicate MBAR frame key {key}")
         lookup[key] = i
-    keys = list(zip(np.asarray(label_data["window"]).astype(str),
-                    np.asarray(label_data["time"], np.int64)))
-    if len(set(keys)) != len(keys):
-        raise ValueError("label input contains duplicate (window, time) keys")
-    missing = [key for key in keys if key not in lookup]
-    if missing:
-        raise ValueError(f"{len(missing)} labelled frames do not match MBAR input; first is {missing[0]}")
-    ix = np.array([lookup[key] for key in keys], int)
+    if len(set(label_keys)) != len(label_keys):
+        raise ValueError("label input contains duplicate frame keys")
+    matched_labels = np.asarray([j for j, key in enumerate(label_keys) if key in lookup], int)
+    unmatched = len(label_keys) - len(matched_labels)
+    if unmatched and not allow_unmatched:
+        missing = next(key for key in label_keys if key not in lookup)
+        raise ValueError(f"{unmatched} labelled frames do not match MBAR input; first is {missing}")
+    if not len(matched_labels):
+        raise ValueError("no labelled frames match the MBAR input")
+    ix = np.asarray([lookup[label_keys[j]] for j in matched_labels], int)
     for key in ("rc", "phi"):
-        if key in label_data and not np.allclose(np.asarray(label_data[key], float),
+        if key in label_data and not np.allclose(
+                np.asarray(label_data[key], float)[matched_labels],
                 np.asarray(mbar_data[key], float)[ix], atol=1e-6, rtol=0):
             raise ValueError(f"label {key} does not match its MBAR frame")
     dE = np.asarray(label_data["dE"], float)
-    if dE.shape != ix.shape or not np.all(np.isfinite(dE)):
-        raise ValueError("dE must be one finite value per matched frame")
-    return ix
+    if dE.shape != (len(label_keys),) or not np.all(np.isfinite(dE[matched_labels])):
+        raise ValueError("dE must be one finite value per label")
+    return ix, matched_labels, unmatched
 
 
 def statistical_inefficiency(values):
@@ -136,25 +174,32 @@ def per_bin(rc, dE, log_mbar, window, time, edges, kT, n_boot=200, seed=0):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("mbar_input", help="scripts/mbar_inputs.py output .npz")
-    ap.add_argument("labels", help="matched label .npz with window, time, and dE")
+    ap.add_argument("labels", help="label .npz with window/time or window_id/part/step plus dE")
     ap.add_argument("--phi-form", choices=sorted(pmf_mbar.PHI_FORMS), default="full")
+    ap.add_argument("--no-mirror", action="store_true", help="do not add phi -> -phi copies (default matches pmf_mbar)")
     ap.add_argument("--bin-width", type=float, default=0.1)
     ap.add_argument("--bootstrap", type=int, default=200)
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args(argv)
     md, ld = pmf.load_npz(args.mbar_input), pmf.load_npz(args.labels)
-    ix = align_labels(md, ld)
+    ix, label_ix, unmatched = align_labels(md, ld, allow_unmatched=True)
     temperature = pmf.resolve_temperature(None, md)
     kT = pmf.KB * temperature
     states = pmf_mbar.load_states([md])
+    n_original = len(states["rc"])
+    if not args.no_mirror:
+        states = pmf_mbar.mirror(states)
     u = pmf_mbar.reduced_bias(states, kT, pmf_mbar.PHI_FORMS[args.phi_form])
-    _, logw = pmf_mbar.mbar(u, states["state"])
+    _, logw = pmf_mbar.mbar(u, states["state"], states["log_weight"])
+    if not args.no_mirror:
+        logw = np.logaddexp(logw[:n_original], logw[n_original:])
     edges = pmf.edges_for(md["rc"], width=args.bin_width)
     all_names = np.asarray(md["labels"]).astype(str)
     names = all_names[np.asarray(md["window"], int)[ix]]
-    rows, gs = per_bin(np.asarray(md["rc"])[ix], ld["dE"], logw[ix], names,
+    rows, gs = per_bin(np.asarray(md["rc"])[ix], np.asarray(ld["dE"])[label_ix], logw[ix], names,
                        np.asarray(md["time"])[ix], edges, kT, args.bootstrap, args.seed)
-    print(f"# T={temperature:g} K; phi form={args.phi_form}; labels={len(ix)}; "
+    print(f"# T={temperature:g} K; phi form={args.phi_form}; mirror={not args.no_mirror}; "
+          f"matched labels={len(ix)}; unmatched labels={unmatched}; "
           "whole-window bootstrap conditional on the fitted MBAR weights")
     for name in sorted(gs):
         print(f"# g {name}: {gs[name]:.3f}")
