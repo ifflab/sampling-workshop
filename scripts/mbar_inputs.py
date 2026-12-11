@@ -5,7 +5,8 @@ Each RUN is a d_openmm outdir (holding <phase>/wNN/). Per window, samples are ta
 --stride MD steps of every finished production part:
   - 2D window (window_meta.json has phi_restraint): rc from rc_prod_partNN.dat, phi from phi_prod_partNN.dat;
   - 1D window: rc from rc_prod_partNN.dat, phi (C1-C2-O3-C4) from the lossless snapshot at the same
-    step, so --stride must be a multiple of the run's capture_stride.
+    step (snapshot dirs carry the global MD step, rc_prod the local one; a part's first snapshot is its
+    local step 0), so --stride must be a multiple of the run's capture_stride.
 --exclude-1d drops 1D windows by window id (for example the w15-w19 windows the 2D set replaces).
 kappas = 2 * k_amber (pmf.py convention 0.5*kappa*(rc - c)^2); phi_centers NaN for 1D windows.
 """
@@ -47,7 +48,12 @@ def window_samples(wdir, stride):
         else:
             if stride % int(meta["capture_stride"]):
                 raise ValueError(f"{wdir}: --stride {stride} is not a multiple of capture_stride {meta['capture_stride']}")
-            ph = np.array([compute_phi_deg(read_xyz(os.path.join(wdir, "snapshots", f"part{tag}", f"step_{s:06d}", "inpfile.xyz")))
+            # snapshot dirs are named by the global MD step; rc_prod steps are local to the part
+            snap = sorted(glob.glob(os.path.join(wdir, "snapshots", f"part{tag}", "step_*")))
+            if not snap:
+                raise ValueError(f"{wdir} part{tag}: no snapshots")
+            start = int(os.path.basename(snap[0])[5:])
+            ph = np.array([compute_phi_deg(read_xyz(os.path.join(wdir, "snapshots", f"part{tag}", f"step_{start + s:06d}", "inpfile.xyz")))
                            for s in steps[keep]])
         rc.append(dat[keep, 1]); phi.append(ph); time.append(int(tag) * 10**7 + steps[keep])
     if not rc:
