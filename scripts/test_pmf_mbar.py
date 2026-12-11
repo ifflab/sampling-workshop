@@ -51,6 +51,14 @@ class PeriodicDifference(unittest.TestCase):
         self.assertAlmostEqual(float(pmf_mbar.periodic_dphi(-179.0, 179.0)), 2.0)
         self.assertAlmostEqual(float(pmf_mbar.periodic_dphi(10.0, 350.0)), 20.0)
 
+    def test_load_states_multi_dataset_window_offset(self):
+        d1 = {"rc": np.zeros(4), "phi": np.zeros(4), "window": [0, 0, 1, 1], "centers": [-1.0, 0.0], "kappas": 40.0}
+        d2 = {"rc": np.zeros(2), "phi": np.full(2, 40.0), "window": [0, 0], "centers": [-0.8], "kappas": 40.0,
+              "phi_centers": [40.0], "k_phi": [0.003]}
+        s = pmf_mbar.load_states([d1, d2])
+        np.testing.assert_array_equal(s["state"], [0, 0, 1, 1, 2, 2])
+        self.assertEqual(len(s["c"]), 3)
+
 
 class OneDimensional(unittest.TestCase):
     """With 1D windows only, MBAR must reproduce WHAM (pmf.py) and the true profile."""

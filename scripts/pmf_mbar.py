@@ -82,7 +82,7 @@ def load_states(datasets):
             raise ValueError("window index outside 0..W-1")
         if "phi" not in d:
             raise KeyError("input is missing 'phi' (log it for 1D windows too)")
-        off = len(c)
+        off = sum(len(x) for x in c)
         rc.append(np.asarray(d["rc"], float))
         phi.append(np.asarray(d["phi"], float))
         state.append(win + off)
