@@ -48,14 +48,15 @@ def load_charge_sites(paths):
     return sites
 
 
-def default_emle(device_name):
+def default_emle(device_name, model_path=None, alpha_mode="species"):
     """Return one-frame inference function, yielding static and induced Hartree."""
     import torch
     from emle.models import EMLE
 
     device = torch.device(device_name)
     dtype = torch.float64
-    model = EMLE(device=device, dtype=dtype).eval()
+    model = EMLE(model=None if model_path is None else str(model_path), alpha_mode=alpha_mode,
+                 device=device, dtype=dtype).eval()
 
     def predict(numbers, xyz, q, pos):
         # Explicit batch size one accommodates a different site count in every frame.
@@ -143,11 +144,20 @@ def main():
                         help="Original B2 <name>_pc.npz sidecar(s) covering the water IDs")
     parser.add_argument("--output", type=Path, required=True, help="Per-frame and aggregate JSON report")
     parser.add_argument("--device", default="cpu", help="PyTorch device, e.g. cpu or cuda")
+    parser.add_argument("--emle-model", type=Path, default=None,
+                        help="EMLE .mat model (default: the package default model); match the MD's d_openmm.py --emle-model")
+    parser.add_argument("--alpha-mode", choices=("species", "reference"), default="species",
+                        help="EMLE polarizability mode; must match the MD (reference for models/emle-custom-r2scan3c)")
     args = parser.parse_args()
     sites = load_charge_sites(args.charges)
     frames = iread(args.heldout, format="extxyz", properties_parser=b2_header)
-    report = evaluate(frames, sites, default_emle(args.device))
-    report["model"] = "emle.models.EMLE (default electrostatic embedding, neutral solute)"
+    report = evaluate(frames, sites, default_emle(args.device, args.emle_model, args.alpha_mode))
+    if args.emle_model is None:
+        report["model"] = "emle.models.EMLE (default electrostatic embedding, neutral solute)"
+    else:
+        report["model"] = f"emle.models.EMLE custom model {args.emle_model.name}, alpha_mode={args.alpha_mode}, neutral solute"
+        report["emle_model"] = input_record(args.emle_model)
+    report["alpha_mode"] = args.alpha_mode
     versions = {}
     for package in ("emle-engine", "torchani", "torch", "ase", "numpy", "scipy"):
         try:
