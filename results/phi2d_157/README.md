@@ -26,14 +26,14 @@ Then `scripts/pmf_mbar.py inputs/<set>.npz --phi-form full --bootstrap 0 --map p
 
 The 1D w11–w14 exclusion moves water by −0.05 to −0.10 in every replica and gas by ≤ 0.01.
 
-**Window bootstrap (v3x, gas).** `pmf_mbar.py inputs/<set>_v3x.npz --phi-form full --bootstrap 10 --seed S`, seeds 1–5 (gas r1: seed 3 still running, so 40 samples), outputs `bootstrap/`. All bootstrap barriers are valid. Pooled SD over seeds:
+**Window bootstrap (v3x, gas).** `pmf_mbar.py inputs/<set>_v3x.npz --phi-form full --bootstrap 10 --seed S`, seeds 1–5 (50 samples per replica), outputs `bootstrap/`. All bootstrap barriers are valid. Pooled SD over seeds:
 
 | | gas r0 | gas r1 | gas r2 |
 |---|---:|---:|---:|
 | barrier | 25.02 | 25.28 | 25.65 |
-| window-bootstrap SD | 0.20 | 0.19 | 0.19 |
+| window-bootstrap SD | 0.20 | 0.21 | 0.19 |
 
-The five gas replicas spread more than this (SD 0.32; χ² ≈ 10 on 4 dof against a bootstrap SD of 0.20). Replica-to-replica variation exceeds the window bootstrap, so **the replica SEMs are the reported errors**. The water bootstrap was cancelled: one water fit takes about 50 min, and the result could not change a conclusion (#170).
+The five gas replicas spread more than this (SD 0.32; χ² ≈ 10 on 4 dof against a bootstrap SD of about 0.20). Replica-to-replica variation exceeds the window bootstrap, so **the replica SEMs are the reported errors**. The water bootstrap was cancelled: one water fit takes about 50 min, and the result could not change a conclusion (#170).
 
 **DFT/MM (#166, MBAR-weighted).** `scripts/estimators_mbar.py inputs/<set>_v3x.npz labels/<set>_v3x_labels.npz --bootstrap 200 --seed 0 > estimators/est_<set>_v3x.txt` (#168). It computes the per-bin DFT − ML correction (exp and 2nd-order cumulant) with each labelled frame weighted by its MBAR weight. Then `scripts/bar166.py profiles/<set>_v3x.txt estimators/est_<set>_v3x.txt` adds the correction to the profile and takes the barrier (TS window −1.0 to 0.5 Å; bins with ESS_MBAR < 1 are dropped). Labels:
 - water r0/r1: 2D labels (#166, `scripts/labels166.py`) plus #148 1D part-1 labels (`scripts/labels1d.py`), all custom EMLE; 7,083 / 7,256 labels.
